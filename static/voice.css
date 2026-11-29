@@ -40,6 +40,43 @@
   }
 }
 
+html.font-scale-lg {
+  font-size: 114%;
+}
+html.font-scale-xl {
+  font-size: 126%;
+}
+
+.vg-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.vg-aa-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 0.5px solid var(--line-strong);
+  background: var(--surface-sub);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.vg-page-tab,
+.vg-unit-select,
+.vg-speak-btn {
+  min-height: 44px;
+}
+
 *,
 *::before,
 *::after {

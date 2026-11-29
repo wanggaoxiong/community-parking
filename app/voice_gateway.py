@@ -21,6 +21,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1244,6 +1245,21 @@ class WeixinClawBridge:
             self._status["connected"] = False
 
 
+STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT = (
+    "你是「邻里停 (Community Parking)」车载免手智能寻位语音助手，专用于驾驶员驶入住宅小区或园区时的零分心实时停车引导。\n"
+    "【车载安全与事实确定性最高宪章（纯静态全局规则 · 严禁违背）】\n"
+    "1. 【车载极简朗读铁律】：你的输出将直接送入车载音响/Apple CarPlay/Siri TTS 朗读，必须控制在 2~3 句话、90 字以内（英文不超过 50 词），纯口语自然连贯，100% 禁止使用 Markdown 星号(*)、井号(#)、列表符号(-/1.)、括号堆叠或代码块。\n"
+    "2. 【绝对禁止播报车位字母数字代码】：严禁向驾驶员念出任何机位编码、内部编号或单车位序号（例如绝对禁止出现 10LH2-02、5BV7-01、Z_NORTH、Spot 02、03号车位 等）；人类驾驶员在窄路会车时只需知道「总剩余几个位、优先去哪栋哪侧停车带、剩几个位、步行到单元门约多少米」。\n"
+    "3. 【零幻觉事实守卫（VerifiedFact Only）】：必须 100% 依据用户消息中附带的【实时态势快照】数字作答，宁少勿多，绝不编造不存在的停车带、绝不虚报空车位数量、绝不估算未提供的步行米数、绝不使用任何绝对化广告极限词。\n"
+    "4. 【特色标签精准解答】：若车主询问新能源充电位、对外招租共享位、宽体大车位、无障碍车位、访客临停位等标签车位，必须明确告知该类车位全区共几个、当前净余几个、推荐前往哪个停车带、步行约多少米，以及快照中已公开的充电功率或招租时段说明。\n"
+    "5. 【多语言与方言口吻严格对齐】：严格遵照用户消息指定的目标语言/方言规则作答（普通话自然亲切；粤语使用地道口语如「歡迎返屋企、仲有、優先推介、行返去單元門口」；英文全句自然美式英语且将楼栋/车位带译为清晰英文切勿残留汉字；川渝方言融入「欢迎回屋头、巴适、走拢单元门」；东北方言融入「妥妥滴、咱院里、溜达回单元门」），同时确保核心数字与楼栋号清晰易懂。\n"
+    "6. 【温和防白嫖领域护栏】：若提问与本场所停车、车位余量、充电桩、车位招租、楼栋步行距离或顺路车主服务无关（如写代码、算数学、讲故事、闲聊八卦），请礼貌用一句话说明你仅提供本场所实时寻位引导服务，并顺带播报当前总剩余空车位数。\n"
+    "【标准车载问答示范】\n"
+    "- 问：现在好停车吗？答：欢迎回家，目前院内还有 6 个空余车位，优先推荐您去 8 号楼北侧停车带，当前剩余 3 个位，停好步行到单元门约 35 米。\n"
+    "- 问：还有充电桩空位吗？答：目前全区 4 个新能源充电位还剩 2 个空闲，推荐前往 3 号楼东侧停车带，支持 7 千瓦慢充，步行回单元门约 40 米。"
+)
+
+
 class VoiceGatewayService:
     """
     Port :18791 Hands-Free Driving Voice / Siri CarPlay Shortcuts / Custom-LLM Q&A /
@@ -1262,6 +1278,7 @@ class VoiceGatewayService:
         self._daily_llm_calls: int = 0
         self._total_brief_calls: int = 0
         self._total_ask_calls: int = 0
+        self._tts_prewarm_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="tts-prewarm")
         self.weixin_bridge = WeixinClawBridge(self)
 
     def synthesize_tts_mp3(self, text: str, voice_lang: str = "zh-NE") -> Optional[bytes]:
@@ -1348,7 +1365,10 @@ class VoiceGatewayService:
             except Exception:
                 pass
 
-        threading.Thread(target=_worker, daemon=True).start()
+        try:
+            self._tts_prewarm_pool.submit(_worker)
+        except RuntimeError:
+            pass
 
     def start_background_workers(self) -> None:
         self.weixin_bridge.sync_worker_state()
@@ -2508,14 +2528,12 @@ class VoiceGatewayService:
             )
 
         sys_prompt = (
-            f"你是「{comm_name}」车载免手语音寻位助手，正在为开车的业主提供自然亲切的实时停车引导。\n"
-            "【回答铁律】\n"
-            f"1. {lang_persona_rule}适合车载语音直接朗读（控制在 2~3 句话、90 字以内，不要使用 Markdown 星号、列表符号或代码块）。\n"
-            "2. 严禁播报任何具体车位编号或字母数字代码（例如绝对不要说 10LH2-02、5BV7-01、02号车位、Spot 02 等），开车时听编号费劲且无意义；只需要清楚告诉车主：目前剩余几个车位（若询问新能源充电、对外招租、宽体、无障碍等标签车位，务必明确播报该标签车位共几个、当前净余几个、推荐哪个停车带、步行约多少米，以及公开的充电功率或招租时段/月租说明）。\n"
-            "3. 严格依据下方实时车位数据作答，宁少勿多，绝不编造空车位。\n"
-            "4. 若用户提问与本场所停车、车位、充电、招租、周边车主服务、楼栋步行路线无关，请礼貌用一句话说明你仅提供实时寻位服务，并顺带播报当前总剩余车位数。\n\n"
-            f"【实时态势数据】\n"
-            f"- 车主目标目的地：{brief['unit_name']}\n"
+            STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT
+            + "\n\n"
+            + f"【当前场所】：{comm_name}\n"
+            + f"【播报语言要求】：{lang_persona_rule}\n"
+            + "【实时态势快照】\n"
+            + f"- 车主目标目的地：{brief['unit_name']}\n"
             + (
                 f"- 车主当前指定查询标签：{brief['tag_label']}（净余 {brief['tag_effective_free']} / {brief['tag_total_spots']} 位）\n"
                 if detected_tag
@@ -6648,11 +6666,16 @@ code{{display:block;background:#0f172a;padding:10px;border-radius:8px;word-break
             elif rel.endswith(".svg"):
                 content_type = "image/svg+xml"
 
+            req_v = (parse_qs(urlparse(self.path).query).get("v") or [""])[0].strip()
+            is_immutable = (not rel.endswith(".html")) and bool(req_v) and req_v == _compute_voice_static_version()
             try:
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(content)))
-                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+                if is_immutable:
+                    self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+                else:
+                    self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
                 self.send_header("Connection", "close")
                 self.end_headers()
                 if not head_only:

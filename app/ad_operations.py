@@ -504,11 +504,34 @@ class AdOperationsManager:
             billing = "CPS"
 
         try:
-            unit_price = max(0.0, round(float(payload.get("unit_price", base.get("unit_price", 0.0)) or 0.0), 2))
-        except (TypeError, ValueError):
-            unit_price = 0.0
+            if "unit_price_fen" in payload and payload["unit_price_fen"] is not None:
+                unit_price_fen = max(0, int(payload["unit_price_fen"]))
+            else:
+                raw_up = payload.get("unit_price", base.get("unit_price", 0.0)) or 0.0
+                unit_price_fen = max(
+                    0,
+                    int((Decimal(str(raw_up)) * Decimal(100)).quantize(Decimal("1"), rounding=ROUND_HALF_UP)),
+                )
+        except Exception:
+            unit_price_fen = 0
         if billing == "PUBLIC":
-            unit_price = 0.0
+            unit_price_fen = 0
+        unit_price = float((Decimal(unit_price_fen) / Decimal(100)).quantize(Decimal("0.01")))
+
+        try:
+            if "daily_budget_fen" in payload and payload["daily_budget_fen"] is not None:
+                daily_budget_fen = max(0, int(payload["daily_budget_fen"]))
+            else:
+                raw_db = payload.get("daily_budget", base.get("daily_budget", 0.0)) or 0.0
+                daily_budget_fen = max(
+                    0,
+                    int((Decimal(str(raw_db)) * Decimal(100)).quantize(Decimal("1"), rounding=ROUND_HALF_UP)),
+                )
+        except Exception:
+            daily_budget_fen = 0
+        if billing == "PUBLIC":
+            daily_budget_fen = 0
+        daily_budget = float((Decimal(daily_budget_fen) / Decimal(100)).quantize(Decimal("0.01")))
 
         default_tier = 1 if billing == "PUBLIC" else (3 if cat == "ad_network" else 2)
         try:
@@ -661,6 +684,9 @@ class AdOperationsManager:
             "category": cat,
             "billing_model": billing,
             "unit_price": unit_price,
+            "unit_price_fen": unit_price_fen,
+            "daily_budget": daily_budget,
+            "daily_budget_fen": daily_budget_fen,
             "priority_tier": priority_tier,
             "weight": weight,
             "enabled": enabled,
@@ -897,10 +923,18 @@ class AdOperationsManager:
         if not all_camps:
             return []
 
+        today_stats_map: Optional[Dict[str, Dict[str, Any]]] = None
         scored: List[Tuple[int, float, Dict[str, Any]]] = []
         for camp in all_camps:
             if not surface_filter_fn(camp):
                 continue
+            budget_fen = int(camp.get("daily_budget_fen") or 0)
+            if budget_fen > 0 and str(camp.get("billing_model") or "").upper() != "PUBLIC":
+                if today_stats_map is None:
+                    today_stats_map = self.db.get_ad_stats_by_campaign(days=1)
+                cur_st = self.compute_campaign_settlement(camp, today_stats_map.get(camp["campaign_id"], {}))
+                if int(cur_st.get("estimated_amount_fen") or 0) >= budget_fen:
+                    continue
             ok, bonus = self.matches_targeting(
                 camp,
                 unit_id=unit_id,
@@ -1296,9 +1330,14 @@ class AdOperationsManager:
         agg_stats: Dict[str, Any],
     ) -> Dict[str, Any]:
         billing = str(campaign.get("billing_model") or "CPS").upper()
-        price_dec = Decimal(str(campaign.get("unit_price") or 0)).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        )
+        if campaign.get("unit_price_fen") is not None:
+            price_fen = max(0, int(campaign.get("unit_price_fen") or 0))
+            price_dec = (Decimal(price_fen) / Decimal(100)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        else:
+            price_dec = Decimal(str(campaign.get("unit_price") or 0)).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            price_fen = int((price_dec * Decimal(100)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
         price = float(price_dec)
         imp = int(agg_stats.get("impressions") or 0)
         uv = int(agg_stats.get("unique_visitors") or 0)
@@ -1364,6 +1403,8 @@ class AdOperationsManager:
             "cpa_actions": cpa_actions,
             "active_days": active_days,
             "billable_units": billable_units,
+            "unit_price_fen": price_fen,
+            "estimated_amount_fen": int((amt_dec * Decimal(100)).quantize(Decimal("1"), rounding=ROUND_HALF_UP)),
             "estimated_amount": amount,
             "settlement_formula": formula,
             "by_platform": agg_stats.get("by_platform") or {},

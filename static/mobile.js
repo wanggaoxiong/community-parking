@@ -38,6 +38,8 @@
     showBackdrop: `parking_mobile_${WS_KEY_PREFIX}show_backdrop`,
     voiceUri: `parking_mobile_${WS_KEY_PREFIX}voice_uri`,
     token: `parking_mobile_${WS_KEY_PREFIX}token`,
+    tagFilter: `parking_mobile_${WS_KEY_PREFIX}tag_filter`,
+    fontScale: `parking_mobile_${WS_KEY_PREFIX}font_scale`,
   };
 
   const POLL_INTERVAL_MS = 4000;
@@ -183,7 +185,17 @@
       const savedVeh = (localStorage.getItem(STORAGE_KEYS.vehicleType) || "").trim();
       state.vehicleType = (qVeh || savedVeh) === "ev" ? "ev" : "sedan";
       const qTag = (urlParams.get("tag") || urlParams.get("tag_filter") || "").trim();
+      const savedTag = (localStorage.getItem(STORAGE_KEYS.tagFilter) || "").trim();
       if (qTag) state.tagFilter = qTag;
+      else if (savedTag) state.tagFilter = savedTag;
+
+      const savedScale = (localStorage.getItem(STORAGE_KEYS.fontScale) || "").trim();
+      if (savedScale === "lg" || savedScale === "xl") {
+        state.fontScale = savedScale;
+        document.documentElement.classList.add(`font-scale-${savedScale}`);
+      } else {
+        state.fontScale = "md";
+      }
 
       const savedRepeat = localStorage.getItem(STORAGE_KEYS.repeatCount);
       const savedCont = localStorage.getItem(STORAGE_KEYS.continuous);
@@ -237,6 +249,8 @@
         localStorage.setItem(STORAGE_KEYS.unitId, state.unitId);
       }
       localStorage.setItem(STORAGE_KEYS.vehicleType, state.vehicleType || "sedan");
+      localStorage.setItem(STORAGE_KEYS.tagFilter, state.tagFilter || "");
+      localStorage.setItem(STORAGE_KEYS.fontScale, state.fontScale || "md");
       localStorage.setItem(STORAGE_KEYS.repeatCount, String(state.repeatCount));
       localStorage.setItem(
         STORAGE_KEYS.continuous,
@@ -1643,6 +1657,10 @@
       `;
     }
 
+    if (state.lastSvgHtml === html) {
+      return;
+    }
+    state.lastSvgHtml = html;
     els.mapSvg.innerHTML = html;
   }
 
@@ -1689,8 +1707,10 @@
     }
     state.backdropLoading = true;
     try {
-      const resp = await fetch(appendWorkspaceQuery("/api/mobile/backdrop"), {
-        cache: "no-store",
+      const updVer = Math.floor(Number((state.overview && state.overview.site_map && state.overview.site_map.updated_at) || 0));
+      const bgUrl = appendWorkspaceQuery(updVer > 0 ? `/api/mobile/backdrop?v=${updVer}` : "/api/mobile/backdrop");
+      const resp = await fetch(bgUrl, {
+        cache: updVer > 0 ? "default" : "no-store",
         headers: mobileAuthHeaders(),
       });
       if (resp.ok) {
@@ -1909,11 +1929,32 @@
 
       const resolvedUnit = data.selected_unit_id || state.unitId;
       if (resolvedUnit && resolvedUnit !== state.unitId) {
+        const hadPrevUnit = Boolean(state.unitId);
         state.unitId = resolvedUnit;
         persistSettings();
+        if (hadPrevUnit) {
+          showMapToast(`原收藏单元已变更，已为您同步至 ${resolvedUnit}`);
+        }
       }
       syncUrlUnitParam(state.unitId);
       populateUnitSelect(data.units || [], state.unitId);
+
+      const voiceLinkEl = document.getElementById("mobOpenVoicePortalLink");
+      if (voiceLinkEl) {
+        const loc = window.location;
+        const vPort = loc.port === "18790" ? "18791" : loc.port;
+        let vOrigin = `${loc.protocol}//${loc.hostname}${vPort ? `:${vPort}` : ""}`;
+        if (loc.hostname.startsWith("parking.")) {
+          vOrigin = `${loc.protocol}//voice.${loc.hostname.slice("parking.".length)}${vPort ? `:${vPort}` : ""}`;
+        }
+        const vUrl = new URL("/", vOrigin);
+        if (state.workspaceId && state.workspaceId !== "default") vUrl.searchParams.set("ws", state.workspaceId);
+        if (state.unitId) vUrl.searchParams.set("unit", state.unitId);
+        if (state.vehicleType) vUrl.searchParams.set("vehicle_type", state.vehicleType);
+        if (state.tagFilter) vUrl.searchParams.set("tag", state.tagFilter);
+        if (state.token) vUrl.searchParams.set("token", state.token);
+        voiceLinkEl.href = vUrl.toString();
+      }
 
       const hasBackdrop = Boolean(data.site_map && data.site_map.has_backdrop);
       if (hasBackdrop && !state.backdropPreferenceSaved) {
@@ -2371,6 +2412,26 @@
       }
       renderFloorPlanSvg();
     });
+
+    const btnFontScale = document.getElementById("btnMobFontScale");
+    if (btnFontScale) {
+      const syncAaLabel = () => {
+        btnFontScale.textContent = state.fontScale === "xl" ? "Aa+" : state.fontScale === "lg" ? "Aa·" : "Aa";
+      };
+      syncAaLabel();
+      btnFontScale.addEventListener("click", () => {
+        const order = ["md", "lg", "xl"];
+        const next = order[(order.indexOf(state.fontScale || "md") + 1) % order.length];
+        state.fontScale = next;
+        document.documentElement.classList.remove("font-scale-lg", "font-scale-xl");
+        if (next === "lg" || next === "xl") {
+          document.documentElement.classList.add(`font-scale-${next}`);
+        }
+        persistSettings();
+        syncAaLabel();
+        showMapToast(next === "xl" ? "已切换：特大字号" : next === "lg" ? "已切换：大字模式" : "已恢复：标准字号");
+      });
+    }
 
     if (els.btnSaveToken) {
       const submitMobToken = async () => {

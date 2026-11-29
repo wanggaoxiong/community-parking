@@ -4,9 +4,10 @@
   <meta charset="UTF-8" />
   <meta
     name="viewport"
-    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    content="width=device-width, initial-scale=1.0, viewport-fit=cover"
   />
-  <meta name="theme-color" content="#F5F5F7" />
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F5F5F7" />
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0B0F17" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="小区车位" />
@@ -21,10 +22,14 @@
         <span class="live-dot" id="vgLiveDot" aria-hidden="true"></span>
         <h1 class="vg-title" id="vgTitle">邻里公益寻位</h1>
       </div>
-      <div class="vg-net-pill" id="vgFreeBadge">
-        <span>余</span>
-        <strong id="vgFreeNum">--</strong>
-        <span>位</span>
+      <div class="vg-top-actions">
+        <button type="button" id="vgFontScaleBtn" class="vg-aa-btn" title="切换适老字号档位（标准 / 大字 / 特大）" aria-label="切换字号大小">Aa</button>
+        <a id="vgOpenMobileMapLink" class="vg-aa-btn vg-map-hop" href="#" title="打开全屏平面图看图端">🗺️ 看图</a>
+        <div class="vg-net-pill" id="vgFreeBadge">
+          <span>余</span>
+          <strong id="vgFreeNum">--</strong>
+          <span>位</span>
+        </div>
       </div>
     </header>
 

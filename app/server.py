@@ -2375,6 +2375,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                         zone_id=body.get("zone_id"),
                         for_camera_id=body.get("for_camera_id"),
                     )
+                    ctx.recommender.reconcile_locks()
                     self._send_json({"ok": True, **res})
                     return
 
@@ -2386,6 +2387,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     )
                     for cid in res.get("deleted_camera_ids") or []:
                         ctx.vision.clear_frame_cache(cid)
+                    ctx.recommender.reconcile_locks()
                     self._send_json({"ok": True, **res})
                     return
 
@@ -2681,6 +2683,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     zid_del = unquote(m_zone_del.group(1))
                     reassign_to = qs.get("reassign_to", [""])[0]
                     res = ctx.db.delete_zone(zid_del, reassign_zone_id=reassign_to or None)
+                    ctx.recommender.reconcile_locks()
                     self._send_json({"ok": True, **res})
                     return
                 m_grp_del = re.match(r"^/api/sitemap/groups/([^/]+)$", path)
@@ -2690,6 +2693,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     res = ctx.db.delete_spot_group(gc_del, camera_action=cam_act)
                     for cid in res.get("deleted_camera_ids") or []:
                         ctx.vision.clear_frame_cache(cid)
+                    ctx.recommender.reconcile_locks()
                     self._send_json({"ok": True, **res})
                     return
                 m_cam_del = re.match(r"^/api/cameras/([^/]+)$", path)
@@ -2781,6 +2785,9 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     html_txt,
                 )
                 content = html_txt.encode("utf-8")
+            req_v = (parse_qs(urlparse(self.path).query).get("v") or [""])[0].strip()
+            expected_v = _compute_mobile_version() if rel.startswith("mobile.") else _compute_frontend_version()
+            is_immutable = (not rel.endswith(".html")) and bool(req_v) and req_v == expected_v
             try:
                 self.send_response(HTTPStatus.OK)
                 content_type = mime or "application/octet-stream"
@@ -2788,9 +2795,12 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     content_type = f"{content_type}; charset=utf-8"
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(content)))
-                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0")
-                self.send_header("Pragma", "no-cache")
-                self.send_header("Expires", "0")
+                if is_immutable:
+                    self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+                else:
+                    self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0")
+                    self.send_header("Pragma", "no-cache")
+                    self.send_header("Expires", "0")
                 self.send_header("Connection", "close")
                 self.end_headers()
                 if not head_only:
@@ -2951,13 +2961,25 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
 
                 if path == "/api/mobile/backdrop":
                     smap_bg = ctx.db.get_site_map(include_backdrop=True)
-                    self._send_json(
-                        {
-                            "has_backdrop": bool(smap_bg.get("has_backdrop")),
-                            "backdrop_jpeg_b64": smap_bg.get("backdrop_jpeg_b64") or "",
-                            "updated_at": smap_bg.get("updated_at"),
-                        }
-                    )
+                    req_v_bg = (qs.get("v") or [""])[0].strip()
+                    upd_str = str(int(float(smap_bg.get("updated_at") or 0)))
+                    payload_bg = {
+                        "has_backdrop": bool(smap_bg.get("has_backdrop")),
+                        "backdrop_jpeg_b64": smap_bg.get("backdrop_jpeg_b64") or "",
+                        "updated_at": smap_bg.get("updated_at"),
+                    }
+                    if req_v_bg and req_v_bg == upd_str and payload_bg["has_backdrop"]:
+                        body_bg = json.dumps(payload_bg, ensure_ascii=False).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Content-Length", str(len(body_bg)))
+                        self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body_bg)
+                    else:
+                        self._send_json(payload_bg)
                     return
 
                 if path == "/api/mobile/recommend":
@@ -3037,6 +3059,8 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
                 )
                 content = html_txt.encode("utf-8")
 
+            req_v = (parse_qs(urlparse(self.path).query).get("v") or [""])[0].strip()
+            is_immutable = (not rel.endswith(".html")) and bool(req_v) and req_v == _compute_mobile_version()
             try:
                 self.send_response(HTTPStatus.OK)
                 content_type = mime or "application/octet-stream"
@@ -3048,9 +3072,12 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     content_type = f"{content_type}; charset=utf-8"
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(content)))
-                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0")
-                self.send_header("Pragma", "no-cache")
-                self.send_header("Expires", "0")
+                if is_immutable:
+                    self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+                else:
+                    self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0")
+                    self.send_header("Pragma", "no-cache")
+                    self.send_header("Expires", "0")
                 self.send_header("Connection", "close")
                 self.end_headers()
                 if not head_only:

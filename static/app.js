@@ -3807,12 +3807,23 @@ async function switchActiveWorkspace(nextWsId) {
   } catch (_) {}
   state.siteMap.backdropDataUrl = null;
   state.siteMap.backdropLoaded = false;
+  state.lastRecommendedZoneId = null;
+  state.lastRecommendedRoute = null;
+  state.lastDoorWalkPath = null;
+  document.getElementById("voiceResultBox")?.classList.add("hidden");
+  if (typeof camHubState !== "undefined" && camHubState && camHubState.previewSnapshots) {
+    camHubState.previewSnapshots = {};
+  }
   state.calib.cameraId = "";
+  state.calib.dirty = false;
   await refreshWorkspacesCatalog();
   await refreshOverview();
   const cam0 = state.overview?.cameras?.[0]?.camera_id || "";
   if (cam0) {
     await loadCameraSpotsForCalib(cam0);
+  }
+  if (typeof refreshAdsDashboard === "function" && !document.getElementById("tab-ads")?.classList.contains("hidden")) {
+    await refreshAdsDashboard();
   }
   showAppleToast(`已切换至工作空间：${state.overview?.community_name || cleanId}`);
 }
@@ -13051,6 +13062,12 @@ function bindCalibrationConsole() {
   });
 
   document.getElementById("calibCameraSelect").addEventListener("change", async (e) => {
+    if (state.calib.dirty) {
+      if (!window.confirm("当前机位尚有未保存的空间标定修改，确定放弃修改并切换机位吗？")) {
+        e.target.value = state.calib.cameraId || e.target.value;
+        return;
+      }
+    }
     state.lab.calibUserSelectedCam = true;
     state.calib.cameraId = e.target.value;
     document.getElementById("camCrudFormPanel")?.classList.add("hidden");
@@ -14083,55 +14100,69 @@ function bindCalibrationConsole() {
     renderCalibCanvas();
   });
 
-  document.getElementById("btnSaveCalibration").addEventListener("click", async () => {
-    const camId = document.getElementById("calibCameraSelect").value;
-    const zoneId = document.getElementById("calibZoneSelect").value;
-    const mode = state.calib.layerMode || "dual";
-    const calibration_layer =
-      mode === "ground" ? "ground" : mode === "vehicle" ? "vehicle" : "both";
-    if (mode !== "ground") {
-      state.calib.spots.forEach((sp) => ensureSpotVehiclePolygon(sp));
-    }
-    const groundImgPayload =
-      calibration_layer === "vehicle" || state.calib.groundBgIsServerPreview
-        ? undefined
-        : state.calib.fullFrameDataUrl || state.calib.groundBgDataUrl || undefined;
-    const res = await api(`/api/cameras/${encodeURIComponent(camId)}/spots`, {
-      method: "POST",
-      body: JSON.stringify({
-        zone_id: zoneId,
-        image_width: state.calib.imgW,
-        image_height: state.calib.imgH,
-        spots: state.calib.spots,
-        calibration_layer,
-        image_base64: groundImgPayload,
-        evaluate_current: true,
-      }),
-    });
-    if (res.auto_cropped || groundImgPayload) {
-      await loadCameraSpotsForCalib(camId);
-    } else {
-      state.calib.spots = (res.spots || []).map((sp) => {
-        ensureSpotVehiclePolygon(sp);
-        return sp;
-      });
-      markCalibDirty(false);
-      syncSelectedSpotInspector();
-      renderSpotListSidebar();
-      renderCalibCanvas();
-    }
+  document.getElementById("btnSaveCalibration").addEventListener("click", async (ev) => {
+    const saveBtn = ev.currentTarget;
+    const origBtnText = saveBtn.textContent;
     const saveMsg = document.getElementById("calibSaveMsg");
-    saveMsg.style.color = "#1D9E31";
-    const layerLabel =
-      calibration_layer === "ground"
-        ? "无车地面标定层（未改动车辆层）"
-        : calibration_layer === "vehicle"
-        ? "车辆停入标定层（未改动地面层）"
-        : "双层完整空间标定（地面框 + 3D 车体层）";
-    const cropNote = res.auto_cropped ? " · 已智能裁剪车位带" : "";
-    saveMsg.textContent = `✅ 已保存 ${res.spots.length} 个车位的【${layerLabel}】至 ${camId}${cropNote}，态势图已同步更新`;
-    await refreshOverview();
-    renderCameraMetaSummaryCard();
+    saveBtn.disabled = true;
+    saveBtn.textContent = "⏳ 保存标定中…";
+    try {
+      const camId = document.getElementById("calibCameraSelect").value;
+      const zoneId = document.getElementById("calibZoneSelect").value;
+      const mode = state.calib.layerMode || "dual";
+      const calibration_layer =
+        mode === "ground" ? "ground" : mode === "vehicle" ? "vehicle" : "both";
+      if (mode !== "ground") {
+        state.calib.spots.forEach((sp) => ensureSpotVehiclePolygon(sp));
+      }
+      const groundImgPayload =
+        calibration_layer === "vehicle" || state.calib.groundBgIsServerPreview
+          ? undefined
+          : state.calib.fullFrameDataUrl || state.calib.groundBgDataUrl || undefined;
+      const res = await api(`/api/cameras/${encodeURIComponent(camId)}/spots`, {
+        method: "POST",
+        body: JSON.stringify({
+          zone_id: zoneId,
+          image_width: state.calib.imgW,
+          image_height: state.calib.imgH,
+          spots: state.calib.spots,
+          calibration_layer,
+          image_base64: groundImgPayload,
+          evaluate_current: true,
+        }),
+      });
+      if (res.auto_cropped || groundImgPayload) {
+        await loadCameraSpotsForCalib(camId);
+      } else {
+        state.calib.spots = (res.spots || []).map((sp) => {
+          ensureSpotVehiclePolygon(sp);
+          return sp;
+        });
+        markCalibDirty(false);
+        syncSelectedSpotInspector();
+        renderSpotListSidebar();
+        renderCalibCanvas();
+      }
+      saveMsg.style.color = "#1D9E31";
+      const layerLabel =
+        calibration_layer === "ground"
+          ? "无车地面标定层（未改动车辆层）"
+          : calibration_layer === "vehicle"
+          ? "车辆停入标定层（未改动地面层）"
+          : "双层完整空间标定（地面框 + 3D 车体层）";
+      const cropNote = res.auto_cropped ? " · 已智能裁剪车位带" : "";
+      saveMsg.textContent = `✅ 已保存 ${res.spots.length} 个车位的【${layerLabel}】至 ${camId}${cropNote}，态势图已同步更新`;
+      await refreshOverview();
+      renderCameraMetaSummaryCard();
+    } catch (err) {
+      if (saveMsg) {
+        saveMsg.style.color = "#dc2626";
+        saveMsg.textContent = `❌ 保存标定失败：${err.message || err}`;
+      }
+    } finally {
+      saveBtn.disabled = false;
+      saveBtn.textContent = origBtnText;
+    }
   });
 }
 

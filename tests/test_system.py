@@ -8390,6 +8390,162 @@ class CommunityParkingSystemTests(unittest.TestCase):
         self.assertTrue(st2["circuit_open"])
         self.assertEqual(st2["blocked_calls"], 1)
 
+    def test_prod_council_phase2_prompt_cache_immutable_assets_cents_ledger_and_ux_sync(self) -> None:
+        """
+        Permanent Phase 2 regression gates:
+        1) Static Prompt Cache prefix pinning: `STATIC_VLM_SPOT_SYSTEM_PROMPT` & `STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT` contain zero dynamic stall/community tokens and are passed via `role="system"` ahead of `role="user"`
+        2) Content-hashed `immutable` static & backdrop caching across `:8790`, `:18790`, `:18791` (while unversioned/HTML stays `no-store`)
+        3) Integer `unit_price_fen` & `daily_budget_fen` storage + automatic daily budget stop-serving circuit breaker
+        4) Orphan soft-lock reconciliation (`reconcile_locks`) when deleting zones/spot_groups
+        5) Car-ergonomic unlocked viewport, `[Aa]` senior font scaling, cross-port handoff links, `tagFilter` persistence, and 0ms SVG diff skip
+        """
+        import re
+        from app.config import BASE_DIR
+        from app.vision_pipeline import STATIC_VLM_SPOT_SYSTEM_PROMPT
+        from app.voice_gateway import STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT
+
+        # --- Gate 1: Prompt Cache Static System Prefix Pinning ---
+        self.assertGreater(len(STATIC_VLM_SPOT_SYSTEM_PROMPT), 900)
+        self.assertGreater(len(STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT), 800)
+        self.assertNotIn("{spot", STATIC_VLM_SPOT_SYSTEM_PROMPT)
+        self.assertNotIn("{comm_name}", STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT)
+
+        captured_payloads = []
+
+        class _FakeResp:
+            status_code = 200
+            ok = True
+            text = '{"choices":[{"message":{"content":"{\\"status\\":\\"FREE\\",\\"obstacle_type\\":\\"none\\",\\"parking_pose\\":\\"empty_clear\\",\\"confidence\\":0.95,\\"reason\\":\\"ok\\",\\"action_hint\\":\\"\\"}"}}]}'
+
+            @staticmethod
+            def json():
+                return {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": '{"status":"FREE","obstacle_type":"none","parking_pose":"empty_clear","confidence":0.95,"reason":"ok","action_hint":""}'
+                            }
+                        }
+                    ]
+                }
+
+        def _fake_post(url, headers=None, json=None, timeout=None):
+            captured_payloads.append(json)
+            return _FakeResp()
+
+        with patch("app.vision_pipeline.requests.post", side_effect=_fake_post):
+            sample_patch = np.full((64, 64, 3), 110, dtype=np.uint8)
+            vcfg = {"base_url": "http://127.0.0.1:11434/v1", "api_key": "local", "model": "qwen2.5vl"}
+            self.vision._call_slow_lane_vlm(sample_patch, {"label": "01", "spot_type": "standard", "total_meters": 5.2}, vcfg, 5.2)
+            self.vision._call_slow_lane_vlm(sample_patch, {"label": "08", "spot_type": "standard", "total_meters": 5.2}, vcfg, 5.2)
+        self.assertEqual(len(captured_payloads), 2)
+        self.assertEqual(captured_payloads[0]["messages"][0]["role"], "system")
+        self.assertEqual(
+            captured_payloads[0]["messages"][0]["content"],
+            captured_payloads[1]["messages"][0]["content"],
+        )
+
+        # --- Gate 2: Immutable `?v=` Asset & Backdrop Headers vs `no-store` HTML ---
+        ctx = ParkingAppContext(database=self.db)
+        adm_srv = create_http_server(host="127.0.0.1", port=0, ctx=ctx)
+        mob_srv = create_mobile_http_server(host="127.0.0.1", port=0, ctx=ctx)
+        voice_srv = create_voice_http_server(host="127.0.0.1", port=0, ctx=ctx)
+        ctx.stop_camera_ingestor()
+        a_port = adm_srv.server_address[1]
+        m_port = mob_srv.server_address[1]
+        v_port = voice_srv.server_address[1]
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{m_port}/", timeout=5) as r_mhtml:
+                self.assertIn("no-store", r_mhtml.headers.get("Cache-Control", ""))
+                m_html = r_mhtml.read().decode("utf-8")
+            m_ver_match = re.search(r"/mobile\.js\?v=([0-9a-f]+)", m_html)
+            self.assertIsNotNone(m_ver_match)
+            m_ver = m_ver_match.group(1)
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{m_port}/mobile.js?v={m_ver}", timeout=5) as r_mjs:
+                self.assertIn("immutable", r_mjs.headers.get("Cache-Control", ""))
+            with urllib.request.urlopen(f"http://127.0.0.1:{m_port}/mobile.js", timeout=5) as r_mjs_raw:
+                self.assertIn("no-store", r_mjs_raw.headers.get("Cache-Control", ""))
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{v_port}/", timeout=5) as r_vhtml:
+                v_html = r_vhtml.read().decode("utf-8")
+            v_ver_match = re.search(r"/voice\.js\?v=([0-9a-f]+)", v_html)
+            self.assertIsNotNone(v_ver_match)
+            with urllib.request.urlopen(f"http://127.0.0.1:{v_port}/voice.js?v={v_ver_match.group(1)}", timeout=5) as r_vjs:
+                self.assertIn("immutable", r_vjs.headers.get("Cache-Control", ""))
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{a_port}/", timeout=5) as r_ahtml:
+                a_html = r_ahtml.read().decode("utf-8")
+            a_ver_match = re.search(r"/app\.js\?v=([0-9a-f]+)", a_html)
+            self.assertIsNotNone(a_ver_match)
+            with urllib.request.urlopen(f"http://127.0.0.1:{a_port}/app.js?v={a_ver_match.group(1)}", timeout=5) as r_ajs:
+                self.assertIn("immutable", r_ajs.headers.get("Cache-Control", ""))
+        finally:
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
+        # --- Gate 3: Integer `unit_price_fen` & `daily_budget_fen` + Daily Budget Auto-Stop ---
+        ctx.ads.update_settings({"ads_enabled": True})
+        capped_camp = ctx.ads.save_campaign(
+            {
+                "campaign_id": "AD_BUDGET_CAP",
+                "title": "精准分账与日预算上限测试",
+                "advertiser_name": "精算洗车",
+                "billing_model": "CPC",
+                "unit_price": 1.35,
+                "daily_budget": 2.70,
+            }
+        )
+        self.assertEqual(capped_camp["unit_price_fen"], 135)
+        self.assertEqual(capped_camp["daily_budget_fen"], 270)
+
+        # 1st click (135 fen < 270 fen): still serves
+        ctx.ads.record_event("AD_BUDGET_CAP", "click", external_uid="u_cap_1")
+        sel_before = ctx.ads.select_for_mobile_18790(unit_id="3-1", total_effective_free=4)
+        self.assertIn("AD_BUDGET_CAP", [i["campaign_id"] for i in sel_before["items"]])
+
+        # 2nd click (270 fen >= 270 fen): automatically paused for today!
+        ctx.ads.record_event("AD_BUDGET_CAP", "click", external_uid="u_cap_2")
+        sel_after = ctx.ads.select_for_mobile_18790(unit_id="3-1", total_effective_free=4)
+        self.assertNotIn("AD_BUDGET_CAP", [i["campaign_id"] for i in sel_after["items"]])
+
+        # --- Gate 4: Orphan Soft-Lock Reconciliation ---
+        self.db.upsert_zone("Z_TEMP_ORPHAN", "临时测试区", map_x=50.0, map_y=50.0)
+        ctx.recommender._soft_locks.append(
+            {
+                "lock_id": "orphan01",
+                "owner_key": "siri:test",
+                "zone_id": "Z_TEMP_ORPHAN",
+                "group_code": "",
+                "zone_name": "临时测试区",
+                "driver_tag": "test",
+                "unit_id": "3-1",
+                "created_at": 100.0,
+                "expires_at": 9999999999.0,
+            }
+        )
+        self.db.delete_zone("Z_TEMP_ORPHAN")
+        purged = ctx.recommender.reconcile_locks()
+        self.assertGreaterEqual(purged, 1)
+        self.assertFalse(any(lk["zone_id"] == "Z_TEMP_ORPHAN" for lk in ctx.recommender.list_active_locks()))
+
+        # --- Gate 5: Car-Ergonomic Viewport, [Aa] Senior Scaling & Cross-Port Handoff ---
+        mob_html_raw = (BASE_DIR / "static" / "mobile.html").read_text(encoding="utf-8")
+        voice_html_raw = (BASE_DIR / "static" / "voice.html").read_text(encoding="utf-8")
+        mob_js_raw = (BASE_DIR / "static" / "mobile.js").read_text(encoding="utf-8")
+        voice_js_raw = (BASE_DIR / "static" / "voice.js").read_text(encoding="utf-8")
+        self.assertNotIn("user-scalable=no", mob_html_raw)
+        self.assertNotIn("user-scalable=no", voice_html_raw)
+        self.assertIn("btnMobFontScale", mob_html_raw)
+        self.assertIn("vgFontScaleBtn", voice_html_raw)
+        self.assertIn("mobOpenVoicePortalLink", mob_html_raw)
+        self.assertIn("vgOpenMobileMapLink", voice_html_raw)
+        self.assertIn("lastSvgHtml", mob_js_raw)
+        self.assertIn("lastMapSvgHtml", voice_js_raw)
+
 
 if __name__ == "__main__":
     unittest.main()

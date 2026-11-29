@@ -146,6 +146,32 @@ def apply_camera_crop_roi(
     }
 
 
+STATIC_VLM_SPOT_SYSTEM_PROMPT = (
+    "你是「邻里停 (Community Parking)」社区地面停车视觉研判引擎的核心仲裁官。"
+    "你的任务是根据输入的单车位透视裁切图（或无划线弹性顺停带裁切图），严格依据以下物理与几何宪章输出唯一 JSON 判决，严禁输出任何多余解释文字。\n"
+    "【全局视觉判别五大铁律（跨机位静态基准宪章 · 必须 100% 遵守）】\n"
+    "1. 【双层立体与车底色差判定（含家用车与商用厢式货车/面包车/轻卡）】：\n"
+    "   - 图像中若带有青色实线框，代表目标车位的【地面标定层】（无车时路面地砖/标线物理范围）；黄色虚线框代表斜向俯拍视角下本位停入车辆向上延伸投影的【3D 车辆立体包络层】。\n"
+    "   - 凡轮胎、底盘浓黑阴影或主体车厢落在目标车位青色地面框内的机动车（含轿车、SUV、MPV、白色/蓝色方正货厢厢式货车、轻卡、依维柯、工程车），即便靠外侧路牙贴边停放，一律判为 status=\"OCCUPIED\", obstacle_type=\"vehicle\"！\n"
+    "   - 严禁因厢式货车货厢大面积纯白平整、形似方箱而误判为可移动轻物！\n"
+    "2. 【严禁将透水红砖/彩砖地面、车位喷涂图标、充电桩或止退器误判为占用或障碍】：\n"
+    "   - 住宅小区车位普遍铺设红色/橙红/灰红透水砖或植草砖（晴天强光或雨后湿润反光时呈明亮砖红色），车位后沿常装有水泥防撞石、黄黑橡胶止退器（车轮挡）或立柱/壁挂式新能源充电桩。\n"
+    "   - 真正的汽车必有立体车顶、深色挡风玻璃、A/B柱窗框、后视镜、轮胎与车底浓黑接触阴影；若青色地面框内只是平坦铺装地面、砖缝纹理、地面喷涂编号、地面喷涂绿色新能源闪电/轮椅平面图标及后沿固定止退器/充电桩，一律属于空车位基础设施，必须判为 status=\"FREE\", obstacle_type=\"none\", parking_pose=\"empty_clear\", action_hint=\"\"！\n"
+    "   - 若车辆完全停在左右相邻车位线外（仅侧面透视擦边），或上方摇晃树冠/树影落在框内而地面无本位车轮底盘接触，同样必须判为 status=\"FREE\", obstacle_type=\"none\", parking_pose=\"empty_clear\"。\n"
+    "3. 【定位姿态 parking_pose 规范】：\n"
+    "   - 车辆已在框内静止停稳填 \"parked_stationary\"；车身斜跨在车位前口与车道之间正在倒库/揉库进出填 \"maneuvering\"；空置无车填 \"empty_clear\"。\n"
+    "4. 【动态活体让行（行人/宠物猫狗）】：\n"
+    "   - 若车位内仅有临时行人驻足/经过，或猫、狗等小动物停留，活体会在车辆慢速驶近时自行避让，车位可用！必须判为 status=\"FREE\", obstacle_type=\"pedestrian\"，并在 action_hint 给出温和减速让行提示。\n"
+    "5. 【轻便物 movable vs 重物/霸位 BLOCKED 严格分界】：\n"
+    "   - 仅当车位内只有皮球、单车、未锁死轻便电瓶车、空纸箱、小塑料桶或 1~4 块零散小砖头等单人随手可移开的轻物时，判为 status=\"FREE\", obstacle_type=\"movable\"；\n"
+    "   - 凡反光锥桶/雪糕桶、竖起金属地锁、水泥石墩、大型环卫垃圾箱、重型三轮车、大型货箱或 ≥5 块成堆码放砖头/建筑垃圾，一律严禁判为 movable，必须判为 status=\"BLOCKED\", obstacle_type=\"immovable\"！\n"
+    "【标准输出 JSON 模板与 Few-Shot 示例（严格保持字段类型一致）】\n"
+    "- 标准车位空置示例：{\"status\":\"FREE\",\"obstacle_type\":\"none\",\"parking_pose\":\"empty_clear\",\"confidence\":0.96,\"reason\":\"红砖路面空置无车辆\",\"action_hint\":\"\"}\n"
+    "- 标准车位有车示例：{\"status\":\"OCCUPIED\",\"obstacle_type\":\"vehicle\",\"parking_pose\":\"parked_stationary\",\"confidence\":0.97,\"reason\":\"车位内停放深色SUV\",\"action_hint\":\"\"}\n"
+    "- 锥桶地锁霸位示例：{\"status\":\"BLOCKED\",\"obstacle_type\":\"immovable\",\"parking_pose\":\"empty_clear\",\"confidence\":0.95,\"reason\":\"反光雪糕桶占道锁位\",\"action_hint\":\"车位被锥桶占用无法直接停入\"}\n"
+    )
+
+
 class VisionPipeline:
     """
     Privacy-first 3-stage parking occupancy vision funnel:
@@ -4773,6 +4799,7 @@ class VisionPipeline:
         max_tokens: int = 240,
         reasoning_effort: str = "low",
         timeout_override: Optional[float] = None,
+        system_prompt: Optional[str] = None,
     ) -> Tuple[Optional[str], Optional[str], str]:
         url, api_style, primary_headers, fallback_headers = self.resolve_vlm_request_target(vlm_cfg)
         if not vlm_cfg.get("base_url", "").strip():
@@ -4806,31 +4833,31 @@ class VisionPipeline:
             content_blocks: List[Dict[str, Any]] = [{"type": "input_text", "text": prompt_text}]
             for u in uris:
                 content_blocks.append({"type": "input_image", "image_url": u, "detail": "auto"})
+            input_msgs: List[Dict[str, Any]] = []
+            if system_prompt:
+                input_msgs.append(
+                    {"role": "system", "content": [{"type": "input_text", "text": system_prompt}]}
+                )
+            input_msgs.append({"role": "user", "content": content_blocks})
             payload: Dict[str, Any] = {
                 "model": model_name,
                 "reasoning": {"effort": reasoning_effort},
                 "max_output_tokens": max(max_tokens, 1024),
-                "input": [
-                    {
-                        "role": "user",
-                        "content": content_blocks,
-                    }
-                ],
+                "input": input_msgs,
             }
         else:
             content_blocks = [{"type": "text", "text": prompt_text}]
             for u in uris:
                 content_blocks.append({"type": "image_url", "image_url": {"url": u}})
+            chat_msgs: List[Dict[str, Any]] = []
+            if system_prompt:
+                chat_msgs.append({"role": "system", "content": system_prompt})
+            chat_msgs.append({"role": "user", "content": content_blocks})
             payload = {
                 "model": model_name,
                 "temperature": 0.1,
                 "max_tokens": max_tokens,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": content_blocks,
-                    }
-                ],
+                "messages": chat_msgs,
             }
 
         is_local_mock = "127.0.0.1" in url or "localhost" in url
@@ -4996,46 +5023,32 @@ class VisionPipeline:
         if spot["spot_type"] == "elastic_strip":
             total_m = float(spot["total_meters"])
             prompt = (
-                f"这是一段小区路侧无划线弹性顺停区域的俯拍裁切图，物理总长度约 {total_m:.1f} 米"
-                f"（每辆普通家用轿车顺停约需 {car_len_m:.1f} 米）。"
-                "请观察画面中已停放的汽车、可移开轻物（自行车/球/纸箱）及固定障碍物（锥桶/地锁），判断剩余连续可停路段能正常停入几辆家用轿车。"
-                '仅输出严格 JSON：{"status":"FREE"|"OCCUPIED"|"BLOCKED", "obstacle_type":"none"|"pedestrian"|"movable"|"immovable"|"vehicle", "free_units":整数, "occupied_units":整数, "confidence":0.0到1.0, "reason":"不超过20字中文说明", "action_hint":"如有行人或可移轻物请给出不超过24字处理建议，否则填\\"\\""}'
+                f"模式：路侧无划线弹性顺停带【{spot['label']}】，物理总长约 {total_m:.1f} 米（单车顺停约需 {car_len_m:.1f} 米）。\n"
+                '请按系统宪章仅输出严格 JSON：{"status":"FREE"|"OCCUPIED"|"BLOCKED", "obstacle_type":"none"|"pedestrian"|"movable"|"immovable"|"vehicle", "free_units":整数, "occupied_units":整数, "confidence":0.0到1.0, "reason":"不超过20字中文说明", "action_hint":"不超过24字建议或\\"\\""}'
             )
         else:
             if has_dual_layer_outline:
-                ctx_desc = (
-                    f"这是小区地面车位【{spot['label']}】的双层空间标定透视截图：\n"
-                    f"- 青色实线框（标有 #{spot['label']}）：目标车位的【地面标定层】（无车时地面砖/标线范围）；\n"
-                    "- 黄色虚线框及连接线：目标车位对应的【3D 车辆立体包络层】（有车停入后，因斜向俯拍视角，车身/车窗/车顶向上延伸投影的立体区域）。\n"
+                prompt = (
+                    f"模式：双层标定地面车位【#{spot['label']}】（青色实线为地面标定层，黄色虚线为 3D 车身包络层）。\n"
+                    '请按系统宪章仅输出严格 JSON：{"status":"FREE"|"OCCUPIED"|"BLOCKED", "obstacle_type":"none"|"pedestrian"|"movable"|"immovable"|"vehicle", "parking_pose":"parked_stationary"|"maneuvering"|"empty_clear", "confidence":0.0到1.0, "reason":"不超过18字识别结论", "action_hint":"不超过28字建议或\\"\\""}'
                 )
             elif has_context_outline:
-                ctx_desc = (
-                    f"这是小区地面车位【{spot['label']}】带左右邻位环境的透视截图，青色线框（标有 #{spot['label']}）标出了目标车位的地面范围。\n"
+                prompt = (
+                    f"模式：带左右邻位参照地面车位【#{spot['label']}】（青色线框为本车位地面范围）。\n"
+                    '请按系统宪章仅输出严格 JSON：{"status":"FREE"|"OCCUPIED"|"BLOCKED", "obstacle_type":"none"|"pedestrian"|"movable"|"immovable"|"vehicle", "parking_pose":"parked_stationary"|"maneuvering"|"empty_clear", "confidence":0.0到1.0, "reason":"不超过18字识别结论", "action_hint":"不超过28字建议或\\"\\""}'
                 )
             else:
-                ctx_desc = f"这是小区地面停车位【{spot['label']}】的局部图。\n"
-
-            prompt = (
-                ctx_desc
-                + "请结合【地面标定层】、【3D 车辆立体层】以及【车身底部与地面颜色/阴影对比】精准判断目标车位当前状态与物业停车指引：\n"
-                "1. 【双层立体与车底色差判定（含厢式货车/面包车/轻卡，极其重要）】：\n"
-                "   - 在斜拍视角下，停在本车位内的机动车（包括家用轿车、SUV、MPV，以及【白色/蓝色方正货厢的厢式货车/箱式货车、轻卡、面包车、依维柯、工程车】），只要其轮胎/底盘或主体货厢落在本车位青色地面框内（即便靠外侧路牙/绿化带边缘贴边停放），一律必须判为 status=\"OCCUPIED\", obstacle_type=\"vehicle\"！\n"
-                "   - 严禁因厢式货车货厢大面积纯白平整、形似方箱而误判为可移动轻物！\n"
-                "2. 【严禁将透水红砖/彩砖地面与车位后段防撞石/防撞条误判为占用或障碍（核心铁律）】：\n"
-                "   - 小区车位常铺设红色/橙红/灰红透水砖或植草砖（晴天阳光直射或雨后湿润反光时表面会呈现明亮橙红色，与灰色柏油马路颜色截然不同），且车位后沿靠近路牙/绿篱处常装有【水泥防撞石、黄黑橡胶防撞条/止退器（车轮挡）】用于防止倒车出界！\n"
-                "   - 【严禁把橙红透水砖空地面误判为红色汽车】：真正的汽车必有立体车顶/深色挡风玻璃/A柱B柱车窗框/后视镜/车轮轮胎与车底浓黑阴影；若青色地面框内只是平坦的橙红/砖红色地面砖铺装（即使反光发亮）而无车窗玻璃和立体车厢，必须判为 status=\"FREE\", obstacle_type=\"none\", parking_pose=\"empty_clear\", action_hint=\"\"！\n"
-                "   - 透水红砖/彩砖铺装地面、砖缝纹理、地面喷涂车位号、地面喷涂的新能源小汽车/充电插头/闪电/无障碍轮椅平面图标与绿色边框线、以及车位后段的固定【立柱/壁挂充电桩、充电枪线、防撞石 / 黄黑防撞条 / 止退器 / 路缘石】均属于正常空车位基础设施，绝不是停放车辆也不是障碍物！\n"
-                "   - 同样，若汽车完全停在隔壁车位线外（注意不要把左右相邻车位的白色/深色车身侧面误算进本位青色框），或摇晃树枝/绿叶/灌木仅伸入上方黄色 3D 框、地面仅有斑驳树影/落叶而青色地面框无本位车轮/底盘接触，也必须判为 status=\"FREE\", obstacle_type=\"none\", parking_pose=\"empty_clear\"。\n"
-                "   - 同时请判断车辆定位姿态 `parking_pose`：若车辆已正常停在车位标定框内部静止停稳，填 \"parked_stationary\"；若车身斜跨在车位前口与马路之间正在倒车入库/驶出揉库，填 \"maneuvering\"；若车位空置无车，填 \"empty_clear\"。\n"
-                "3. 【临时有人或猫狗小动物（动态活体让行）】：若车位内有行人驻足/路过，或有猫、狗等宠物/小动物停留，活体会在车辆慢速驶近时自行避让，车位可用！必须判为 status=\"FREE\", obstacle_type=\"pedestrian\"，并在 action_hint 提示（如“临时有人，驶近请减速示意让行”或“车位内有猫狗小动物，请慢速鸣笛观察避让后停入”）。\n"
-                "4. 【可移动轻便物 & 少量零散砖头（仅限单人随手可拎走的小体积轻物）】：仅当车位内只有篮球/皮球、自行车、未锁死轻便两轮电动车/滑板车、空纸箱、小塑料桶，或者【车位中部仅有少量零散砖头（1~4块散砖）】等车主单人徒手几秒即可挪至路边的小型轻物时，才判为 status=\"FREE\", obstacle_type=\"movable\"，并在 action_hint 给出具体指引。\n"
-                "5. 【大体量不可移动重物 & 成堆砌砖/锥桶/地锁霸位（严禁判为 movable）】：任何体积庞大、沉重、单人无法徒手挪开的物体（如大型货箱/集装箱体、大型机械设备、大号环卫垃圾箱、重型货运三轮车、水泥石墩、【成堆码放/堆砌的砖头（≥5块砖堆或建筑垃圾）】），以及反光锥桶/雪糕桶、车位中央竖起T型/三角形金属地锁，一律必须判为 status=\"BLOCKED\", obstacle_type=\"immovable\"！\n"
-                "仅输出严格 JSON：\n"
-                '{"status":"FREE"|"OCCUPIED"|"BLOCKED", "obstacle_type":"none"|"pedestrian"|"movable"|"immovable"|"vehicle", "parking_pose":"parked_stationary"|"maneuvering"|"empty_clear", "confidence":0.0到1.0, "reason":"不超过18字识别结论", "action_hint":"不超过28字处理建议（纯净空位或已停汽车填\\"\\"）"}'
-            )
+                prompt = (
+                    f"模式：单车位局部俯拍图【#{spot['label']}】。\n"
+                    '请按系统宪章仅输出严格 JSON：{"status":"FREE"|"OCCUPIED"|"BLOCKED", "obstacle_type":"none"|"pedestrian"|"movable"|"immovable"|"vehicle", "parking_pose":"parked_stationary"|"maneuvering"|"empty_clear", "confidence":0.0到1.0, "reason":"不超过18字识别结论", "action_hint":"不超过28字建议或\\"\\""}'
+                )
 
         content, err, _ = self._post_vlm_completions(
-            vlm_cfg, prompt, f"data:image/jpeg;base64,{b64_jpg}", max_tokens=340
+            vlm_cfg,
+            prompt,
+            f"data:image/jpeg;base64,{b64_jpg}",
+            max_tokens=340,
+            system_prompt=STATIC_VLM_SPOT_SYSTEM_PROMPT,
         )
         if err or not content:
             return None, err

@@ -980,6 +980,8 @@ class Database:
                     category TEXT NOT NULL DEFAULT 'car_wash',
                     billing_model TEXT NOT NULL DEFAULT 'CPS',
                     unit_price REAL NOT NULL DEFAULT 0.0,
+                    unit_price_fen INTEGER NOT NULL DEFAULT 0,
+                    daily_budget_fen INTEGER NOT NULL DEFAULT 0,
                     priority_tier INTEGER NOT NULL DEFAULT 2,
                     weight INTEGER NOT NULL DEFAULT 5,
                     enabled INTEGER NOT NULL DEFAULT 1,
@@ -1233,6 +1235,13 @@ class Database:
         bind_cols = {r["name"] for r in conn.execute("PRAGMA table_info(im_user_bindings)").fetchall()}
         if "voice_lang" not in bind_cols:
             conn.execute("ALTER TABLE im_user_bindings ADD COLUMN voice_lang TEXT NOT NULL DEFAULT 'zh-CN'")
+
+        ad_camp_cols = {r["name"] for r in conn.execute("PRAGMA table_info(ad_campaigns)").fetchall()}
+        if "unit_price_fen" not in ad_camp_cols:
+            conn.execute("ALTER TABLE ad_campaigns ADD COLUMN unit_price_fen INTEGER NOT NULL DEFAULT 0")
+            conn.execute("UPDATE ad_campaigns SET unit_price_fen = CAST(ROUND(unit_price * 100.0) AS INTEGER)")
+        if "daily_budget_fen" not in ad_camp_cols:
+            conn.execute("ALTER TABLE ad_campaigns ADD COLUMN daily_budget_fen INTEGER NOT NULL DEFAULT 0")
 
     def _seed_if_empty(self) -> None:
         with self._lock, self._connect() as conn:
@@ -6659,6 +6668,12 @@ class Database:
     def _row_to_ad_campaign(row: sqlite3.Row) -> Dict[str, Any]:
         d = dict(row)
         d["enabled"] = bool(d.get("enabled"))
+        fen = int(d.get("unit_price_fen") or round(float(d.get("unit_price") or 0.0) * 100))
+        d["unit_price_fen"] = fen
+        d["unit_price"] = round(fen / 100.0, 2)
+        db_fen = max(0, int(d.get("daily_budget_fen") or 0))
+        d["daily_budget_fen"] = db_fen
+        d["daily_budget"] = round(db_fen / 100.0, 2)
         for col_json, out_key in (
             ("placements_json", "placements"),
             ("creative_json", "creative"),
@@ -6699,14 +6714,27 @@ class Database:
                 "SELECT created_at FROM ad_campaigns WHERE campaign_id = ?", (cid,)
             ).fetchone()
             created_at = float(prev["created_at"]) if prev else now
+            price_fen = int(
+                camp.get("unit_price_fen")
+                if camp.get("unit_price_fen") is not None
+                else round(float(camp.get("unit_price") or 0.0) * 100)
+            )
+            budget_fen = max(
+                0,
+                int(
+                    camp.get("daily_budget_fen")
+                    if camp.get("daily_budget_fen") is not None
+                    else round(float(camp.get("daily_budget") or 0.0) * 100)
+                ),
+            )
             conn.execute(
                 """
                 INSERT INTO ad_campaigns (
                     campaign_id, title, subtitle, advertiser_name, category, billing_model,
-                    unit_price, priority_tier, weight, enabled,
+                    unit_price, unit_price_fen, daily_budget_fen, priority_tier, weight, enabled,
                     placements_json, creative_json, targeting_json, partner_token,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(campaign_id) DO UPDATE SET
                     title = excluded.title,
                     subtitle = excluded.subtitle,
@@ -6714,6 +6742,8 @@ class Database:
                     category = excluded.category,
                     billing_model = excluded.billing_model,
                     unit_price = excluded.unit_price,
+                    unit_price_fen = excluded.unit_price_fen,
+                    daily_budget_fen = excluded.daily_budget_fen,
                     priority_tier = excluded.priority_tier,
                     weight = excluded.weight,
                     enabled = excluded.enabled,
@@ -6730,7 +6760,9 @@ class Database:
                     str(camp.get("advertiser_name") or ""),
                     str(camp.get("category") or "car_wash"),
                     str(camp.get("billing_model") or "CPS"),
-                    float(camp.get("unit_price") or 0.0),
+                    round(price_fen / 100.0, 2),
+                    price_fen,
+                    budget_fen,
                     int(camp.get("priority_tier") or 2),
                     int(camp.get("weight") or 5),
                     1 if camp.get("enabled", True) else 0,

@@ -48,8 +48,10 @@
   const LS_SC_ARRIVAL_COORDS = `cp_voice_${WS_KEY_PREFIX}sc_arrival_coords`;
   const LS_SC_ARRIVAL_RADIUS = `cp_voice_${WS_KEY_PREFIX}sc_arrival_radius`;
   const LS_MAP_APP = `cp_voice_${WS_KEY_PREFIX}map_app`;
-  const LS_DEVICE_UID = `cp_voice_device_uid`;
+  const LS_DEVICE_UID = `cp_voice_${WS_KEY_PREFIX}device_uid`;
   const LS_CUSTOM_CHIPS = `cp_voice_${WS_KEY_PREFIX}custom_chips`;
+  const LS_TAG_FILTER = `cp_voice_${WS_KEY_PREFIX}tag_filter`;
+  const LS_FONT_SCALE = `cp_voice_${WS_KEY_PREFIX}font_scale`;
 
   const MANUAL_OPT_VAL = "__manual__";
 
@@ -178,6 +180,19 @@
   if (urlParams.get("lang") || urlParams.get("voice_lang")) {
     state.voiceLang = (urlParams.get("lang") || urlParams.get("voice_lang") || "").trim();
     if (state.voiceLang) localStorage.setItem(LS_VOICE_LANG, state.voiceLang);
+  }
+  if (urlParams.get("vehicle_type") || urlParams.get("vehicle")) {
+    state.vehicle = (urlParams.get("vehicle_type") || urlParams.get("vehicle") || "").trim() === "ev" ? "ev" : "sedan";
+    localStorage.setItem(LS_VEHICLE, state.vehicle);
+  }
+  const qTagInit = (urlParams.get("tag") || urlParams.get("tag_filter") || "").trim();
+  state.tagFilter = qTagInit || (localStorage.getItem(LS_TAG_FILTER) || "").trim();
+  const savedFontScale = (localStorage.getItem(LS_FONT_SCALE) || "").trim();
+  if (savedFontScale === "lg" || savedFontScale === "xl") {
+    state.fontScale = savedFontScale;
+    document.documentElement.classList.add(`font-scale-${savedFontScale}`);
+  } else {
+    state.fontScale = "md";
   }
   if (urlParams.get("autostart") === "1") {
     state.autostartRequested = true;
@@ -599,7 +614,20 @@
           }
         };
         audio.onended = nextSeg;
-        audio.onerror = nextSeg;
+        audio.onerror = () => {
+          // Graceful fallback to local Web Speech synthesis when cloud TTS returns 503 / network error
+          if ("speechSynthesis" in window) {
+            try {
+              const utt = new SpeechSynthesisUtterance(queue[idx]);
+              utt.lang = "zh-CN";
+              utt.onend = nextSeg;
+              utt.onerror = nextSeg;
+              window.speechSynthesis.speak(utt);
+              return;
+            } catch (_e) {}
+          }
+          nextSeg();
+        };
         audio.play().catch(() => nextSeg());
       };
       playAudioIdx(0);
@@ -1296,6 +1324,10 @@
       </g>`;
     });
 
+    if (state.lastMapSvgHtml === html) {
+      return;
+    }
+    state.lastMapSvgHtml = html;
     svg.innerHTML = html;
   }
 
@@ -1521,6 +1553,21 @@
   }
 
   function syncMobileLinks() {
+    const mobLink = el("vgOpenMobileMapLink");
+    if (mobLink) {
+      const base = state.mobileUrl || resolveMobileViewerUrl("");
+      try {
+        const u = new URL(base, window.location.origin);
+        if (state.workspaceId && state.workspaceId !== "default") u.searchParams.set("ws", state.workspaceId);
+        if (state.unitId) u.searchParams.set("unit", state.unitId);
+        if (state.vehicle) u.searchParams.set("vehicle_type", state.vehicle);
+        if (state.tagFilter) u.searchParams.set("tag", state.tagFilter);
+        if (state.token) u.searchParams.set("token", state.token);
+        mobLink.href = u.toString();
+      } catch (_e) {
+        mobLink.href = base;
+      }
+    }
     refreshVoiceMap();
   }
 
@@ -2583,6 +2630,24 @@
   }
 
   function bindEvents() {
+    const fontBtn = el("vgFontScaleBtn");
+    if (fontBtn) {
+      const syncVgAa = () => {
+        fontBtn.textContent = state.fontScale === "xl" ? "Aa+" : state.fontScale === "lg" ? "Aa·" : "Aa";
+      };
+      syncVgAa();
+      fontBtn.addEventListener("click", () => {
+        const order = ["md", "lg", "xl"];
+        const next = order[(order.indexOf(state.fontScale || "md") + 1) % order.length];
+        state.fontScale = next;
+        document.documentElement.classList.remove("font-scale-lg", "font-scale-xl");
+        if (next === "lg" || next === "xl") document.documentElement.classList.add(`font-scale-${next}`);
+        localStorage.setItem(LS_FONT_SCALE, next);
+        syncVgAa();
+        showToast(next === "xl" ? "已切换：特大字号" : next === "lg" ? "已切换：大字模式" : "已恢复：标准字号");
+      });
+    }
+
     el("vgPageTabs").addEventListener("click", (ev) => {
       const btn = ev.target.closest(".vg-page-tab");
       if (!btn) return;
@@ -2667,6 +2732,7 @@
       } else if (state.vehicle !== "ev" && state.tagFilter === "ev_charging") {
         state.tagFilter = "";
       }
+      localStorage.setItem(LS_TAG_FILTER, state.tagFilter || "");
       syncShortcutBuilderUI();
       refreshBrief(true);
     });
@@ -2678,6 +2744,7 @@
         if (!pill) return;
         const nextTag = pill.getAttribute("data-tag") || "";
         state.tagFilter = state.tagFilter === nextTag && nextTag ? "" : nextTag;
+        localStorage.setItem(LS_TAG_FILTER, state.tagFilter || "");
         if (state.tagFilter === "ev_charging" && state.vehicle === "sedan") {
           state.vehicle = "ev";
           el("vgVehicleSelect").value = "ev";

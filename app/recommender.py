@@ -72,6 +72,24 @@ class ParkingRecommender:
         with self._lock:
             self._soft_locks.clear()
 
+    def reconcile_locks(self) -> int:
+        """Purge any in-transit soft locks referencing deleted/renamed zones or spot_groups."""
+        valid_zones = {str(z.get("zone_id") or "") for z in (self.db.list_zones() or [])}
+        valid_groups = {
+            str(s.get("group_code") or "")
+            for s in (self.db.list_spots() or [])
+            if str(s.get("group_code") or "").strip()
+        }
+        with self._lock:
+            before = len(self._soft_locks)
+            self._soft_locks = [
+                lk
+                for lk in self._soft_locks
+                if str(lk.get("zone_id") or "") in valid_zones
+                and (not str(lk.get("group_code") or "").strip() or str(lk.get("group_code")) in valid_groups)
+            ]
+            return before - len(self._soft_locks)
+
     def get_zone_summaries(
         self, vehicle_type: str = "sedan", now: Optional[float] = None
     ) -> List[Dict[str, Any]]:

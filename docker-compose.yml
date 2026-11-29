@@ -24,20 +24,28 @@ services:
       com.centurylinklabs.watchtower.enable: "${WATCHTOWER_ENABLE:-true}"
     environment:
       - TZ=Asia/Shanghai
+      - PARKING_ADMIN_TOKEN=${PARKING_ADMIN_TOKEN:-}
       - PUBLIC_MOBILE_URL=${PUBLIC_MOBILE_URL:-}
       - PUBLIC_VOICE_URL=${PUBLIC_VOICE_URL:-}
       - VOICE_GATEWAY_TOKEN=${VOICE_GATEWAY_TOKEN:-}
       - VOICE_ICLOUD_SHORTCUT_URL=${VOICE_ICLOUD_SHORTCUT_URL:-}
+      - FTP_PASV_PORT_RANGE=${FTP_PASV_PORT_RANGE:-21100-21104}
+      - FTP_PASV_PUBLIC_IP=${FTP_PASV_PUBLIC_IP:-}
+      - FINOPS_DAILY_BUDGET_CNY=${FINOPS_DAILY_BUDGET_CNY:-5.0}
+      - TRUSTED_PROXY_CIDRS=${TRUSTED_PROXY_CIDRS:-}
+    security_opt:
+      - no-new-privileges:true
     ports:
       # 管理控制台默认仅暴露给宿主机回环口 (127.0.0.1:8790)，防止公网误扫管理端；
-      # 如需局域网其他电脑管理，可设环境变量 PARKING_ADMIN_BIND=0.0.0.0
+      # 如需局域网其他电脑管理，可设环境变量 PARKING_ADMIN_BIND=0.0.0.0 并配置强 PARKING_ADMIN_TOKEN
       - "${PARKING_ADMIN_BIND:-127.0.0.1}:${PARKING_PORT:-8790}:8790"
       # :18790 极简手机看图与播报端（只读无管理接口）
       - "${PARKING_MOBILE_PORT:-18790}:18790"
       # :18791 Siri CarPlay 免手语音 / 自有大模型问答 / 普通微信 ClawBot 网关
       - "${PARKING_VOICE_PORT:-18791}:18791"
-      # :2121 局域网摄像头 FTP 内存接收口
-      - "${PARKING_FTP_PORT:-2121}:2121"
+      # :2121 摄像头 FTP 内存接收口及固定被动端口池（默认仅绑 127.0.0.1，局域网推流可设 PARKING_FTP_BIND=局域网IP）
+      - "${PARKING_FTP_BIND:-127.0.0.1}:${PARKING_FTP_PORT:-2121}:2121"
+      - "${PARKING_FTP_BIND:-127.0.0.1}:21100-21104:21100-21104"
     volumes:
       - ./data:/app/data
     logging:
@@ -104,6 +112,7 @@ services:
   rollback-guard:
     image: ${PARKING_IMAGE:-ghcr.io/wanggaoxiong/community-parking:latest}
     container_name: community-parking-rollback-guard
+    user: "0:0"
     profiles: ["autoupdate"]
     restart: always
     depends_on:

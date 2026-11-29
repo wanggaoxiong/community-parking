@@ -1122,6 +1122,74 @@ def _inject_credentials_if_needed(url: str, username: str, password: str, protoc
         return raw
 
 
+ALLOWED_CAMERA_SCHEMES = ("http", "https", "rtsp", "rtsps", "rtmp", "rtmps")
+BLOCKED_METADATA_HOSTS = {
+    "metadata.google.internal",
+    "metadata.azure.com",
+    "metadata",
+    "169.254.169.254",
+    "100.100.100.200",
+    "0.0.0.0",
+}
+SELF_SERVICE_PORTS = {8790, 18790, 18791, 2121}
+
+
+def validate_camera_ingest_url(url: str) -> str:
+    """
+    Validate camera ingest/probe URL to block SSRF against cloud metadata services
+    (169.254.169.254 / 100.100.100.200), local file:// disclosure, and app self-ports.
+    """
+    raw = str(url or "").strip()
+    if not raw:
+        raise ValueError("摄像头地址不能为空")
+    sp = urllib.parse.urlsplit(raw)
+    scheme = (sp.scheme or "").lower()
+    if scheme not in ALLOWED_CAMERA_SCHEMES:
+        raise ValueError(f"不支持或禁止的协议 '{scheme or 'file'}'（仅允许 HTTP/HTTPS/RTSP/RTMP）")
+    host = (sp.hostname or "").strip().lower()
+    if not host:
+        raise ValueError("摄像头地址缺少有效主机名或 IP")
+    if host in BLOCKED_METADATA_HOSTS or host.endswith(".internal"):
+        raise ValueError("安全拦截：禁止访问云平台元数据地址或保留内网域")
+
+    def _check_ip_obj(ip_obj: Any, port_num: Optional[int]) -> None:
+        if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified:
+            raise ValueError("安全拦截：禁止访问链路本地 (169.254.x.x / IMDS) 或保留地址")
+        if str(ip_obj) in ("100.100.100.200", "fd00:ec2::254"):
+            raise ValueError("安全拦截：禁止访问云主机元数据服务 (IMDS)")
+        if ip_obj.is_loopback:
+            if os.environ.get("PARKING_BLOCK_LOOPBACK_INGEST", "").lower() in ("1", "true", "yes"):
+                raise ValueError("安全拦截：当前运行策略禁止摄像头拉流访问本机回环地址")
+            if port_num in SELF_SERVICE_PORTS:
+                raise ValueError("安全拦截：禁止将本系统自身服务端口配置为摄像头源")
+
+    eff_port = sp.port or (443 if scheme == "https" else (554 if scheme.startswith("rtsp") else 80))
+    try:
+        ip = ipaddress.ip_address(host)
+        _check_ip_obj(ip, eff_port)
+    except ValueError as ve:
+        if "安全拦截" in str(ve):
+            raise
+        if host in ("localhost", "ip6-localhost") and eff_port in SELF_SERVICE_PORTS:
+            raise ValueError("安全拦截：禁止将本系统自身服务端口配置为摄像头源") from ve
+        try:
+            infos = socket.getaddrinfo(host, None)
+            for info in infos:
+                cand_ip = ipaddress.ip_address(info[4][0])
+                _check_ip_obj(cand_ip, eff_port)
+        except ValueError:
+            raise
+        except OSError:
+            pass
+    return raw
+
+
+class _SafeCameraRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        validate_camera_ingest_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _is_bypass_proxy_host(hostname: str) -> bool:
     h = str(hostname or "").strip().lower()
     if not h:
@@ -1199,7 +1267,7 @@ def _build_http_opener(
             host_part = f"{host_part}:{sp.port}"
         clean_url = urllib.parse.urlunsplit((sp.scheme, host_part, sp.path, sp.query, sp.fragment))
 
-    handlers: List[Any] = []
+    handlers: List[Any] = [_SafeCameraRedirectHandler()]
     if _is_bypass_proxy_host(sp.hostname or ""):
         handlers.append(urllib.request.ProxyHandler({}))
 
@@ -1270,6 +1338,7 @@ def grab_http_or_mjpeg_frame(
 ) -> Tuple[bytes, int, int, Dict[str, Any]]:
     if not url:
         raise ValueError("未配置抓拍 HTTP 地址（请填写摄像头 IP 或完整抓图 URL）")
+    validate_camera_ingest_url(url)
 
     opener, clean_url, headers = _build_http_opener(
         url,
@@ -1353,6 +1422,11 @@ def _opencv_capture_worker(
     timeout_sec: float,
     is_usb: bool = False,
 ) -> np.ndarray:
+    if is_usb:
+        if os.environ.get("PARKING_DISABLE_USB_CAMERA", "").lower() in ("1", "true", "yes"):
+            raise ValueError("当前容器安全策略已禁用宿主机本地 USB 设备枚举")
+    else:
+        validate_camera_ingest_url(str(source))
     us_timeout = int(max(2.0, float(timeout_sec)) * 1_000_000)
     cap = None
     try:
@@ -1791,6 +1865,12 @@ def probe_onvif_camera(
 ) -> Dict[str, Any]:
     """Safe REST-friendly wrapper around `probe_onvif_device`."""
     try:
+        scheme_p = "https" if use_tls else "http"
+        clean_h = str(host or "").strip()
+        if "://" in clean_h:
+            validate_camera_ingest_url(clean_h)
+        elif clean_h:
+            validate_camera_ingest_url(f"{scheme_p}://{clean_h}:{int(onvif_port or 80)}/onvif/device_service")
         res = probe_onvif_device(
             host=host,
             port=onvif_port,

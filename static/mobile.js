@@ -1,6 +1,21 @@
 (function () {
   "use strict";
 
+  try {
+    const rp = new URLSearchParams(window.location.search);
+    if (rp.get("reset_local_identity") === "1") {
+      Object.keys(localStorage).forEach((k) => {
+        if (k.startsWith("parking_mobile_") || k.startsWith("cp_mob_")) localStorage.removeItem(k);
+      });
+      Object.keys(sessionStorage).forEach((k) => {
+        if (k.startsWith("parking_mobile_") || k.startsWith("cp_mob_")) sessionStorage.removeItem(k);
+      });
+      rp.delete("reset_local_identity");
+      const qsClean = rp.toString();
+      window.history.replaceState(null, "", window.location.pathname + (qsClean ? `?${qsClean}` : "") + window.location.hash);
+    }
+  } catch (_e) {}
+
   function detectWorkspaceId() {
     const m = (window.location.pathname || "").match(/^\/w\/([a-zA-Z0-9_-]{1,40})(?:\/|$)/);
     if (m && m[1]) return m[1];
@@ -895,7 +910,7 @@
         2
       )}" height="${(worldH - 0.5).toFixed(
         2
-      )}" rx="2.6" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="0.4"/>
+      )}" rx="2.6" fill="var(--map-canvas, #F8FAFC)" stroke="var(--map-stroke, #E2E8F0)" stroke-width="0.4"/>
     `;
 
     if (state.showBackdrop && state.backdropDataUrl) {
@@ -1087,12 +1102,12 @@
 
       const effSt = sp.effective_status || sp.status || "FREE";
       const obsType = String(sp.obstacle_type || "none").toLowerCase();
-      let fill = "#24B83B";
+      let fill = "#059669";
       if (effSt === "FREE" && obsType === "movable") fill = "#0D9488";
       else if (effSt === "FREE" && obsType === "pedestrian") fill = "#0284C7";
-      else if (effSt === "OCCUPIED") fill = "#F03226";
-      else if (effSt === "BLOCKED") fill = "#F58A00";
-      else if (effSt === "UNKNOWN") fill = "#64748B";
+      else if (effSt === "OCCUPIED") fill = "#64748B";
+      else if (effSt === "BLOCKED") fill = "#D97706";
+      else if (effSt === "UNKNOWN") fill = "#475569";
 
       const isUnassigned = !sp.camera_id || sp.camera_id === "UNASSIGNED";
       if (isUnassigned) {
@@ -1195,54 +1210,49 @@
             2
           )}" stroke="rgba(255,255,255,0.62)" stroke-width="0.18" stroke-dasharray="0.45,0.35"/>`;
         }
-      } else if (w > h * 1.22) {
-        const cw = w * 0.76;
-        const ch = h * 0.68;
-        html += `
-          <rect x="${(-cw / 2).toFixed(2)}" y="${(-ch / 2).toFixed(
-            2
-          )}" width="${cw.toFixed(2)}" height="${ch.toFixed(2)}" rx="${(
-            ch * 0.28
-          ).toFixed(
-            2
-          )}" fill="rgba(255,255,255,0.16)" stroke="rgba(255,255,255,0.58)" stroke-width="0.13"/>
-          <polygon points="${(cw * 0.1).toFixed(2)},${(-ch * 0.36).toFixed(
-            2
-          )} ${(cw * 0.32).toFixed(2)},${(-ch * 0.28).toFixed(2)} ${(
-            cw * 0.32
-          ).toFixed(2)},${(ch * 0.28).toFixed(2)} ${(cw * 0.1).toFixed(2)},${(
-            ch * 0.36
-          ).toFixed(2)}" fill="rgba(255,255,255,0.34)"/>
-          <line x1="${(w / 2 - 0.34).toFixed(2)}" y1="${(-h * 0.26).toFixed(
-            2
-          )}" x2="${(w / 2 - 0.34).toFixed(2)}" y2="${(h * 0.26).toFixed(
-            2
-          )}" stroke="rgba(255,255,255,0.88)" stroke-width="0.20" stroke-linecap="round"/>
-        `;
-      } else {
-        const cw = w * 0.7;
-        const ch = h * 0.76;
-        html += `
-          <rect x="${(-cw / 2).toFixed(2)}" y="${(-ch / 2).toFixed(
-            2
-          )}" width="${cw.toFixed(2)}" height="${ch.toFixed(2)}" rx="${(
-            cw * 0.28
-          ).toFixed(
-            2
-          )}" fill="rgba(255,255,255,0.16)" stroke="rgba(255,255,255,0.58)" stroke-width="0.13"/>
-          <polygon points="${(-cw * 0.36).toFixed(2)},${(-ch * 0.1).toFixed(
-            2
-          )} ${(cw * 0.36).toFixed(2)},${(-ch * 0.1).toFixed(2)} ${(
-            cw * 0.28
-          ).toFixed(2)},${(-ch * 0.32).toFixed(2)} ${(-cw * 0.28).toFixed(
-            2
-          )},${(-ch * 0.32).toFixed(2)}" fill="rgba(255,255,255,0.34)"/>
-          <line x1="${(-w * 0.28).toFixed(2)}" y1="${(-h / 2 + 0.36).toFixed(
-            2
-          )}" x2="${(w * 0.28).toFixed(2)}" y2="${(-h / 2 + 0.36).toFixed(
-            2
-          )}" stroke="rgba(255,255,255,0.88)" stroke-width="0.20" stroke-linecap="round"/>
-        `;
+      } else if (effSt === "OCCUPIED") {
+        // Colorblind-safe dual encoding: ONLY draw car silhouette inside OCCUPIED stalls!
+        if (w > h * 1.22) {
+          const cw = w * 0.76;
+          const ch = h * 0.68;
+          html += `
+            <rect x="${(-cw / 2).toFixed(2)}" y="${(-ch / 2).toFixed(
+              2
+            )}" width="${cw.toFixed(2)}" height="${ch.toFixed(2)}" rx="${(
+              ch * 0.28
+            ).toFixed(
+              2
+            )}" fill="rgba(255,255,255,0.22)" stroke="rgba(255,255,255,0.68)" stroke-width="0.13"/>
+            <polygon points="${(cw * 0.1).toFixed(2)},${(-ch * 0.36).toFixed(
+              2
+            )} ${(cw * 0.32).toFixed(2)},${(-ch * 0.28).toFixed(2)} ${(
+              cw * 0.32
+            ).toFixed(2)},${(ch * 0.28).toFixed(2)} ${(cw * 0.1).toFixed(2)},${(
+              ch * 0.36
+            ).toFixed(2)}" fill="rgba(255,255,255,0.42)"/>
+          `;
+        } else {
+          const cw = w * 0.7;
+          const ch = h * 0.76;
+          html += `
+            <rect x="${(-cw / 2).toFixed(2)}" y="${(-ch / 2).toFixed(
+              2
+            )}" width="${cw.toFixed(2)}" height="${ch.toFixed(2)}" rx="${(
+              cw * 0.28
+            ).toFixed(
+              2
+            )}" fill="rgba(255,255,255,0.22)" stroke="rgba(255,255,255,0.68)" stroke-width="0.13"/>
+            <polygon points="${(-cw * 0.36).toFixed(2)},${(-ch * 0.1).toFixed(
+              2
+            )} ${(cw * 0.36).toFixed(2)},${(-ch * 0.1).toFixed(2)} ${(
+              cw * 0.28
+            ).toFixed(2)},${(-ch * 0.32).toFixed(2)} ${(-cw * 0.28).toFixed(
+              2
+            )},${(-ch * 0.32).toFixed(2)}" fill="rgba(255,255,255,0.42)"/>
+          `;
+        }
+      } else if (effSt === "BLOCKED") {
+        html += `<line x1="${(-w * 0.34).toFixed(2)}" y1="${(-h * 0.34).toFixed(2)}" x2="${(w * 0.34).toFixed(2)}" y2="${(h * 0.34).toFixed(2)}" stroke="rgba(255,255,255,0.85)" stroke-width="0.22"/><line x1="${(w * 0.34).toFixed(2)}" y1="${(-h * 0.34).toFixed(2)}" x2="${(-w * 0.34).toFixed(2)}" y2="${(h * 0.34).toFixed(2)}" stroke="rgba(255,255,255,0.85)" stroke-width="0.22"/>`;
       }
 
       if (sp.pending_status) {
@@ -1835,13 +1845,19 @@
         if (els.authCard) {
           els.authCard.hidden = false;
           if (els.authTitle) {
-            els.authTitle.textContent = `🔐 请输入「${authErr.workspace_name || "当前场所"}」访问口令`;
+            els.authTitle.textContent = state.token
+              ? `❌ 口令不正确，请重新输入「${authErr.workspace_name || "当前场所"}」访问口令`
+              : `🔐 请输入「${authErr.workspace_name || "当前场所"}」访问口令`;
+            els.authTitle.style.color = state.token ? "#dc2626" : "";
           }
         }
-        return;
+        return false;
       }
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      if (els.authCard) els.authCard.hidden = true;
+      if (els.authCard) {
+        els.authCard.hidden = true;
+        if (els.authTitle) els.authTitle.style.color = "";
+      }
       const data = await resp.json();
 
       if (data.workspace && data.workspace.preferred_voice_lang != null) {
@@ -2357,12 +2373,20 @@
     });
 
     if (els.btnSaveToken) {
-      const submitMobToken = () => {
+      const submitMobToken = async () => {
         state.token = String((els.tokenInput && els.tokenInput.value) || "").trim();
         try {
           localStorage.setItem(STORAGE_KEYS.token, state.token);
         } catch (_e) {}
-        fetchOverview({ forceSpeak: false });
+        const origLbl = els.btnSaveToken.textContent;
+        els.btnSaveToken.disabled = true;
+        els.btnSaveToken.textContent = "验证中…";
+        try {
+          await fetchOverview({ forceSpeak: false });
+        } finally {
+          els.btnSaveToken.disabled = false;
+          els.btnSaveToken.textContent = origLbl;
+        }
       };
       els.btnSaveToken.addEventListener("click", submitMobToken);
       if (els.tokenInput) {
@@ -2569,7 +2593,7 @@
       let mediaHtml = "";
       if (cur.layout === "video" && cur.video_url) {
         mediaHtml = `<div class="m-ad-video-wrap">
-          <video src="${escapeHtml(cur.video_url)}" autoplay muted loop playsinline webkit-playsinline preload="metadata" data-vid-cid="${escapeHtml(cur.campaign_id)}"></video>
+          <video src="${escapeHtml(cur.video_url)}" muted playsinline webkit-playsinline preload="none" data-vid-cid="${escapeHtml(cur.campaign_id)}"></video>
         </div>`;
       } else if (cur.image_data_url || cur.hud_thumb_data_url) {
         mediaHtml = `<img class="m-ad-thumb" src="${escapeHtml(cur.image_data_url || cur.hud_thumb_data_url)}" alt="" />`;
@@ -2592,7 +2616,6 @@
 
       const vid = slot.querySelector("video[data-vid-cid]");
       if (vid) {
-        vid.play().catch(() => {});
         vid.addEventListener("timeupdate", () => {
           const vcid = vid.getAttribute("data-vid-cid");
           if (vid.currentTime >= 2.0 && vcid && !adState.videoViewedIds.has(vcid)) {
@@ -2666,10 +2689,14 @@
 
     if (ad.action_type === "coupon" && !adState.issuedCoupons[ad.campaign_id]) {
       const res = await postMobileAdEvent(ad.campaign_id, "issue_coupon");
-      const code = res && res.coupon && res.coupon.coupon_code ? res.coupon.coupon_code : "VIP-8888";
-      adState.issuedCoupons[ad.campaign_id] = code;
       const codeEl = document.getElementById("mobCouponCodeTxt");
-      if (codeEl) codeEl.textContent = code;
+      if (res && res.coupon && res.coupon.coupon_code) {
+        adState.issuedCoupons[ad.campaign_id] = res.coupon.coupon_code;
+        if (codeEl) codeEl.textContent = res.coupon.coupon_code;
+      } else if (codeEl) {
+        codeEl.textContent = "⚠️ 领券失败，请稍后重试";
+        codeEl.style.color = "#dc2626";
+      }
     }
   }
 

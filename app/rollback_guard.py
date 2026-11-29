@@ -299,12 +299,14 @@ class RollbackGuard:
         upstream_image: str = "ghcr.io/wanggaoxiong/community-parking:latest",
         startup_grace_seconds: float = 75.0,
         upstream_probe_seconds: float = 300.0,
+        missing_grace_seconds: float = 20.0,
     ) -> None:
         self.docker = docker_client
         self.target_container = target_container
         self.upstream_image = upstream_image
         self.startup_grace_seconds = startup_grace_seconds
         self.upstream_probe_seconds = upstream_probe_seconds
+        self.missing_grace_seconds = missing_grace_seconds
 
         self.autoupdate_dir = Path(data_dir) / "autoupdate"
         self.autoupdate_dir.mkdir(parents=True, exist_ok=True)
@@ -313,6 +315,7 @@ class RollbackGuard:
         self.log_path = self.autoupdate_dir / "rollback.log"
 
         self._unhealthy_since: dict[str, float] = {}
+        self._missing_since: float | None = None
         self._last_upstream_probe_ts: float = 0.0
         self.state = self._load_state()
 
@@ -524,12 +527,22 @@ class RollbackGuard:
 
         if inspect_data is None:
             if self.state.get("last_good_image_id") and self.spec_path.exists():
-                return self.trigger_rollback(
-                    reason=f"Container {self.target_container} missing after update",
-                    pause_watchtower=bool(self.state.get("rollback_active")),
-                    now_mono=now,
-                )
+                if self._missing_since is None:
+                    self._missing_since = now
+                if bool(self.state.get("rollback_active")) or (now - self._missing_since) >= self.missing_grace_seconds:
+                    self._missing_since = None
+                    return self.trigger_rollback(
+                        reason=f"Container {self.target_container} missing after update",
+                        pause_watchtower=bool(self.state.get("rollback_active")),
+                        now_mono=now,
+                    )
+                return {
+                    "action": "waiting_for_recreate",
+                    "elapsed": round(now - self._missing_since, 2),
+                }
             return {"action": "waiting_for_container"}
+
+        self._missing_since = None
 
         c_state = inspect_data.get("State") or {}
         status = str(c_state.get("Status") or "").lower()

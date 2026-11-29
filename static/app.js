@@ -1,4 +1,21 @@
 /* Community Parking Welfare System - Cupertino HIG Frontend Controller */
+(function maybeResetAdminLocalIdentity() {
+  try {
+    const p = new URLSearchParams(window.location.search);
+    if (p.get("reset_local_identity") === "1") {
+      Object.keys(localStorage).forEach((k) => {
+        if (k.startsWith("parking_") || k.startsWith("cp_")) localStorage.removeItem(k);
+      });
+      Object.keys(sessionStorage).forEach((k) => {
+        if (k.startsWith("parking_") || k.startsWith("cp_")) sessionStorage.removeItem(k);
+      });
+      p.delete("reset_local_identity");
+      const cleanQs = p.toString();
+      window.history.replaceState(null, "", window.location.pathname + (cleanQs ? `?${cleanQs}` : "") + window.location.hash);
+    }
+  } catch (_) {}
+})();
+
 const VEHICLE_MODELS_CLIENT = {
   sedan: { key: "sedan", label: "标准竖停轿车", code: "V", w: 1.75, h: 3.25, compact_only: 0, angleOffset: 0 },
   parallel: { key: "parallel", label: "横向顺停轿车", code: "H", w: 3.75, h: 1.85, compact_only: 0, angleOffset: 0 },
@@ -743,9 +760,10 @@ function bindModelModal() {
 
   document.getElementById("btnToggleKeyVis").addEventListener("click", () => {
     const inp = document.getElementById("vlmApiKey");
-    const isPwd = inp.type === "password";
-    inp.type = isPwd ? "text" : "password";
-    document.getElementById("btnToggleKeyVis").textContent = isPwd ? "隐藏" : "显示";
+    const isMasked = inp.style.webkitTextSecurity === "disc" || inp.type === "password";
+    inp.type = "text";
+    inp.style.webkitTextSecurity = isMasked ? "none" : "disc";
+    document.getElementById("btnToggleKeyVis").textContent = isMasked ? "隐藏" : "显示";
   });
 
   document.getElementById("vlmPresetSelect").addEventListener("change", (e) => {
@@ -833,7 +851,6 @@ function collectVoiceGatewayFormValues() {
     arrival_place: document.getElementById("vgCfgArrivalPlace")?.value?.trim() || "",
     icloud_shortcut_url: document.getElementById("vgCfgIcloudShortcutUrl")?.value?.trim() || "",
     llm_qa_enabled: Boolean(document.getElementById("vgCfgLlmQaEnabled")?.checked),
-    weixin_enabled: false,
   };
 }
 
@@ -1843,7 +1860,7 @@ function startInteractiveCameraPlacement(cameraId) {
       spec.orientation === "horizontal" ? "横向" : "纵向"
     } ${spec.count} 车位并立即绑定），或直接点击已有车位组关联`;
   }
-  document.getElementById("siteMapCard")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  document.getElementById("siteMapStudioCard")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 function placeUnboundCameraOnFloorPlan(cameraId) {
@@ -15256,12 +15273,15 @@ function getUnassignedFloorplanSummary() {
 }
 
 function openFloorPlanCameraBinding() {
-  const homeTabBtn = document.querySelector('.seg-tab[data-tab="tab-home"]');
-  if (homeTabBtn) homeTabBtn.click();
+  if (typeof switchMainTab === "function") {
+    switchMainTab("driver");
+  } else {
+    document.querySelector('.tab-btn[data-tab="driver"]')?.click();
+  }
   if (typeof enterSiteMapEditMode === "function" && !state.siteMap.editMode) {
     enterSiteMapEditMode();
   }
-  const mapCard = document.getElementById("siteMapCard") || document.getElementById("siteMapSvg");
+  const mapCard = document.getElementById("siteMapStudioCard") || document.getElementById("siteMapFrame");
   if (mapCard) {
     mapCard.scrollIntoView({ behavior: "smooth", block: "start" });
   }
@@ -15432,16 +15452,40 @@ function bindTestLab() {
     btn.addEventListener("click", () => generateAndSendSyntheticSnapshot(btn.dataset.scene));
   });
 
-  document.getElementById("btnResetSeed").addEventListener("click", async () => {
-    await api("/api/reset", { method: "POST" });
-    state.siteMap.backdropDataUrl = "";
-    state.siteMap.backdropUpdatedAt = 0;
-    state.siteMap.showBackdrop = false;
-    state.lab.userSelectedCam = false;
-    state.lab.calibUserSelectedCam = false;
-    exitSiteMapEditMode();
-    await refreshOverview();
-    await loadCameraSpotsForCalib(state.calib.cameraId);
+  document.getElementById("btnResetSeed").addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    if (!window.confirm("⚠️ 高危操作确认：确定要清空当前工作空间的全部摄像头、多边形标定与路网数据并恢复演示种子库吗？此操作不可撤销。")) {
+      return;
+    }
+    const origTxt = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "⏳ 重置中…";
+    try {
+      await api("/api/reset", { method: "POST" });
+      state.siteMap.backdropDataUrl = "";
+      state.siteMap.backdropUpdatedAt = 0;
+      state.siteMap.showBackdrop = false;
+      state.lab.userSelectedCam = false;
+      state.lab.calibUserSelectedCam = false;
+      exitSiteMapEditMode();
+      await refreshOverview();
+      await loadCameraSpotsForCalib(state.calib.cameraId);
+      if (typeof showAppleToast === "function") showAppleToast("已恢复示例小区初始数据");
+    } catch (err) {
+      if (typeof showAppleToast === "function") showAppleToast(`重置失败：${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origTxt;
+    }
+  });
+
+  window.addEventListener("beforeunload", (ev) => {
+    const hasDirtyCalib = Boolean(state.calib && state.calib.dirty);
+    const hasDirtyMap = Boolean(state.siteMap && state.siteMap.editMode && (state.siteMap.undoStack || []).length > 0);
+    if (hasDirtyCalib || hasDirtyMap) {
+      ev.preventDefault();
+      ev.returnValue = "";
+    }
   });
 }
 
@@ -16966,7 +17010,7 @@ function renderWizardStandbySlots(slots) {
           </div>
           <div class="field">
             <label>密码 ${hasPwd ? `<span class="saved-key-pill">已存</span>` : ""}</label>
-            <input type="password" class="js-sb-password" value="" placeholder="${
+            <input type="text" class="js-sb-password" style="-webkit-text-security:disc;" autocomplete="off" spellcheck="false" value="" placeholder="${
               hasPwd ? "留空保持原密码" : "输入备机密码"
             }" />
           </div>
@@ -17984,9 +18028,10 @@ function bindCameraManagementHub() {
   document.getElementById("btnToggleCamPwdVis")?.addEventListener("click", (e) => {
     const inp = document.getElementById("camCfgPasswordInput");
     if (!inp) return;
-    const isPwd = inp.type === "password";
-    inp.type = isPwd ? "text" : "password";
-    e.currentTarget.textContent = isPwd ? "隐藏" : "显示";
+    const isMasked = inp.style.webkitTextSecurity === "disc" || inp.type === "password";
+    inp.type = "text";
+    inp.style.webkitTextSecurity = isMasked ? "none" : "disc";
+    e.currentTarget.textContent = isMasked ? "隐藏" : "显示";
   });
 
   document.getElementById("btnGenCamPushToken")?.addEventListener("click", () => {
@@ -19109,7 +19154,7 @@ function bindAdsOperationsConsole() {
   document.getElementById("btnAdsSeedDemos")?.addEventListener("click", seedDemoAdCampaigns);
   document.getElementById("btnAdsExportCsv")?.addEventListener("click", () => {
     const days = Number(document.getElementById("adsStatsDaysSelect")?.value || 30);
-    const wsQ = state.currentWorkspaceId && state.currentWorkspaceId !== "default" ? `&ws=${encodeURIComponent(state.currentWorkspaceId)}` : "";
+    const wsQ = state.workspaceId && state.workspaceId !== "default" ? `&ws=${encodeURIComponent(state.workspaceId)}` : "";
     window.open(`/api/ads/export.csv?days=${days}${wsQ}`, "_blank");
   });
 
@@ -19195,7 +19240,7 @@ function bindAdsOperationsConsole() {
         showAppleToast(err.message, "error");
       }
     } else if (act === "copy-partner") {
-      const wsQ = state.currentWorkspaceId && state.currentWorkspaceId !== "default" ? `&ws=${encodeURIComponent(state.currentWorkspaceId)}` : "";
+      const wsQ = state.workspaceId && state.workspaceId !== "default" ? `&ws=${encodeURIComponent(state.workspaceId)}` : "";
       const url = `${window.location.origin}/partner-report?campaign_id=${encodeURIComponent(cid)}&token=${encodeURIComponent(camp.partner_token || "")}${wsQ}`;
       try {
         await navigator.clipboard.writeText(url);

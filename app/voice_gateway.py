@@ -949,22 +949,26 @@ def _compute_voice_static_version() -> str:
 
 def _load_cjk_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     candidates = [
-        "/System/Library/Fonts/PingFang.ttc",
-        "/System/Library/Fonts/STHeiti Medium.ttc",
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "C:\\Windows\\Fonts\\msyh.ttc",
-        "C:\\Windows\\Fonts\\simhei.ttf",
+        ("/System/Library/Fonts/PingFang.ttc", 0),
+        ("/System/Library/Fonts/STHeiti Medium.ttc", 0),
+        ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
+        # Debian/Ubuntu NotoSansCJK-Regular.ttc: index 2 is Simplified Chinese (SC); index 0 is JP
+        ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2),
+        ("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc", 2),
+        ("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", 0),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0),
+        ("C:\\Windows\\Fonts\\msyh.ttc", 0),
+        ("C:\\Windows\\Fonts\\simhei.ttf", 0),
     ]
-    for fp in candidates:
+    for fp, fidx in candidates:
         if os.path.exists(fp):
             try:
-                return ImageFont.truetype(fp, size=size)
+                return ImageFont.truetype(fp, size=size, index=fidx)
             except Exception:
-                continue
+                try:
+                    return ImageFont.truetype(fp, size=size)
+                except Exception:
+                    continue
     return ImageFont.load_default()
 
 
@@ -1253,7 +1257,7 @@ class VoiceGatewayService:
         self._signed_shortcut_cache: "OrderedDict[str, bytes]" = OrderedDict()
         self._tts_mp3_cache: "OrderedDict[str, bytes]" = OrderedDict()
         self._tts_mp3_bytes_total: int = 0
-        self._rate_buckets: Dict[str, Deque[float]] = {}
+        self._rate_buckets: "OrderedDict[str, Deque[float]]" = OrderedDict()
         self._daily_date: str = ""
         self._daily_llm_calls: int = 0
         self._total_brief_calls: int = 0
@@ -1408,9 +1412,14 @@ class VoiceGatewayService:
                         b_url = str(mdata.get("base_url") or "").strip()
                         if b_url and b_url not in pack_domains:
                             pack_domains.append(b_url)
-                            has_presigned = True
                     except Exception:
                         continue
+        pub_v_clean = str(vg.get("public_voice_url") or "").strip().rstrip("/")
+        unparameterized_ok = (not bool(self._effective_access_token())) and (self._ws_id() == "default")
+        if pub_v_clean and unparameterized_ok and any(d.rstrip("/") == pub_v_clean for d in pack_domains):
+            has_presigned = True
+        elif not unparameterized_ok:
+            has_presigned = False
         if icloud_url:
             delivery_mode = "icloud_link"
         elif macos_signer or has_presigned:
@@ -1503,7 +1512,8 @@ class VoiceGatewayService:
                 return str(u["unit_id"]), str(u["name"]), binding
 
         vg_cfg = config_manager.get().get("voice_gateway", {})
-        def_uid = str(vg_cfg.get("default_unit_id") or "8-1").strip()
+        prof_def_uid = str(self._ws_profile().get("default_unit_id") or "").strip()
+        def_uid = prof_def_uid or str(vg_cfg.get("default_unit_id") or "8-1").strip()
         if def_uid in by_id:
             u = by_id[def_uid]
             return str(u["unit_id"]), str(u["name"]), binding
@@ -1927,12 +1937,16 @@ class VoiceGatewayService:
         external_uid: str = "",
         voice_lang: Optional[str] = None,
         tag_filter: Optional[str] = None,
+        acquire_lock: bool = False,
+        lock_owner_key: str = "",
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
         with self._lock:
             self._total_brief_calls += 1
 
         cfg = config_manager.get()
+        if hasattr(self.ctx, "fsm") and self.ctx.fsm is not None:
+            self.ctx.fsm.check_offline_timeouts(float(cfg.get("offline_timeout_seconds", 600)))
         vg_cfg = cfg.get("voice_gateway", {})
         resolved_uid, resolved_uname, binding = self.resolve_unit_id(unit_id, channel, external_uid)
         eff_lang, user_lang_sel = self.resolve_effective_voice_lang(voice_lang, binding)
@@ -1946,13 +1960,15 @@ class VoiceGatewayService:
         vtype = self._normalize_vehicle_type(
             vehicle_type or ("ev" if norm_tag == "ev_charging" else (binding.get("vehicle_type") if binding else "sedan"))
         )
+        eff_owner = lock_owner_key or (f"{channel}:{external_uid}" if external_uid else "")
         rec = self.ctx.recommender.recommend(
             unit_id=resolved_uid,
             vehicle_type=vtype,
             driver_tag="18791免手语音播报",
-            acquire_lock=False,
+            acquire_lock=bool(acquire_lock),
             entry_gate_id=entry_gate_id,
             tag_filter=norm_tag or None,
+            lock_owner_key=eff_owner,
         )
         zones = self.ctx.recommender.get_zone_summaries(vehicle_type=vtype)
         tag_availability = self.ctx.recommender.build_tag_availability(
@@ -2031,7 +2047,9 @@ class VoiceGatewayService:
             "elapsed_ms": elapsed_ms,
         }
 
-    def _check_and_consume_llm_budget(self, client_key: str, vg_cfg: Dict[str, Any]) -> Tuple[bool, str]:
+    def _check_and_consume_llm_budget(
+        self, client_key: str, vg_cfg: Dict[str, Any], ip_key: str = ""
+    ) -> Tuple[bool, str]:
         now = time.time()
         per_min = max(2, int(vg_cfg.get("rate_limit_per_minute") or 12))
         daily_cap = max(10, int(vg_cfg.get("daily_llm_call_limit") or 300))
@@ -2042,15 +2060,31 @@ class VoiceGatewayService:
                 self._daily_date = today
                 self._daily_llm_calls = 0
 
-            bucket = self._rate_buckets.setdefault(client_key, deque())
-            while bucket and now - bucket[0] > 60.0:
-                bucket.popleft()
-            if len(bucket) >= per_min:
-                return False, "rate_limited"
+            keys_to_check = [client_key]
+            if ip_key and ip_key != client_key:
+                keys_to_check.append(ip_key)
+
+            for k in keys_to_check:
+                bucket = self._rate_buckets.get(k)
+                if bucket is not None:
+                    while bucket and now - bucket[0] > 60.0:
+                        bucket.popleft()
+                    if len(bucket) >= per_min:
+                        return False, "rate_limited"
+
             if self._daily_llm_calls >= daily_cap:
                 return False, "daily_budget_reached"
 
-            bucket.append(now)
+            for k in keys_to_check:
+                bucket = self._rate_buckets.get(k)
+                if bucket is None:
+                    bucket = deque()
+                    self._rate_buckets[k] = bucket
+                self._rate_buckets.move_to_end(k)
+                bucket.append(now)
+                while len(self._rate_buckets) > 2048:
+                    self._rate_buckets.popitem(last=False)
+
             self._daily_llm_calls += 1
             return True, ""
 
@@ -2062,6 +2096,17 @@ class VoiceGatewayService:
         )
         if not str(vlm_cfg.get("base_url") or "").strip() or not str(vlm_cfg.get("api_key") or "").strip():
             return None, "未配置大模型 Endpoint 或 API Key"
+
+        parsed_u = urlparse(url)
+        u_host = (parsed_u.hostname or "").lower()
+        if (parsed_u.scheme or "").lower() not in ("http", "https") or not u_host:
+            return None, "非法大模型地址"
+        if u_host in ("169.254.169.254", "100.100.100.200", "metadata.google.internal", "metadata.azure.com") or u_host.startswith("169.254."):
+            return None, "安全拦截：禁止访问云平台元数据地址"
+        if u_host not in ("127.0.0.1", "localhost", "::1"):
+            ok_fin, _ = config_manager.check_and_consume_finops_budget("llm", workspace_id=self._ws_id())
+            if not ok_fin:
+                return None, "已达每日 AI 预算熔断上限"
 
         timeout = min(18.0, float(vlm_cfg.get("timeout_seconds") or 18.0))
         model_name = str(vlm_cfg.get("model") or "gpt-4o").strip()
@@ -2376,7 +2421,8 @@ class VoiceGatewayService:
             }
 
         client_key = f"{channel}:{external_uid or client_ip}"
-        allowed, limit_reason = self._check_and_consume_llm_budget(client_key, vg_cfg)
+        ip_key = f"ip:{client_ip}" if client_ip else ""
+        allowed, limit_reason = self._check_and_consume_llm_budget(client_key, vg_cfg, ip_key=ip_key)
         if not allowed:
             return {
                 **brief,
@@ -4341,7 +4387,7 @@ class VoiceGatewayService:
         """
         clean_base = str(base_url or "").strip().rstrip("/")
         if not clean_base:
-            return {"ok": False, "error": "请指定公网域名或服务器地址，例如 https://voice.listingworker.com"}
+            return {"ok": False, "error": "请指定公网域名或服务器地址，例如 https://voice.example.com"}
         if not _can_macos_sign_shortcuts():
             return {"ok": False, "error": "请在 macOS 上执行一次 sign-pack 生成预签名包"}
 
@@ -4467,16 +4513,8 @@ class VoiceGatewayService:
         if slug:
             for root_d in (DATA_PRESIGNED_DIR, PRESIGNED_BUNDLES_DIR):
                 d = root_d / slug
-                if d.is_dir():
+                if d.is_dir() and (d / "manifest.json").is_file():
                     cand_dirs.append(d)
-
-        # If accessed via SSH tunnel (127.0.0.1) on Ubuntu before PUBLIC_VOICE_URL is set, fallback to available pack
-        if not cand_dirs:
-            for root_d in (DATA_PRESIGNED_DIR, PRESIGNED_BUNDLES_DIR):
-                if root_d.is_dir():
-                    for sub in sorted(root_d.iterdir()):
-                        if sub.is_dir() and (sub / "manifest.json").is_file():
-                            cand_dirs.append(sub)
 
         if not cand_dirs:
             return None
@@ -4674,29 +4712,31 @@ class VoiceGatewayService:
                             self._signed_shortcut_cache.popitem(last=False)
                     return signed_bytes, True, "macos_shortcuts_sign"
 
-        pack_match = self.match_presigned_pack_shortcut(
-            effective_base=effective_base,
-            act_mode=act_mode,
-            map_mode=map_mode,
-            u_mode=u_mode,
-            resolved_uid=resolved_uid,
-            voice_lang=norm_vlang,
-            ask_lang_on_first_run=ask_lang_on_first_run,
-        )
-        if pack_match is not None:
-            return pack_match[0], True, pack_match[1]
+        # Static pre-signed packs carry neither `?token=` nor `?ws=`; never serve them when token auth or non-default workspace is active!
+        if not bool(str(token or "").strip()) and self._ws_id() == "default":
+            pack_match = self.match_presigned_pack_shortcut(
+                effective_base=effective_base,
+                act_mode=act_mode,
+                map_mode=map_mode,
+                u_mode=u_mode,
+                resolved_uid=resolved_uid,
+                voice_lang=norm_vlang,
+                ask_lang_on_first_run=ask_lang_on_first_run,
+            )
+            if pack_match is not None:
+                return pack_match[0], True, pack_match[1]
 
-        for univ_file in (
-            SHORTCUTS_CACHE_DIR / "universal-signed.shortcut",
-            DATA_DIR / "shortcuts" / "universal-signed.shortcut",
-        ):
-            if univ_file.is_file():
-                try:
-                    univ_bytes = univ_file.read_bytes()
-                    if univ_bytes[:4] == b"AEA1":
-                        return univ_bytes, True, "presigned_universal"
-                except Exception:
-                    pass
+            for univ_file in (
+                SHORTCUTS_CACHE_DIR / "universal-signed.shortcut",
+                DATA_DIR / "shortcuts" / "universal-signed.shortcut",
+            ):
+                if univ_file.is_file():
+                    try:
+                        univ_bytes = univ_file.read_bytes()
+                        if univ_bytes[:4] == b"AEA1":
+                            return univ_bytes, True, "presigned_universal"
+                    except Exception:
+                        pass
 
         return unsigned_plist, False, "unsigned"
 
@@ -5166,8 +5206,9 @@ class VoiceGatewayService:
                         external_uid=external_uid or "ios_siri_hud",
                         unit_id=str(brief.get("unit_id") or ""),
                     )
-                    c_code = _esc((cp_ev.get("coupon") or {}).get("coupon_code") or "VIP-8888")
-                    action_btns.append(f'<span class="ad-code">核销码：{c_code}</span>')
+                    raw_code = str((cp_ev.get("coupon") or {}).get("coupon_code") or "").strip()
+                    if raw_code:
+                        action_btns.append(f'<span class="ad-code">核销码：{_esc(raw_code)}</span>')
                 if hud_ad.get("action_type") in ("url", "map_nav") or hud_ad.get("nav_name"):
                     action_btns.append(f'<a class="ad-btn" href="{_esc(redir_href)}">{cta_lbl} ↗</a>')
                 actions_html = f'<div class="ad-actions">{"".join(action_btns)}</div>' if action_btns else ""
@@ -5630,10 +5671,14 @@ def make_voice_http_handler(root_ctx: Any):
             return norm_p, root_ctx
 
         def _client_ip(self) -> str:
-            cf_ip = self.headers.get("CF-Connecting-IP") or self.headers.get("X-Forwarded-For") or ""
-            if cf_ip:
-                return cf_ip.split(",")[0].strip()
-            return self.client_address[0] if self.client_address else "local"
+            peer_ip = self.client_address[0] if self.client_address else "local"
+            from app.server import is_trusted_reverse_proxy_peer
+
+            if is_trusted_reverse_proxy_peer(peer_ip):
+                cf_ip = self.headers.get("CF-Connecting-IP") or self.headers.get("X-Forwarded-For") or ""
+                if cf_ip:
+                    return cf_ip.split(",")[0].strip()
+            return peer_ip
 
         def _geo_region_hint(self, qs: Dict[str, List[str]], vg: VoiceGatewayService) -> str:
             q_reg = (qs.get("region") or qs.get("geo") or [""])[0].strip()
@@ -5809,17 +5854,21 @@ def make_voice_http_handler(root_ctx: Any):
 
             try:
                 if path == "/api/health":
+                    db_ok = ctx.db.ping() if hasattr(ctx.db, "ping") else True
                     cfg = config_manager.get()
                     metrics = vg.get_gateway_metrics()
                     self._send_json(
                         {
-                            "status": "ok",
+                            "status": "ok" if db_ok else "degraded",
+                            "ok": db_ok,
+                            "db_ok": db_ok,
                             "mode": "voice_gateway",
                             "workspace_id": getattr(ctx, "workspace_id", "default"),
                             "port": int(cfg.get("voice_http_port", 18791)),
                             "community": metrics.get("workspace_name") or cfg.get("community_name", ""),
                             "token_required": bool(metrics.get("token_required")),
-                        }
+                        },
+                        200 if db_ok else 503,
                     )
                     return
 
@@ -5920,6 +5969,7 @@ def make_voice_http_handler(root_ctx: Any):
                             resolved_l, dialect_pack_ready=False, allow_cloud_audio=allow_cloud
                         )
 
+                    want_lock = ((qs.get("acquire_lock") or ["0"])[0]).lower() in ("1", "true", "yes")
                     res = vg.build_voice_brief(
                         unit_id=unit_id,
                         repeat=rep,
@@ -5928,6 +5978,8 @@ def make_voice_http_handler(root_ctx: Any):
                         external_uid=uid,
                         voice_lang=eff_req_lang,
                         tag_filter=tag_flt,
+                        acquire_lock=want_lock,
+                        lock_owner_key=f"siri:{uid}",
                     )
                     ads_mgr_b = getattr(ctx, "ads", None)
                     ua_b = str(self.headers.get("User-Agent") or "")
@@ -6211,7 +6263,13 @@ def make_voice_http_handler(root_ctx: Any):
                 if path == "/api/voice/check-bind":
                     uid_chk = (qs.get("uid") or qs.get("user") or [""])[0].strip() or f"ip:{self._client_ip()}"
                     bound = ctx.db.get_im_user_binding("siri", uid_chk) if uid_chk else None
-                    self._send_text(str(bound["unit_id"]) if (bound and bound.get("unit_id")) else "")
+                    bound_uid = str(bound["unit_id"]) if (bound and bound.get("unit_id")) else ""
+                    if bound_uid:
+                        valid_uids = {str(u.get("unit_id")) for u in (ctx.db.list_units() or [])}
+                        if valid_uids and bound_uid not in valid_uids:
+                            ctx.db.delete_im_user_binding("siri", uid_chk)
+                            bound_uid = ""
+                    self._send_text(bound_uid)
                     return
 
                 if path == "/api/voice/quick-bind":
@@ -6239,10 +6297,14 @@ def make_voice_http_handler(root_ctx: Any):
                     unit_id = (qs.get("unit") or qs.get("unit_id") or [""])[0] or None
                     rep_raw = (qs.get("repeat") or ["2"])[0]
                     rep = int(rep_raw) if rep_raw.strip().isdigit() else 2
-                    vtype = (qs.get("vehicle_type") or qs.get("vehicle") or ["sedan"])[0]
+                    ext_uid = (qs.get("uid") or qs.get("user") or [""])[0].strip() or f"ip:{self._client_ip()}"
+                    raw_vtype = (qs.get("vehicle_type") or qs.get("vehicle") or [""])[0].strip()
+                    if not raw_vtype:
+                        bound_h = ctx.db.get_im_user_binding("siri", ext_uid) if ext_uid else None
+                        raw_vtype = str(bound_h.get("vehicle_type") if bound_h else "") or "sedan"
+                    vtype = raw_vtype
                     vmode = (qs.get("view") or ["both"])[0]
                     vlang = (qs.get("lang") or qs.get("voice_lang") or [""])[0] or None
-                    ext_uid = (qs.get("uid") or qs.get("user") or [""])[0].strip() or f"ip:{self._client_ip()}"
                     html_doc = vg.render_voice_hud_html(
                         request_base_url=self._request_base_url(),
                         unit_id=unit_id,
@@ -6311,7 +6373,9 @@ def make_voice_http_handler(root_ctx: Any):
                             )
                             vg.prewarm_tts_async(r_uid, eff_sc_lang, vtype)
                         elif norm_um == "setup_once":
-                            ctx.db.delete_im_user_binding("siri", ip_bind_key)
+                            # Only clear per-device UID binding if explicitly passed; never wipe shared NAT `ip:<client_ip>`!
+                            if dev_uid:
+                                ctx.db.delete_im_user_binding("siri", dev_uid)
                             if not ask_lang_once:
                                 vg.prewarm_tts_async(unit_id, eff_sc_lang, vtype)
 

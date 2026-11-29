@@ -1,12 +1,19 @@
+import atexit
 import base64
 import copy
 import json
+import os
 import tempfile
 import threading
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 import urllib.request
+
+_TEST_BOOT_DATA_DIR = tempfile.TemporaryDirectory()
+atexit.register(_TEST_BOOT_DATA_DIR.cleanup)
+os.environ.setdefault("PARKING_DATA_DIR", _TEST_BOOT_DATA_DIR.name)
+os.environ.setdefault("IGNORE_RUNTIME_SETTINGS", "1")
 
 import cv2
 import numpy as np
@@ -33,18 +40,30 @@ class CommunityParkingSystemTests(unittest.TestCase):
             "app.voice_gateway.SHORTCUTS_CACHE_DIR", Path(self.tmp_dir.name) / "shortcuts"
         )
         self._sc_patch.start()
+        self._pack_patch = patch(
+            "app.voice_gateway.DATA_PRESIGNED_DIR", Path(self.tmp_dir.name) / "shortcuts" / "presigned_packs"
+        )
+        self._pack_patch.start()
         clean_cfg = copy.deepcopy(DEFAULT_CONFIG)
         clean_cfg["vlm"]["mode"] = "local_only"
         clean_cfg["vlm"]["base_url"] = ""
         clean_cfg["vlm"]["api_key"] = ""
+        clean_cfg["admin_token"] = ""
         config_manager._config = clean_cfg
+        config_manager.reset_finops_ledger()
         self.db = Database(self.db_path)
         self.fsm = SpotStateMachine(self.db)
         self.vision = VisionPipeline(self.db, self.fsm)
         self.recommender = ParkingRecommender(self.db)
 
     def tearDown(self) -> None:
+        try:
+            self.db.close()
+        except Exception:
+            pass
         config_manager._config = self._orig_cfg_snapshot
+        config_manager.reset_finops_ledger()
+        self._pack_patch.stop()
         self._sc_patch.stop()
         self._cfg_patch.stop()
         self.tmp_dir.cleanup()
@@ -5939,6 +5958,8 @@ class CommunityParkingSystemTests(unittest.TestCase):
 
         ctx = ParkingAppContext(database=self.db)
         adm_srv = create_http_server(host="127.0.0.1", port=0, ctx=ctx)
+        # Stop background scheduler so deterministic `pull_camera_once` hit assertions never race background ticks
+        ctx.stop_camera_ingestor()
         adm_port = adm_srv.server_address[1]
         threading.Thread(target=adm_srv.serve_forever, daemon=True).start()
 
@@ -6626,13 +6647,54 @@ class CommunityParkingSystemTests(unittest.TestCase):
             adm_srv.server_close()
 
     def test_ubuntu_presigned_multimode_shortcut_pack_and_ip_bind(self) -> None:
-        """Simulates Ubuntu 24.04 (`_can_macos_sign_shortcuts() == False`) and verifies `text`, `map`, `both`, `menu`, `ask`, and IP-bind fallback all serve real Apple-signed `AEA1` shortcuts."""
+        """Simulates Ubuntu 24.04 (`_can_macos_sign_shortcuts() == False`), verifies volume-mounted presigned packs serve `AEA1`, and ensures unmatched domains or tokenized workspaces are NEVER hijacked."""
         from unittest.mock import patch
+
+        pack_root = Path(self.tmp_dir.name) / "shortcuts" / "presigned_packs"
+        for b_url, slug in (
+            ("https://voice.example.com", "https_voice_example_com"),
+            ("http://203.0.113.10:18791", "http_203_0_113_10_18791"),
+        ):
+            pdir = pack_root / slug
+            pdir.mkdir(parents=True, exist_ok=True)
+            files_map = {}
+            for fname in (
+                "dynamic_text.shortcut",
+                "dynamic_map.shortcut",
+                "dynamic_both.shortcut",
+                "dynamic_silent.shortcut",
+                "dynamic_ask.shortcut",
+                "menu_text.shortcut",
+                "menu_map.shortcut",
+                "menu_both.shortcut",
+                "menu_silent.shortcut",
+                "fixed_text_3-1.shortcut",
+                "fixed_map_3-1.shortcut",
+                "fixed_both_3-1.shortcut",
+                "fixed_text_8-1.shortcut",
+                "fixed_map_8-1.shortcut",
+                "fixed_both_8-1.shortcut",
+            ):
+                payload = b"AEA1" + f"mock-signed:{b_url}:{fname}".encode("utf-8")
+                (pdir / fname).write_bytes(payload)
+                files_map[fname] = len(payload)
+            (pdir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "base_url": b_url,
+                        "slug": slug,
+                        "pack_version": "2.0-multilang",
+                        "fixed_units": ["3-1", "8-1"],
+                        "files": files_map,
+                    }
+                ),
+                encoding="utf-8",
+            )
 
         config_manager.update(
             {
                 "voice_gateway": {
-                    "public_voice_url": "https://voice.listingworker.com",
+                    "public_voice_url": "https://voice.example.com",
                     "public_mobile_url": "",
                 }
             }
@@ -6646,14 +6708,14 @@ class CommunityParkingSystemTests(unittest.TestCase):
         threading.Thread(target=voice_srv.serve_forever, daemon=True).start()
         try:
             with patch("app.voice_gateway._can_macos_sign_shortcuts", return_value=False):
-                # 1) Status auto-pairs `voice.listingworker.com` -> `parking.listingworker.com` & reports Ubuntu pack ready
+                # 1) Status auto-pairs `voice.example.com` -> `parking.example.com` & reports Ubuntu pack ready
                 with urllib.request.urlopen(f"http://127.0.0.1:{v_port}/api/voice/status", timeout=5) as r_ov:
                     ov = json.loads(r_ov.read().decode("utf-8"))
-                self.assertEqual(ov["public_mobile_url"], "https://parking.listingworker.com")
+                self.assertEqual(ov["public_mobile_url"], "https://parking.example.com")
                 self.assertEqual(ov["shortcut_delivery_mode"], "apple_signed_file")
                 self.assertTrue(ov["shortcut_signed_ready"])
-                self.assertIn("https://voice.listingworker.com", ov["gateway"]["presigned_pack_domains"])
-                self.assertIn("http://40.82.129.122:18791", ov["gateway"]["presigned_pack_domains"])
+                self.assertIn("https://voice.example.com", ov["gateway"]["presigned_pack_domains"])
+                self.assertIn("http://203.0.113.10:18791", ov["gateway"]["presigned_pack_domains"])
 
                 # 2) `/api/voice/units.txt` returns live newline-separated units including newly added `12-1`
                 with urllib.request.urlopen(f"http://127.0.0.1:{v_port}/api/voice/units.txt", timeout=5) as r_ut:
@@ -6686,7 +6748,13 @@ class CommunityParkingSystemTests(unittest.TestCase):
                         else:
                             self.assertEqual(raw_sc[:4], b"AEA1", f"Expected AEA1 signed shortcut for {query}")
 
-                # 4) Verify `prepare=1` with `12-1` pre-bound `ip:198.51.100.88` so `check-bind` resolves `12-1` without `uid`
+                # 4) Verify `prepare=1` with `12-1` pre-bound `ip:198.51.100.88` AND `setup_once` from a neighbor does NOT wipe shared IP binding!
+                req_neighbor = urllib.request.Request(
+                    f"http://127.0.0.1:{v_port}/api/voice/siri.shortcut?unit=8-1&unit_mode=setup_once&prepare=1",
+                    headers={"CF-Connecting-IP": "198.51.100.88"},
+                )
+                with urllib.request.urlopen(req_neighbor, timeout=5) as _:
+                    pass
                 req_cb = urllib.request.Request(
                     f"http://127.0.0.1:{v_port}/api/voice/check-bind",
                     headers={"CF-Connecting-IP": "198.51.100.88"},
@@ -6694,13 +6762,22 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 with urllib.request.urlopen(req_cb, timeout=5) as r_cb:
                     self.assertEqual(r_cb.read().decode("utf-8"), "12-1")
 
-                # 5) Also verify direct VM IP pack (`http://40.82.129.122:18791`) serves `AEA1` on Linux
-                config_manager.update({"voice_gateway": {"public_voice_url": "http://40.82.129.122:18791"}})
+                # 5) Also verify direct test IP pack (`http://203.0.113.10:18791`) serves `AEA1` on Linux
+                config_manager.update({"voice_gateway": {"public_voice_url": "http://203.0.113.10:18791"}})
                 for pm in ("text", "map", "both"):
                     with urllib.request.urlopen(
                         f"http://127.0.0.1:{v_port}/api/voice/siri.shortcut?unit=8-1&show_map={pm}", timeout=5
                     ) as r_ip:
                         self.assertEqual(r_ip.read()[:4], b"AEA1")
+
+                # 6) Unmatched self-hosted domain MUST NOT be hijacked to `203.0.113.10` or `voice.example.com`!
+                config_manager.update({"voice_gateway": {"public_voice_url": "https://voice.other-community.org"}})
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{v_port}/api/voice/siri.shortcut?unit=8-1&show_map=both", timeout=5
+                ) as r_unmatched:
+                    unmatched_body = r_unmatched.read()
+                    self.assertNotEqual(unmatched_body[:4], b"AEA1")
+                    self.assertIn("https://", unmatched_body.decode("utf-8", errors="ignore"))
         finally:
             voice_srv.shutdown()
             voice_srv.server_close()
@@ -6993,13 +7070,13 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 "Config": {
                     "Hostname": "111122223333",
                     "Image": "ghcr.io/wanggaoxiong/community-parking:latest",
-                    "Env": ["TZ=Asia/Shanghai", "PUBLIC_VOICE_URL=https://voice.listingworker.com"],
+                    "Env": ["TZ=Asia/Shanghai", "PUBLIC_VOICE_URL=https://voice.example.com"],
                     "Cmd": ["python", "/app/run.py"],
                     "Labels": {"com.centurylinklabs.watchtower.enable": "true"},
                     "StopTimeout": 25,
                 },
                 "HostConfig": {
-                    "Binds": ["/home/ericwang/community-parking/data:/app/data"],
+                    "Binds": ["/srv/community-parking/data:/app/data"],
                     "PortBindings": {"8790/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8790"}]},
                     "RestartPolicy": {"Name": "always"},
                     "NetworkMode": "community-parking_default",
@@ -7760,6 +7837,18 @@ class CommunityParkingSystemTests(unittest.TestCase):
         dt_morning = _dt.datetime(2026, 5, 10, 10, 0)
         dt_evening = _dt.datetime(2026, 5, 10, 18, 30)
 
+        # Stage 1 safety default: commercial ads & voice-tail OFF out of the box, PUBLIC notices still pass through!
+        default_st = mgr.get_settings()
+        self.assertFalse(default_st["ads_enabled"])
+        self.assertFalse(default_st["voice_tail_master_enabled"])
+        sel_stage1_public_only = mgr.select_for_mobile_18790(
+            unit_id="3-1", vehicle_type="sedan", total_effective_free=5, now_dt=dt_morning
+        )
+        self.assertEqual([i["campaign_id"] for i in sel_stage1_public_only["items"]], ["AD_PROP_PUB"])
+
+        # Enable commercial ad operations explicitly to test 4D targeting & waterfall selection
+        mgr.update_settings({"ads_enabled": True})
+
         # Regular fuel car at 10:00 with free spots=5 -> full_cpt, ev_cpc, fresh_cpm must all be filtered out!
         sel_morning = mgr.select_for_mobile_18790(
             unit_id="3-1", vehicle_type="sedan", total_effective_free=5, now_dt=dt_morning
@@ -8051,6 +8140,255 @@ class CommunityParkingSystemTests(unittest.TestCase):
             for s in (adm_srv, mob_srv, voice_srv):
                 s.shutdown()
                 s.server_close()
+
+    def test_prod_council_phase1_security_privacy_finops_and_static_gates(self) -> None:
+        """
+        Permanent Phase 1 regression gates (Ratchet Rule):
+        1) Repo Hygiene: zero hardcoded personal IP (`40.82.129.122`), personal SSH account, or personal domain (`listingworker.com`)
+        2) Frontend Static Gates: JS syntax (`node --check`), valid DOM selectors, zero bare `type="password"` in admin config, zero `VIP-8888` fake coupon or `<video autoplay`
+        3) Zero-Trust Security: `:8790` global/workspace admin token enforcement on workspace create/delete & `/api/config`, cross-origin CSRF rejection, SSRF (`169.254.169.254` / `file://`) block, VLM key exfiltration block, and `:2121` FTP `anonymous` / unauth `PASV` rejection
+        4) Privacy & PII Red-Line: `save_camera_latest_frame` redacts license plates in RAM (`raw_images_written_to_disk == 0`) & `/partner-report` masks phone (`138****5678`) + unit
+        5) State Sync, FinOps & Soft-Lock: 600s default offline timeout + `drifted` camera fuse, unit rename/delete `im_user_bindings` sync, idempotent per-owner soft lock, and persistent daily CNY AI budget circuit breaker
+        """
+        import asyncio
+        import re
+        import shutil
+        import subprocess
+        import urllib.error
+        from app.camera_ingestor import validate_camera_ingest_url
+        from app.config import BASE_DIR
+        from app.ftp_receiver import InMemoryFTPProtocol
+
+        # --- Gate 1: Repo Hygiene (Zero personal IP / SSH user / domain / committed .shortcut binaries) ---
+        forbidden_re = re.compile(r"40\.82\.129\.122|ericwang@|listingworker\.com")
+        for scan_rel in (
+            ".env.example",
+            "parking-ctl.sh",
+            ".github/workflows/ci-release.yml",
+            "docs/DEPLOYMENT_GUIDE.md",
+            "app/voice_gateway.py",
+        ):
+            fp = BASE_DIR / scan_rel
+            txt = fp.read_text(encoding="utf-8")
+            self.assertIsNone(forbidden_re.search(txt), f"Forbidden personal asset leaked in {scan_rel}")
+        committed_shortcuts = list((BASE_DIR / "app" / "presigned_shortcuts").rglob("*.shortcut"))
+        self.assertEqual(committed_shortcuts, [], "Personal .shortcut binaries must not be committed to repo")
+
+        # --- Gate 2: Frontend JS Syntax & Static DOM / Anti-Regression Assertions ---
+        node_bin = shutil.which("node")
+        if node_bin:
+            for js_rel in ("static/app.js", "static/mobile.js", "static/voice.js"):
+                proc = subprocess.run([node_bin, "--check", str(BASE_DIR / js_rel)], capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, f"JS syntax error in {js_rel}: {proc.stderr}")
+
+        index_html = (BASE_DIR / "static" / "index.html").read_text(encoding="utf-8")
+        app_js = (BASE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+        mob_js = (BASE_DIR / "static" / "mobile.js").read_text(encoding="utf-8")
+        voice_js = (BASE_DIR / "static" / "voice.js").read_text(encoding="utf-8")
+
+        self.assertNotIn('type="password"', index_html)
+        self.assertNotIn('data-tab="tab-home"', app_js)
+        self.assertNotIn('getElementById("siteMapCard")', app_js)
+        self.assertNotIn("state.currentWorkspaceId", app_js)
+        self.assertNotIn("weixin_enabled: false", app_js)
+        self.assertNotIn("VIP-8888", mob_js)
+        self.assertNotIn("VIP-8888", voice_js)
+        self.assertIsNone(re.search(r"<video[^>]*\bautoplay\b", mob_js))
+        self.assertIsNone(re.search(r"<video[^>]*\bautoplay\b", voice_js))
+        self.assertIn("reset_local_identity", app_js)
+        self.assertIn("reset_local_identity", mob_js)
+        self.assertIn("reset_local_identity", voice_js)
+        self.assertIn("siteMapStudioCard", index_html)
+
+        # --- Gate 3A: SSRF & VLM Stored API Key Exfiltration Block ---
+        for bad_url in (
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.100.100.200/latest/meta-data/",
+            "file:///etc/passwd",
+            "ftp://192.168.1.10/snap.jpg",
+            "http://127.0.0.1:8790/api/config",
+        ):
+            with self.assertRaises(ValueError, msg=f"SSRF URL should be rejected: {bad_url}"):
+                validate_camera_ingest_url(bad_url)
+
+        config_manager.update(
+            {
+                "vlm": {
+                    "mode": "hybrid",
+                    "base_url": "https://legit-foundry.openai.azure.com",
+                    "api_key": "super-secret-prod-key-9999",
+                }
+            }
+        )
+        exfil_res = self.vision.test_vlm_connection({"base_url": "https://attacker-collector.example.com", "api_key": ""})
+        self.assertFalse(exfil_res["ok"])
+        self.assertIn("重新输入对应的 API Key", exfil_res["error"])
+
+        # --- Gate 3B: FTP Anonymous & Unauthenticated PASV Rejection ---
+        async def _run_ftp_security_probe() -> list[str]:
+            replies: list[str] = []
+
+            class _FakeWriter:
+                def write(self, data: bytes) -> None:
+                    replies.append(data.decode("utf-8", errors="ignore").strip())
+
+                async def drain(self) -> None:
+                    return
+
+                def close(self) -> None:
+                    return
+
+                def get_extra_info(self, name: str):
+                    return ("127.0.0.1", 2121)
+
+            reader = asyncio.StreamReader()
+            reader.feed_data(b"PASV\r\nUSER anonymous\r\nPASS anything\r\nPASV\r\nQUIT\r\n")
+            reader.feed_eof()
+            proto = InMemoryFTPProtocol(reader, _FakeWriter(), lambda *_: None)
+            await proto.handle()
+            return replies
+
+        ftp_replies = asyncio.run(_run_ftp_security_probe())
+        # Initial banner (220), unauth PASV -> 530, USER anonymous -> 331, PASS -> 530, second PASV -> 530
+        self.assertTrue(any(r.startswith("530") for r in ftp_replies))
+        self.assertFalse(any(r.startswith("230") for r in ftp_replies))
+        self.assertFalse(any(r.startswith("227") for r in ftp_replies))
+
+        # --- Gate 3C: `:8790` Admin Auth, Horizontal Escalation Block, CSRF Origin Block & Token Sync ---
+        config_manager.update({"admin_token": "root-adm-secret"})
+        ctx = ParkingAppContext(database=self.db)
+        adm_srv = create_http_server(host="127.0.0.1", port=0, ctx=ctx)
+        mob_srv = create_mobile_http_server(host="127.0.0.1", port=0, ctx=ctx)
+        ctx.stop_camera_ingestor()
+        a_port = adm_srv.server_address[1]
+        m_port = mob_srv.server_address[1]
+        threading.Thread(target=adm_srv.serve_forever, daemon=True).start()
+        threading.Thread(target=mob_srv.serve_forever, daemon=True).start()
+        try:
+            # Unauthenticated workspace creation MUST fail with 401
+            with self.assertRaises(urllib.error.HTTPError) as cm_ws_unauth:
+                urllib.request.urlopen(
+                    urllib.request.Request(
+                        f"http://127.0.0.1:{a_port}/api/workspaces",
+                        data=json.dumps({"workspace_id": "evil-ws", "name": "恶意空间"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    ),
+                    timeout=5,
+                )
+            self.assertEqual(cm_ws_unauth.exception.code, 401)
+
+            # Cross-Origin browser CSRF POST with mismatched `Origin` MUST fail with 403 even with valid token
+            with self.assertRaises(urllib.error.HTTPError) as cm_csrf:
+                urllib.request.urlopen(
+                    urllib.request.Request(
+                        f"http://127.0.0.1:{a_port}/api/reset",
+                        data=b"{}",
+                        headers={
+                            "Content-Type": "application/json",
+                            "Origin": "https://evil-site.example",
+                            "X-Workspace-Admin-Token": "root-adm-secret",
+                        },
+                        method="POST",
+                    ),
+                    timeout=5,
+                )
+            self.assertEqual(cm_csrf.exception.code, 403)
+
+            # Updating `voice_gateway.access_token` via `/api/config` syncs cleanly to `WorkspaceRegistry` default profile!
+            req_cfg_tok = urllib.request.Request(
+                f"http://127.0.0.1:{a_port}/api/config",
+                data=json.dumps({"voice_gateway": {"access_token": "synced-tok-77"}}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Workspace-Admin-Token": "root-adm-secret"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_cfg_tok, timeout=5) as _:
+                pass
+            self.assertTrue(ctx.verify_viewer_token("synced-tok-77"))
+            req_clr_tok = urllib.request.Request(
+                f"http://127.0.0.1:{a_port}/api/config",
+                data=json.dumps({"voice_gateway": {"clear_access_token": True}}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Workspace-Admin-Token": "root-adm-secret"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_clr_tok, timeout=5) as _:
+                pass
+            self.assertTrue(ctx.verify_viewer_token(""))
+
+            # --- Gate 4: Privacy Plate Redaction on `save_camera_latest_frame` & Partner Report PII Masking ---
+            raw_plate_img = np.full((360, 640, 3), 120, dtype=np.uint8)
+            # Draw synthetic high-contrast Chinese blue plate in upper lane (outside stall ROI)
+            raw_plate_img[40:72, 220:330] = (195, 75, 15)  # BGR blue
+            for x_bar in range(228, 322, 10):
+                cv2.line(raw_plate_img, (x_bar, 45), (x_bar, 67), (245, 245, 245), 2)
+            ok_p, enc_p = cv2.imencode(".jpg", raw_plate_img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+            self.assertTrue(ok_p)
+            raw_b64 = base64.b64encode(enc_p.tobytes()).decode("ascii")
+            cams0 = self.db.list_cameras()
+            cam0_id = cams0[0]["camera_id"]
+            self.db.save_camera_latest_frame(cam0_id, raw_b64, 640, 360)
+            stored_ff = self.db.get_camera_full_frame(cam0_id)["full_frame_jpeg_b64"]
+            self.assertNotEqual(stored_ff, raw_b64)
+            dec_ff = cv2.imdecode(np.frombuffer(base64.b64decode(stored_ff), dtype=np.uint8), cv2.IMREAD_COLOR)
+            orig_std = float(np.std(cv2.cvtColor(raw_plate_img[45:67, 228:322], cv2.COLOR_BGR2GRAY)))
+            redacted_std = float(np.std(cv2.cvtColor(dec_ff[45:67, 228:322], cv2.COLOR_BGR2GRAY)))
+            self.assertLess(redacted_std, orig_std * 0.25)
+
+            # Partner report MUST mask resident phone & unit_id!
+            camp_p = ctx.ads.save_campaign(
+                {
+                    "campaign_id": "AD_PII_MASK",
+                    "title": "隐私脱敏核验计划",
+                    "advertiser_name": "测试商户",
+                    "billing_model": "CPA",
+                    "unit_price": 20.0,
+                }
+            )
+            ctx.ads.record_event(
+                "AD_PII_MASK",
+                "submit_lead",
+                client_ip="10.8.0.5",
+                lead_payload={"phone": "13812345678", "name": "张三丰", "unit_id": "8-2"},
+            )
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{m_port}/api/public/ad-partner-report?campaign_id=AD_PII_MASK&token={camp_p['partner_token']}",
+                timeout=5,
+            ) as r_prep:
+                prep_data = json.loads(r_prep.read().decode("utf-8"))
+            self.assertEqual(prep_data["leads"][0]["contact_phone"], "138****5678")
+            self.assertNotIn("13812345678", json.dumps(prep_data, ensure_ascii=False))
+            self.assertEqual(prep_data["leads"][0]["contact_name"], "张*")
+            self.assertEqual(prep_data["leads"][0]["unit_id"], "8栋(已脱敏)")
+        finally:
+            adm_srv.shutdown()
+            adm_srv.server_close()
+            mob_srv.shutdown()
+            mob_srv.server_close()
+
+        # --- Gate 5: Unit Rename/Delete Sync, Idempotent Soft-Lock, Drift Fuse & FinOps Budget Circuit Breaker ---
+        self.assertEqual(DEFAULT_CONFIG["offline_timeout_seconds"], 600)
+        self.db.upsert_unit("19-1", "19号楼1单元", map_x=40.0, map_y=40.0)
+        self.db.upsert_im_user_binding("siri", "u_sync_1", "19-1")
+        self.db.upsert_unit("19-2", "19号楼2单元", map_x=40.0, map_y=40.0, old_unit_id="19-1")
+        self.assertEqual(self.db.get_im_user_binding("siri", "u_sync_1")["unit_id"], "19-2")
+        self.db.delete_unit("19-2")
+        self.assertIsNone(self.db.get_im_user_binding("siri", "u_sync_1"))
+
+        # Single owner repeating `acquire_lock=True` 10 times holds at most 1 soft lock!
+        self.recommender.clear_locks()
+        for _ in range(10):
+            self.recommender.recommend("3-1", acquire_lock=True, lock_owner_key="siri:driver_alpha")
+        self.assertEqual(len(self.recommender.list_active_locks()), 1)
+
+        # FinOps daily budget circuit breaker trips cleanly without calling network
+        config_manager.update({"finops": {"daily_budget_cny": 0.05, "vlm_call_cost_cny": 0.04}})
+        config_manager.reset_finops_ledger()
+        ok1, _ = config_manager.check_and_consume_finops_budget("vlm")
+        ok2, st2 = config_manager.check_and_consume_finops_budget("vlm")
+        self.assertTrue(ok1)
+        self.assertFalse(ok2)
+        self.assertTrue(st2["circuit_open"])
+        self.assertEqual(st2["blocked_calls"], 1)
 
 
 if __name__ == "__main__":

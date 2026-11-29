@@ -1055,6 +1055,7 @@ class ParkingRecommender:
         entry_gate_id: Optional[str] = None,
         tag_filter: Optional[str] = None,
         now: Optional[float] = None,
+        lock_owner_key: str = "",
     ) -> Dict[str, Any]:
         ts = now if now is not None else time.time()
         cfg = config_manager.get()
@@ -1490,20 +1491,31 @@ class ParkingRecommender:
 
         lock_created = None
         if acquire_lock and ttl > 0:
-            lock_created = {
-                "lock_id": uuid.uuid4().hex[:8],
-                "zone_id": primary["zone_id"],
-                "group_code": primary.get("group_code", ""),
-                "zone_name": primary["zone_name"],
-                "driver_tag": driver_tag,
-                "unit_id": unit_info["unit_id"],
-                "created_at": ts,
-                "expires_at": ts + ttl,
-            }
+            clean_owner = str(lock_owner_key or "").strip()[:80]
             with self._lock:
                 self._purge_expired(ts)
+                if clean_owner:
+                    self._soft_locks = [
+                        lk for lk in self._soft_locks if lk.get("owner_key") != clean_owner
+                    ]
+                lock_created = {
+                    "lock_id": uuid.uuid4().hex[:8],
+                    "owner_key": clean_owner,
+                    "zone_id": primary["zone_id"],
+                    "group_code": primary.get("group_code", ""),
+                    "zone_name": primary["zone_name"],
+                    "driver_tag": driver_tag,
+                    "unit_id": unit_info["unit_id"],
+                    "created_at": ts,
+                    "expires_at": ts + ttl,
+                }
                 if len(self._soft_locks) >= MAX_SOFT_LOCKS:
-                    del self._soft_locks[: len(self._soft_locks) - MAX_SOFT_LOCKS + 1]
+                    # Prefer evicting oldest unkeyed lock before touching keyed driver locks
+                    unkeyed_idx = next(
+                        (idx for idx, lk in enumerate(self._soft_locks) if not lk.get("owner_key")),
+                        0,
+                    )
+                    del self._soft_locks[unkeyed_idx]
                 self._soft_locks.append(lock_created)
             primary["effective_free_after_lock"] = max(0, primary["effective_free"] - 1)
 

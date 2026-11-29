@@ -1,12 +1,14 @@
+import datetime
 import json
 import os
 import threading
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional, Tuple
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
-DATA_DIR.mkdir(parents=True, exist_ok=True)
+DATA_DIR = Path(os.environ.get("PARKING_DATA_DIR") or (BASE_DIR / "data")).resolve()
+if os.environ.get("IGNORE_RUNTIME_SETTINGS", "").strip().lower() not in ("1", "true", "yes"):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "parking.db"
 RUNTIME_CONFIG_PATH = DATA_DIR / "runtime_config.json"
 
@@ -57,19 +59,14 @@ VLM_PRESETS: Dict[str, Dict[str, str]] = {
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "community_name": "阳光花园 · 邻里公益寻位",
+    "admin_token": os.environ.get("PARKING_ADMIN_TOKEN", ""),
     "debounce_seconds": 3.0,
     "instant_confirm_mode": False,
     "first_frame_vlm_anchor": False,
     "hybrid_vlm_confidence_threshold": 0.85,
     "dynamic_roi_enabled": True,
-    "debounce_v2_5s_migrated": True,
-    "debounce_v3_3s_migrated": True,
-    "soft_lock_v2_40s_migrated": True,
-    "vlm_hybrid_auto_migrated": True,
-    "vlm_hybrid_v2_migrated": True,
-    "hybrid_85_gate_migrated": True,
     "soft_lock_ttl_seconds": 40,
-    "offline_timeout_seconds": 86400,
+    "offline_timeout_seconds": 600,
     "ssim_change_threshold": 0.035,
     "cache_budget_mb": 64,
     "vlm_cache_ttl_seconds": 900,
@@ -80,8 +77,13 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "voice_http_host": os.environ.get("VOICE_HOST", "0.0.0.0"),
     "voice_http_port": int(os.environ.get("VOICE_PORT", "18791")),
     "ftp_port": int(os.environ.get("FTP_PORT", "2121")),
-    "ftp_user": "camera",
-    "ftp_password": "parking2026",
+    "ftp_user": os.environ.get("FTP_USER", "camera"),
+    "ftp_password": os.environ.get("FTP_PASSWORD", "parking2026"),
+    "finops": {
+        "daily_budget_cny": float(os.environ.get("FINOPS_DAILY_BUDGET_CNY", "5.0")),
+        "vlm_call_cost_cny": 0.035,
+        "llm_call_cost_cny": 0.01,
+    },
     "voice_gateway": {
         "enabled": True,
         "access_token": os.environ.get("VOICE_GATEWAY_TOKEN", ""),
@@ -121,53 +123,42 @@ class ConfigManager:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._config: Dict[str, Any] = json.loads(json.dumps(DEFAULT_CONFIG))
+        self._finops_state: Dict[str, Any] = {
+            "date": "",
+            "spent_cny": 0.0,
+            "vlm_calls": 0,
+            "llm_calls": 0,
+            "blocked_calls": 0,
+            "by_workspace": {},
+        }
         self._load()
 
+    @staticmethod
+    def _ignore_runtime_disk() -> bool:
+        return os.environ.get("IGNORE_RUNTIME_SETTINGS", "").strip().lower() in ("1", "true", "yes")
+
+    @staticmethod
+    def _finops_ledger_path() -> Path:
+        return RUNTIME_CONFIG_PATH.parent / "finops_daily_ledger.json"
+
     def _load(self) -> None:
+        if self._ignore_runtime_disk():
+            return
         if RUNTIME_CONFIG_PATH.exists():
             try:
                 saved = json.loads(RUNTIME_CONFIG_PATH.read_text(encoding="utf-8"))
-                migrated = False
-                if not saved.get("debounce_v2_5s_migrated"):
-                    if float(saved.get("debounce_seconds", 8.0)) == 8.0:
-                        saved["debounce_seconds"] = 5.0
-                    saved["debounce_v2_5s_migrated"] = True
-                    migrated = True
-                if not saved.get("debounce_v3_3s_migrated"):
-                    if float(saved.get("debounce_seconds", 5.0)) in (8.0, 5.0):
-                        saved["debounce_seconds"] = 3.0
-                    saved["debounce_v3_3s_migrated"] = True
-                    migrated = True
-                if not saved.get("soft_lock_v2_40s_migrated"):
-                    if int(saved.get("soft_lock_ttl_seconds", 180)) == 180:
-                        saved["soft_lock_ttl_seconds"] = 40
-                    saved["soft_lock_v2_40s_migrated"] = True
-                    migrated = True
-                if not saved.get("vlm_hybrid_auto_migrated") or not saved.get("vlm_hybrid_v2_migrated"):
-                    vlm_saved = saved.get("vlm")
-                    if (
-                        isinstance(vlm_saved, dict)
-                        and vlm_saved.get("mode") == "local_only"
-                        and str(vlm_saved.get("base_url") or "").strip()
-                        and str(vlm_saved.get("api_key") or "").strip()
-                    ):
-                        vlm_saved["mode"] = "hybrid"
-                    saved["vlm_hybrid_auto_migrated"] = True
-                    saved["vlm_hybrid_v2_migrated"] = True
-                    migrated = True
-                if not saved.get("hybrid_85_gate_migrated"):
-                    saved["first_frame_vlm_anchor"] = False
-                    saved["hybrid_vlm_confidence_threshold"] = float(
-                        saved.get("hybrid_vlm_confidence_threshold") or 0.85
-                    )
-                    saved["hybrid_85_gate_migrated"] = True
-                    migrated = True
+                # Clamp legacy 86400s (24h) offline timeout back to safe 600s default
+                if int(saved.get("offline_timeout_seconds", 600)) >= 86400:
+                    saved["offline_timeout_seconds"] = 600
                 self._deep_merge(self._config, saved)
-                if migrated:
-                    RUNTIME_CONFIG_PATH.write_text(
-                        json.dumps(self._config, ensure_ascii=False, indent=2),
-                        encoding="utf-8",
-                    )
+            except Exception:
+                pass
+        ledger_fp = self._finops_ledger_path()
+        if ledger_fp.exists():
+            try:
+                saved_ledger = json.loads(ledger_fp.read_text(encoding="utf-8"))
+                if isinstance(saved_ledger, dict):
+                    self._finops_state.update(saved_ledger)
             except Exception:
                 pass
 
@@ -184,6 +175,17 @@ class ConfigManager:
 
     def get_public(self) -> Dict[str, Any]:
         cfg = self.get()
+        raw_adm = str(cfg.get("admin_token") or "")
+        cfg["has_admin_token"] = bool(raw_adm)
+        cfg["admin_token_masked"] = (
+            raw_adm[:2] + "****" + raw_adm[-2:] if len(raw_adm) > 4 else ("****" if raw_adm else "")
+        )
+        cfg.pop("admin_token", None)
+
+        raw_ftp_pw = str(cfg.get("ftp_password") or "")
+        cfg["has_ftp_password"] = bool(raw_ftp_pw)
+        cfg.pop("ftp_password", None)
+
         raw_key = cfg.get("vlm", {}).get("api_key", "")
         cfg["vlm"]["has_api_key"] = bool(raw_key)
         if raw_key:
@@ -204,11 +206,117 @@ class ConfigManager:
             raw_wx = str(vg.get("weixin_bot_token") or "")
             vg["has_weixin_bot_token"] = bool(raw_wx)
             vg.pop("weixin_bot_token", None)
+        cfg["finops_status"] = self.get_finops_status()
         cfg["vlm_presets"] = VLM_PRESETS
         return cfg
 
+    def _persist_finops_locked(self) -> None:
+        if self._ignore_runtime_disk():
+            return
+        try:
+            fp = self._finops_ledger_path()
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text(json.dumps(self._finops_state, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def reset_finops_ledger(self) -> None:
+        with self._lock:
+            self._finops_state = {
+                "date": datetime.date.today().isoformat(),
+                "spent_cny": 0.0,
+                "vlm_calls": 0,
+                "llm_calls": 0,
+                "blocked_calls": 0,
+                "by_workspace": {},
+            }
+            self._persist_finops_locked()
+
+    def get_finops_status(self) -> Dict[str, Any]:
+        today = datetime.date.today().isoformat()
+        with self._lock:
+            if self._finops_state.get("date") != today:
+                self._finops_state = {
+                    "date": today,
+                    "spent_cny": 0.0,
+                    "vlm_calls": 0,
+                    "llm_calls": 0,
+                    "blocked_calls": 0,
+                    "by_workspace": {},
+                }
+            fin_cfg = self._config.get("finops") or {}
+            budget = max(0.0, float(fin_cfg.get("daily_budget_cny", 5.0)))
+            spent = round(float(self._finops_state.get("spent_cny", 0.0)), 4)
+            return {
+                "date": today,
+                "daily_budget_cny": budget,
+                "spent_cny": spent,
+                "remaining_cny": round(max(0.0, budget - spent), 4),
+                "circuit_open": bool(
+                    budget <= 0.0
+                    or spent >= budget
+                    or int(self._finops_state.get("blocked_calls", 0)) > 0
+                ),
+                "vlm_calls": int(self._finops_state.get("vlm_calls", 0)),
+                "llm_calls": int(self._finops_state.get("llm_calls", 0)),
+                "blocked_calls": int(self._finops_state.get("blocked_calls", 0)),
+            }
+
+    def check_and_consume_finops_budget(
+        self,
+        kind: str = "vlm",
+        cost_cny: Optional[float] = None,
+        workspace_id: str = "default",
+    ) -> Tuple[bool, Dict[str, Any]]:
+        today = datetime.date.today().isoformat()
+        with self._lock:
+            if self._finops_state.get("date") != today:
+                self._finops_state = {
+                    "date": today,
+                    "spent_cny": 0.0,
+                    "vlm_calls": 0,
+                    "llm_calls": 0,
+                    "blocked_calls": 0,
+                    "by_workspace": {},
+                }
+            fin_cfg = self._config.get("finops") or {}
+            budget = max(0.0, float(fin_cfg.get("daily_budget_cny", 5.0)))
+            default_unit_cost = float(
+                fin_cfg.get("llm_call_cost_cny", 0.01)
+                if kind == "llm"
+                else fin_cfg.get("vlm_call_cost_cny", 0.035)
+            )
+            est_cost = max(0.0, float(cost_cny if cost_cny is not None else default_unit_cost))
+            cur_spent = float(self._finops_state.get("spent_cny", 0.0))
+            if budget <= 0.0 or (cur_spent + est_cost > budget + 1e-9):
+                self._finops_state["blocked_calls"] = int(self._finops_state.get("blocked_calls", 0)) + 1
+                self._persist_finops_locked()
+                return False, self.get_finops_status()
+
+            self._finops_state["spent_cny"] = round(cur_spent + est_cost, 6)
+            if kind == "llm":
+                self._finops_state["llm_calls"] = int(self._finops_state.get("llm_calls", 0)) + 1
+            else:
+                self._finops_state["vlm_calls"] = int(self._finops_state.get("vlm_calls", 0)) + 1
+            by_ws = self._finops_state.setdefault("by_workspace", {})
+            ws_key = str(workspace_id or "default")[:40]
+            by_ws[ws_key] = round(float(by_ws.get(ws_key, 0.0)) + est_cost, 6)
+            self._persist_finops_locked()
+            return True, self.get_finops_status()
+
     def update(self, patch: Dict[str, Any]) -> Dict[str, Any]:
         with self._lock:
+            patch = dict(patch)
+            if patch.get("clear_admin_token"):
+                patch["admin_token"] = ""
+                patch.pop("clear_admin_token", None)
+            elif "admin_token" in patch and patch["admin_token"] == "":
+                patch.pop("admin_token", None)
+            if patch.get("clear_ftp_password"):
+                patch["ftp_password"] = ""
+                patch.pop("clear_ftp_password", None)
+            elif "ftp_password" in patch and patch["ftp_password"] == "":
+                patch.pop("ftp_password", None)
             if "vlm" in patch and isinstance(patch["vlm"], dict):
                 vlm_patch = dict(patch["vlm"])
                 # Preserve existing api_key if empty/omitted unless clear_api_key is True
@@ -217,7 +325,6 @@ class ConfigManager:
                     vlm_patch.pop("clear_api_key", None)
                 elif "api_key" in vlm_patch and vlm_patch["api_key"] == "":
                     vlm_patch.pop("api_key", None)
-                patch = dict(patch)
                 patch["vlm"] = vlm_patch
             if "voice_gateway" in patch and isinstance(patch["voice_gateway"], dict):
                 vg_patch = dict(patch["voice_gateway"])
@@ -231,16 +338,17 @@ class ConfigManager:
                     vg_patch.pop("clear_weixin_bot_token", None)
                 elif "weixin_bot_token" in vg_patch and vg_patch["weixin_bot_token"] == "":
                     vg_patch.pop("weixin_bot_token", None)
-                patch = dict(patch)
                 patch["voice_gateway"] = vg_patch
             self._deep_merge(self._config, patch)
-            try:
-                RUNTIME_CONFIG_PATH.write_text(
-                    json.dumps(self._config, ensure_ascii=False, indent=2),
-                    encoding="utf-8",
-                )
-            except Exception:
-                pass
+            if not self._ignore_runtime_disk():
+                try:
+                    RUNTIME_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+                    RUNTIME_CONFIG_PATH.write_text(
+                        json.dumps(self._config, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+                except Exception:
+                    pass
             return self.get_public()
 
 

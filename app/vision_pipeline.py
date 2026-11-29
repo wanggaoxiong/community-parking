@@ -189,6 +189,7 @@ class VisionPipeline:
         self._motion_tracks: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         self._camera_pose_tracks: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         self._dynamic_roi_cache: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+        self._last_spot_touch_ts: Dict[str, float] = {}
         self._recommender: Any = None
         # Ephemeral RAM-only sandbox spots for benchmark testing on 0-spot cameras (never persisted to DB)
         self._sandbox_spots: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
@@ -738,8 +739,14 @@ class VisionPipeline:
                 self._sync_memory_stats_locked()
                 return None
             cached_patch = entry["patch_bgr_32"]
-            diff = float(np.mean(np.abs(patch_bgr_32.astype(np.float32) - cached_patch.astype(np.float32))) / 255.0)
-            if diff > 0.020:
+            p_cur = patch_bgr_32.astype(np.float32)
+            p_ref = cached_patch.astype(np.float32)
+            # Mean-luminance normalization absorbs night AGC flicker & passing headlight glare
+            p_cur_norm = p_cur - float(np.mean(p_cur))
+            p_ref_norm = p_ref - float(np.mean(p_ref))
+            diff = float(np.mean(np.abs(p_cur_norm - p_ref_norm)) / 255.0)
+            raw_diff = float(np.mean(np.abs(p_cur - p_ref)) / 255.0)
+            if min(diff, raw_diff) > 0.045:
                 return None
             self._vlm_result_cache.move_to_end(cache_key)
             self.privacy_stats["vlm_cache_hits"] += 1
@@ -3134,10 +3141,13 @@ class VisionPipeline:
                     if (not force_reanalyze) and (not has_pending) and diff_score < diff_thresh:
                         with self._lock:
                             self.privacy_stats["spots_skipped_by_framediff"] += 1
+                            need_batch_touch = (now - self._last_spot_touch_ts.get(camera_id, 0.0)) >= 45.0
+                            if need_batch_touch and not sandbox_mode:
+                                self._last_spot_touch_ts[camera_id] = now
                         if sandbox_mode:
                             sp["last_seen_at"] = now
-                        else:
-                            self.db.update_spot_state(sp["spot_id"], {"last_seen_at": now})
+                        elif need_batch_touch:
+                            self.db.touch_camera_spots_seen(camera_id, now)
                         spot_reports.append(
                             {
                                 "spot_id": sp["spot_id"],
@@ -3942,14 +3952,14 @@ class VisionPipeline:
         # Foreground longitudinal/lateral centroid (`occ_cy`: 0=rear curb, 1=front road mouth) for motion vectoring
         fgy0, fgy1 = int(h * 0.08), int(h * 0.92)
         fgx0, fgx1 = int(w * 0.14), int(w * 0.86)
-        fg_valid = (valid_mask[fgy0:fgy1, fgx0:fgx1] > 127) & ~(
-            foliage_full[fgy0:fgy1, fgx0:fgx1] if lower_foliage_ratio < 0.14 else False
+        fg_valid = (valid_mask[fgy0:fgy1, fgx0:fgx1] > 127) & (
+            ~foliage_full[fgy0:fgy1, fgx0:fgx1] if lower_foliage_ratio < 0.14 else True
         )
         fg_paint = (hsv_full[fgy0:fgy1, fgx0:fgx1, 1] < 35) & (hsv_full[fgy0:fgy1, fgx0:fgx1, 2] > 185)
-        fg_paver_suppress = (
-            (warm_paver_full[fgy0:fgy1, fgx0:fgx1] & (grad_full[fgy0:fgy1, fgx0:fgx1] < 58.0))
+        fg_paver_allow = (
+            ~(warm_paver_full[fgy0:fgy1, fgx0:fgx1] & (grad_full[fgy0:fgy1, fgx0:fgx1] < 58.0))
             if colored_paving_filtered
-            else False
+            else True
         )
         fg_act = (
             (
@@ -3959,7 +3969,7 @@ class VisionPipeline:
             )
             & fg_valid
             & ~fg_paint
-            & ~fg_paver_suppress
+            & fg_paver_allow
         )
         if rear_wheelstop_filtered:
             ws_cut = max(0, int(h * 0.22) - fgy0)
@@ -3985,10 +3995,10 @@ class VisionPipeline:
             )
             if int(np.sum(zv)) < 16:
                 return 0.0
-            z_paver = (
-                (warm_paver_full[zy0_i:zy1_i, zx0:zx1] & (grad_full[zy0_i:zy1_i, zx0:zx1] < 58.0))
+            z_paver_allow = (
+                ~(warm_paver_full[zy0_i:zy1_i, zx0:zx1] & (grad_full[zy0_i:zy1_i, zx0:zx1] < 58.0))
                 if colored_paving_filtered
-                else False
+                else True
             )
             z_hit = (
                 (
@@ -3997,7 +4007,7 @@ class VisionPipeline:
                     | (hsv_full[zy0_i:zy1_i, zx0:zx1, 2] < 86)
                 )
                 & zv
-                & ~z_paver
+                & z_paver_allow
             )
             return float(np.mean(z_hit[zv]))
 
@@ -4768,6 +4778,26 @@ class VisionPipeline:
         if not vlm_cfg.get("base_url", "").strip():
             return None, "未填写 Endpoint / Target URI", url
 
+        from urllib.parse import urlparse as _vlm_urlparse
+
+        parsed_vlm = _vlm_urlparse(url)
+        vlm_scheme = (parsed_vlm.scheme or "").lower()
+        vlm_host = (parsed_vlm.hostname or "").lower()
+        if vlm_scheme not in ("http", "https") or not vlm_host:
+            return None, "安全拦截：VLM Endpoint 仅允许合法的 http/https 地址", url
+        if vlm_host in ("169.254.169.254", "100.100.100.200", "metadata.google.internal", "metadata.azure.com") or vlm_host.startswith("169.254."):
+            return None, "安全拦截：禁止访问云平台元数据地址 (IMDS)", url
+
+        is_loopback_vlm = vlm_host in ("127.0.0.1", "localhost", "::1")
+        if not is_loopback_vlm:
+            allowed_fin, fin_st = config_manager.check_and_consume_finops_budget("vlm")
+            if not allowed_fin:
+                return (
+                    None,
+                    f"已触发每日 AI 算力硬预算熔断 (上限 ¥{fin_st['daily_budget_cny']:.2f}/天)，自动降级本地 OpenCV 引擎",
+                    url,
+                )
+
         timeout = float(timeout_override or vlm_cfg.get("timeout_seconds", 30))
         model_name = str(vlm_cfg.get("model", "gpt-4o")).strip()
         uris = [image_data_uri] if isinstance(image_data_uri, str) else [str(u) for u in image_data_uri if u]
@@ -4902,6 +4932,18 @@ class VisionPipeline:
         t0 = time.perf_counter()
         cfg = config_manager.get().get("vlm", {})
         if override_vlm_cfg:
+            from urllib.parse import urlparse as _vlm_urlparse
+
+            saved_host = (_vlm_urlparse(str(cfg.get("base_url") or "")).hostname or "").lower()
+            new_base = str(override_vlm_cfg.get("base_url") or "").strip()
+            new_host = (_vlm_urlparse(new_base).hostname or "").lower() if new_base else saved_host
+            provided_key = str(override_vlm_cfg.get("api_key") or "").strip()
+            if new_base and saved_host and new_host != saved_host and not provided_key and str(cfg.get("api_key") or "").strip():
+                return {
+                    "ok": False,
+                    "error": "更换模型服务域名时必须重新输入对应的 API Key（防存储态密钥外泄保护）",
+                    "elapsed_ms": 0.0,
+                }
             merged = dict(cfg)
             for k, v in override_vlm_cfg.items():
                 if k == "api_key" and not v:

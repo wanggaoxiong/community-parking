@@ -1,7 +1,10 @@
 import base64
 import hashlib
+import hmac
+import ipaddress
 import json
 import mimetypes
+import os
 import re
 import threading
 import time
@@ -390,12 +393,24 @@ class ParkingAppContext:
         expected = str(self.get_workspace_profile().get("access_token") or "").strip()
         if not expected:
             return True
-        return bool(provided_token) and provided_token == expected
+        cand = str(provided_token or "").strip()
+        if not cand:
+            return False
+        return hmac.compare_digest(expected.encode("utf-8"), cand.encode("utf-8"))
 
     def verify_admin_token(self, provided_admin_token: str) -> bool:
         if self.workspace_registry is not None:
             return self.workspace_registry.verify_admin_token(self.workspace_id, provided_admin_token)
-        return True
+        global_expected = str(config_manager.get().get("admin_token") or "").strip()
+        if not global_expected:
+            return True
+        cand = str(provided_admin_token or "").strip()
+        return bool(cand) and hmac.compare_digest(global_expected.encode("utf-8"), cand.encode("utf-8"))
+
+    def verify_global_admin_token(self, provided_admin_token: str) -> bool:
+        if self.workspace_registry is not None:
+            return self.workspace_registry.verify_global_admin_token(provided_admin_token)
+        return self.verify_admin_token(provided_admin_token)
 
     @property
     def ingestor(self) -> CameraIngestionScheduler:
@@ -530,17 +545,37 @@ class ParkingAppContext:
 
 
 app_ctx = ParkingAppContext()
-app_ctx.ensure_workspace_registry()
 
 MAX_PUBLIC_AD_BODY_BYTES = 16 * 1024
 
 
+def is_trusted_reverse_proxy_peer(peer_ip: str) -> bool:
+    raw = str(peer_ip or "").strip()
+    if not raw or raw == "local":
+        return True
+    try:
+        ip = ipaddress.ip_address(raw)
+        if ip.is_loopback or ip.is_private:
+            return True
+        extra_cidrs = os.environ.get("TRUSTED_PROXY_CIDRS", "").strip()
+        if extra_cidrs:
+            for c_str in extra_cidrs.split(","):
+                c_clean = c_str.strip()
+                if c_clean and ip in ipaddress.ip_network(c_clean, strict=False):
+                    return True
+    except ValueError:
+        pass
+    return False
+
+
 def extract_handler_client_ip(handler: BaseHTTPRequestHandler) -> str:
-    for hdr in ("CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"):
-        val = str(handler.headers.get(hdr) or "").strip()
-        if val:
-            return val.split(",")[0].strip()
-    return str(handler.client_address[0] or "127.0.0.1")
+    peer_ip = str(handler.client_address[0] or "127.0.0.1") if handler.client_address else "127.0.0.1"
+    if is_trusted_reverse_proxy_peer(peer_ip):
+        for hdr in ("CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"):
+            val = str(handler.headers.get(hdr) or "").strip()
+            if val:
+                return val.split(",")[0].strip()
+    return peer_ip
 
 
 def send_handler_html(handler: BaseHTTPRequestHandler, html_text: str, status: int = 200) -> None:
@@ -719,6 +754,26 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
         def log_message(self, fmt: str, *args: Any) -> None:
             return  # Keep console clean
 
+        def _allowed_admin_origin(self) -> Optional[str]:
+            origin = str(self.headers.get("Origin") or "").strip()
+            if not origin:
+                return None
+            try:
+                o_parsed = urlparse(origin)
+                o_host = (o_parsed.netloc or "").lower()
+                req_host = str(self.headers.get("Host") or "").strip().lower()
+                if o_host and o_host == req_host:
+                    return origin
+            except Exception:
+                pass
+            return None
+
+        def _check_admin_csrf_origin(self) -> bool:
+            origin = str(self.headers.get("Origin") or "").strip()
+            if not origin:
+                return True
+            return self._allowed_admin_origin() is not None
+
         def _send_json(
             self,
             data: Any,
@@ -732,7 +787,10 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
                 self.send_header("Pragma", "no-cache")
-                self.send_header("Access-Control-Allow-Origin", "*")
+                allowed_orig = self._allowed_admin_origin()
+                if allowed_orig:
+                    self.send_header("Access-Control-Allow-Origin", allowed_orig)
+                    self.send_header("Vary", "Origin")
                 if extra_headers:
                     for hk, hv in extra_headers.items():
                         self.send_header(hk, hv)
@@ -794,12 +852,15 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
 
         def do_OPTIONS(self) -> None:
             self.send_response(204)
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, DELETE, OPTIONS")
-            self.send_header(
-                "Access-Control-Allow-Headers",
-                "Content-Type, Authorization, X-Parking-Client, X-Parking-Workspace, X-Workspace-Admin-Token",
-            )
+            allowed_orig = self._allowed_admin_origin()
+            if allowed_orig:
+                self.send_header("Access-Control-Allow-Origin", allowed_orig)
+                self.send_header("Vary", "Origin")
+                self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, DELETE, OPTIONS")
+                self.send_header(
+                    "Access-Control-Allow-Headers",
+                    "Content-Type, Authorization, X-Parking-Client, X-Parking-Workspace, X-Workspace-Admin-Token",
+                )
             self.end_headers()
 
         def _extract_admin_token(self, qs: Dict[str, list[str]]) -> str:
@@ -827,7 +888,11 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
 
             try:
                 if path == "/api/health":
-                    self._send_json({"ok": True, "workspace_id": ctx.workspace_id, "ts": time.time()})
+                    db_ok = ctx.db.ping()
+                    self._send_json(
+                        {"ok": db_ok, "db_ok": db_ok, "workspace_id": ctx.workspace_id, "ts": time.time()},
+                        200 if db_ok else 503,
+                    )
                     return
 
                 if try_handle_public_ad_get(self, ctx, path, qs, default_surface="8790_admin"):
@@ -924,8 +989,6 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     building_clusters = spatial_gov["building_clusters"]
                     extra_hdrs: Optional[Dict[str, str]] = None
                     if "Mozilla/" in ua and not client_ver:
-                        # Protect already-open unrefreshed browser tabs still running older in-memory JS
-                        # (which lacked getEffectiveSpotStatusClient in renderBuildingClusters) AND flush cache.
                         building_clusters = [
                             {
                                 **bc,
@@ -1067,6 +1130,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     acq = (qs.get("acquire_lock") or ["1"])[0] not in ("0", "false", "False")
                     entry_gate_id = (qs.get("entry_gate_id") or qs.get("gate_id") or [""])[0] or None
                     tag_flt = (qs.get("tag") or qs.get("tag_filter") or [""])[0] or None
+                    owner_k = (qs.get("uid") or [""])[0].strip() or f"ip:{extract_handler_client_ip(self)}"
                     res = ctx.recommender.recommend(
                         unit_id=unit_id,
                         vehicle_type=vtype,
@@ -1074,6 +1138,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                         acquire_lock=acq,
                         entry_gate_id=entry_gate_id,
                         tag_filter=tag_flt,
+                        lock_owner_key=owner_k,
                     )
                     self._send_json(res)
                     return
@@ -1084,6 +1149,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     vtype = qs.get("vehicle_type", ["sedan"])[0]
                     entry_gate_id = (qs.get("entry_gate_id") or qs.get("gate_id") or [""])[0] or None
                     tag_flt = (qs.get("tag") or qs.get("tag_filter") or [""])[0] or None
+                    owner_k = (qs.get("uid") or [""])[0].strip() or f"ip:{extract_handler_client_ip(self)}"
                     res = ctx.recommender.recommend(
                         unit_id=unit_id,
                         vehicle_type=vtype,
@@ -1091,6 +1157,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                         acquire_lock=True,
                         entry_gate_id=entry_gate_id,
                         tag_filter=tag_flt,
+                        lock_owner_key=owner_k,
                     )
                     if qs.get("format", ["text"])[0] == "json":
                         self._send_json(res)
@@ -1202,15 +1269,22 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                 self._send_json({"error": str(exc)}, 500)
 
         def do_POST(self) -> None:
+            if not self._check_admin_csrf_origin():
+                self._send_json({"error": "跨站管理请求已被安全策略拦截 (CSRF Origin Mismatch)"}, 403)
+                return
             parsed = urlparse(self.path)
             qs = parse_qs(parsed.query)
             path, req_ws_id = extract_workspace_from_request(parsed.path, qs, self.headers)
             ctx = root_ctx.resolve_workspace_context(req_ws_id)
+            adm_tok = self._extract_admin_token(qs)
 
             try:
                 if path == "/api/workspaces":
-                    body = self._read_json()
                     reg = root_ctx.ensure_workspace_registry()
+                    if not reg.verify_global_admin_token(adm_tok):
+                        self._send_json({"error": "需要输入主站点全局管理口令"}, 401)
+                        return
+                    body = self._read_json()
                     created = reg.create_workspace(body)
                     self._send_json({"ok": True, "workspace": created, "workspaces": reg.list_workspaces()})
                     return
@@ -1219,7 +1293,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                 if m_ws_upd:
                     target_ws = unquote(m_ws_upd.group(1))
                     target_ctx = root_ctx.resolve_workspace_context(target_ws)
-                    if not target_ctx.verify_admin_token(self._extract_admin_token(qs)):
+                    if not target_ctx.verify_admin_token(adm_tok):
                         self._send_json({"error": "管理口令验证未通过"}, 401)
                         return
                     body = self._read_json()
@@ -1232,6 +1306,9 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                 if m_ws_prev:
                     target_ws = unquote(m_ws_prev.group(1))
                     target_ctx = root_ctx.resolve_workspace_context(target_ws)
+                    if not target_ctx.verify_admin_token(adm_tok):
+                        self._send_json({"error": "管理口令验证未通过"}, 401)
+                        return
                     body = self._read_json()
                     draft_prof = {**target_ctx.get_workspace_profile(), **body}
                     zones_p = target_ctx.recommender.get_zone_summaries()
@@ -2030,7 +2107,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                                 or (qs.get("token") or [""])[0]
                                 or ""
                             ).strip()
-                            if got_tok != expected_tok:
+                            if not hmac.compare_digest(got_tok.encode("utf-8"), expected_tok.encode("utf-8")):
                                 self._send_json(
                                     {
                                         "error": "摄像头推送鉴权失败：请携带正确的 X-Camera-Token 请求头或 ?token= 参数",
@@ -2343,12 +2420,29 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     return
 
                 if path == "/api/config":
+                    reg = root_ctx.ensure_workspace_registry()
+                    if not reg.verify_global_admin_token(adm_tok):
+                        self._send_json({"error": "修改全局系统配置需要主站点管理口令"}, 401)
+                        return
                     body = self._read_json()
                     updated = config_manager.update(body)
+                    ws_sync_patch: Dict[str, Any] = {}
                     if "community_name" in body and str(body["community_name"]).strip():
-                        root_ctx.ensure_workspace_registry().update_workspace(
-                            "default", {"name": str(body["community_name"]).strip()}
-                        )
+                        ws_sync_patch["name"] = str(body["community_name"]).strip()
+                    if isinstance(body.get("voice_gateway"), dict):
+                        vg_b = body["voice_gateway"]
+                        if vg_b.get("clear_access_token"):
+                            ws_sync_patch["clear_access_token"] = True
+                        elif "access_token" in vg_b and str(vg_b["access_token"]).strip():
+                            ws_sync_patch["access_token"] = str(vg_b["access_token"]).strip()
+                        if "default_unit_id" in vg_b and str(vg_b["default_unit_id"]).strip():
+                            ws_sync_patch["default_unit_id"] = str(vg_b["default_unit_id"]).strip()
+                        if "arrival_place" in vg_b and vg_b["arrival_place"] is not None:
+                            ws_sync_patch["arrival_place"] = str(vg_b["arrival_place"]).strip()
+                        if "arrival_radius_m" in vg_b and vg_b["arrival_radius_m"] is not None:
+                            ws_sync_patch["arrival_radius_m"] = int(vg_b["arrival_radius_m"])
+                    if ws_sync_patch:
+                        reg.update_workspace("default", ws_sync_patch)
                     if "vlm" in body:
                         ctx.vision.clear_vlm_cache()
                     if "voice_gateway" in body:
@@ -2479,6 +2573,9 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                 self._send_json({"error": str(exc)}, 500)
 
         def do_PUT(self) -> None:
+            if not self._check_admin_csrf_origin():
+                self._send_json({"error": "跨站管理请求已被安全策略拦截 (CSRF Origin Mismatch)"}, 403)
+                return
             parsed = urlparse(self.path)
             qs = parse_qs(parsed.query)
             path, req_ws_id = extract_workspace_from_request(parsed.path, qs, self.headers)
@@ -2544,20 +2641,28 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                 self._send_json({"error": str(exc)}, 500)
 
         def do_DELETE(self) -> None:
+            if not self._check_admin_csrf_origin():
+                self._send_json({"error": "跨站管理请求已被安全策略拦截 (CSRF Origin Mismatch)"}, 403)
+                return
             parsed = urlparse(self.path)
             qs = parse_qs(parsed.query)
             path, req_ws_id = extract_workspace_from_request(parsed.path, qs, self.headers)
             ctx = root_ctx.resolve_workspace_context(req_ws_id)
+            adm_tok = self._extract_admin_token(qs)
             try:
                 m_ws_del = re.match(r"^/api/workspaces/([^/]+)$", path)
                 if m_ws_del:
                     target_ws = unquote(m_ws_del.group(1))
+                    target_ctx = root_ctx.resolve_workspace_context(target_ws)
                     reg = root_ctx.ensure_workspace_registry()
+                    if not (reg.verify_global_admin_token(adm_tok) and target_ctx.verify_admin_token(adm_tok)):
+                        self._send_json({"error": "删除工作空间需要验证管理口令"}, 401)
+                        return
                     res = reg.delete_workspace(target_ws)
                     self._send_json({**res, "workspaces": reg.list_workspaces()})
                     return
 
-                if not ctx.verify_admin_token(self._extract_admin_token(qs)):
+                if not ctx.verify_admin_token(adm_tok):
                     self._send_json({"error": "需要输入该工作空间的管理口令"}, 401)
                     return
 
@@ -2790,8 +2895,10 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
 
             try:
                 if path == "/api/health":
+                    db_ok = ctx.db.ping()
                     self._send_json(
-                        {"ok": True, "role": "mobile_viewer", "workspace_id": ctx.workspace_id, "ts": time.time()}
+                        {"ok": db_ok, "db_ok": db_ok, "role": "mobile_viewer", "workspace_id": ctx.workspace_id, "ts": time.time()},
+                        200 if db_ok else 503,
                     )
                     return
 
@@ -2994,6 +3101,7 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
             self._ctx_ref.voice_gateway.stop_background_workers()
             try:
                 self._ctx_ref.db.checkpoint_wal()
+                self._ctx_ref.db.close()
             except Exception:
                 pass
         super().server_close()

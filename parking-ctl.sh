@@ -527,15 +527,20 @@ case "${1:-status}" in
     cd "${APP_DIR}" && ensure_docker_ready && "${DOCKER_CMD[@]}" compose logs -f --tail=80
     ;;
   sign-pack)
-    # Pre-sign full multi-mode Ubuntu-Ready Apple Shortcut pack (`text`, `map`, `both`, `silent`, `ask` + `menu` + fixed units)
-    BASE_ARG="${2:-https://voice.listingworker.com}"
+    # Pre-sign full multi-mode Ubuntu-Ready Apple Shortcut pack into data/shortcuts/presigned_packs/
+    BASE_ARG="${2:-${PUBLIC_VOICE_URL:-}}"
+    if [[ -z "${BASE_ARG}" ]]; then
+      echo "❌ 用法: $0 sign-pack <https://voice.example.com> [1|0]"
+      exit 1
+    fi
     INC_UNITS="${3:-1}"
     "${VENV_PY}" -c "
 import sys
+from app.config import DATA_DIR
 from app.database import Database
 from app.server import ParkingAppContext
-ctx = ParkingAppContext(database=Database('data/parking.db'))
-res = ctx.voice_gateway.pre_sign_domain_pack(base_url=sys.argv[1], include_fixed_units=(sys.argv[2] != '0'))
+ctx = ParkingAppContext(database=Database(str(DATA_DIR / 'parking.db')))
+res = ctx.voice_gateway.pre_sign_domain_pack(base_url=sys.argv[1], include_fixed_units=(sys.argv[2] != '0'), target_root=DATA_DIR / 'shortcuts' / 'presigned_packs')
 if not res.get('ok'):
     print('❌ 预签名包生成失败:', res.get('error'))
     sys.exit(1)
@@ -546,7 +551,11 @@ print(f\"   覆盖模式 : 仅文字(text) · 仅平面图(map) · 文字+平面
 " "${BASE_ARG}" "${INC_UNITS}"
     ;;
   sync-ubuntu)
-    REMOTE_HOST="${2:-ericwang@40.82.129.122}"
+    REMOTE_HOST="${2:-${DEPLOY_SSH_TARGET:-}}"
+    if [[ -z "${REMOTE_HOST}" ]]; then
+      echo "❌ 用法: $0 sync-ubuntu <user@host> [remote_dir]"
+      exit 1
+    fi
     REMOTE_DIR="${3:-~/community-parking}"
     echo "🚀 正在同步代码、预签名包与本地已标定数据(data/) 至 ${REMOTE_HOST}:${REMOTE_DIR} ..."
     rsync -avz --progress \
@@ -560,10 +569,14 @@ print(f\"   覆盖模式 : 仅文字(text) · 仅平面图(map) · 文字+平面
       --exclude 'data/*.log*' \
       --exclude 'data/shortcuts/apple_map_helper*' \
       "${APP_DIR}/" "${REMOTE_HOST}:${REMOTE_DIR}/"
-    echo "✅ 同步完成！登录 Ubuntu 执行: cd ${REMOTE_DIR} && cp -n .env.example .env && ./parking-ctl.sh docker-up"
+    echo "✅ 同步完成！登录服务器执行: cd ${REMOTE_DIR} && cp -n .env.example .env && ./parking-ctl.sh docker-up"
     ;;
   deploy-ubuntu)
-    REMOTE_HOST="${2:-ericwang@40.82.129.122}"
+    REMOTE_HOST="${2:-${DEPLOY_SSH_TARGET:-}}"
+    if [[ -z "${REMOTE_HOST}" ]]; then
+      echo "❌ 用法: $0 deploy-ubuntu <user@host> [--with-data|--local-build]"
+      exit 1
+    fi
     SYNC_DATA_FLAG="${3:-}"
     SSH_CTL="/tmp/cp-ssh-$$"
     SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o ControlMaster=auto -o "ControlPath=${SSH_CTL}" -o ControlPersist=300)
@@ -580,7 +593,7 @@ print(f\"   覆盖模式 : 仅文字(text) · 仅平面图(map) · 文字+平面
       PUB_KEY_CONTENT="$(cat "${HOME}/.ssh/id_rsa.pub")"
     fi
 
-    echo "🔐 正在连接 ${REMOTE_HOST}（首次请输入一次 Ubuntu 登录密码，脚本将自动配置免密公钥并完成容器热更新）..."
+    echo "🔐 正在连接 ${REMOTE_HOST}（首次请输入一次服务器登录密码，脚本将自动配置免密公钥并完成容器热更新）..."
     ssh "${SSH_OPTS[@]}" "${REMOTE_HOST}" "mkdir -p ~/.ssh ~/community-parking && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
     if [[ -n "${PUB_KEY_CONTENT}" ]]; then
       ssh "${SSH_OPTS[@]}" "${REMOTE_HOST}" "grep -qxF '${PUB_KEY_CONTENT}' ~/.ssh/authorized_keys || echo '${PUB_KEY_CONTENT}' >> ~/.ssh/authorized_keys"
@@ -599,9 +612,9 @@ print(f\"   覆盖模式 : 仅文字(text) · 仅平面图(map) · 文字+平面
     )
     if [[ "${SYNC_DATA_FLAG}" != "--with-data" ]]; then
       RSYNC_EXCLUDES+=(--exclude 'data/')
-      echo "📦 正在同步最新代码与 90 个 Apple 预签名快捷指令包（保留云端已有 .env 与 data/ 数据）..."
+      echo "📦 正在同步最新代码（保留云端已有 .env 与 data/ 数据）..."
     else
-      echo "📦 正在同步最新代码、预签名包及本地 data/ 数据（保留云端 .env）..."
+      echo "📦 正在同步最新代码及本地 data/ 数据（含 data/shortcuts/ 预签名包，保留云端 .env）..."
     fi
 
     rsync -avz -e "ssh ${SSH_OPTS[*]}" "${RSYNC_EXCLUDES[@]}" "${APP_DIR}/" "${REMOTE_HOST}:community-parking/"
@@ -613,9 +626,9 @@ print(f\"   覆盖模式 : 仅文字(text) · 仅平面图(map) · 文字+平面
       fi
     fi
 
-    echo "🐳 正在 Ubuntu 上执行 ${REMOTE_SUBCMD} 热更新 Docker 容器栈..."
+    echo "🐳 正在远程主机上执行 ${REMOTE_SUBCMD} 热更新 Docker 容器栈..."
     ssh "${SSH_OPTS[@]}" "${REMOTE_HOST}" "cd ~/community-parking && if sg docker -c 'docker info' >/dev/null 2>&1; then sg docker -c './parking-ctl.sh ${REMOTE_SUBCMD}'; else ./parking-ctl.sh ${REMOTE_SUBCMD}; fi"
-    echo "🎉 Ubuntu 云端 (${REMOTE_HOST}) 与 Cloudflare 域名 (voice.listingworker.com / parking.listingworker.com) 已全部更新上线！"
+    echo "🎉 远程主机 (${REMOTE_HOST}) 容器栈已全部更新上线！"
     ;;
   sign-shortcut)
     # Pre-sign universal Apple Shortcut (AEA1) on macOS into data/shortcuts/universal-signed.shortcut

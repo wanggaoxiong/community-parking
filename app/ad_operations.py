@@ -18,6 +18,7 @@ import base64
 from collections import OrderedDict
 import csv
 import datetime
+from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import hmac
 import html
@@ -186,10 +187,10 @@ AD_INDUSTRY_PRESETS: List[Dict[str, Any]] = [
     },
     {
         "preset_id": "insure_cpa",
-        "name": "🛡️ 车险续保顾问 (CPA留资)",
-        "title": "本小区车主续保团购 · 返¥300洗车保养卡",
-        "subtitle": "人保/平安/太平洋三家比价直降，留下电话3分钟出精准报价单",
-        "advertiser_name": "社区车管家直营车险服务部",
+        "name": "🛡️ 持牌车险续保咨询 (CPA留资)",
+        "title": "本小区车主续保透明比价 · 含免费道路救援咨询",
+        "subtitle": "持牌保险机构官方直营，留下电话预约专属顾问对比承保方案",
+        "advertiser_name": "持牌保险社区车主服务站",
         "category": "insurance",
         "billing_model": "CPA",
         "unit_price": 35.0,
@@ -203,11 +204,11 @@ AD_INDUSTRY_PRESETS: List[Dict[str, Any]] = [
             "voice_tail_enabled": False,
         },
         "creative": {
-            "badge_text": "车险比价",
+            "badge_text": "广告 · 车险咨询",
             "accent_color": "#4F46E5",
-            "cta_text": "预约比价",
+            "cta_text": "预约咨询",
             "action_type": "lead_form",
-            "offer_value": "赠¥300卡",
+            "offer_value": "官方比价",
             "phone": "13900139000",
         },
         "targeting": {"trigger_mode": "always"},
@@ -272,11 +273,36 @@ AD_INDUSTRY_PRESETS: List[Dict[str, Any]] = [
 
 
 DEFAULT_AD_SETTINGS: Dict[str, Any] = {
-    "ads_enabled": True,
-    "voice_tail_master_enabled": True,
+    "ads_enabled": False,
+    "voice_tail_master_enabled": False,
     "max_carousel_items": 3,
     "default_quiet_hours": "22:00-07:30",
 }
+
+
+def mask_phone_for_partner(raw_phone: str) -> str:
+    s = str(raw_phone or "").strip()
+    digits = re.sub(r"\D+", "", s)
+    if len(digits) >= 11:
+        return f"{digits[:3]}****{digits[-4:]}"
+    if len(digits) >= 7:
+        return f"{digits[:2]}****{digits[-2:]}"
+    return "***" if s else ""
+
+
+def mask_name_for_partner(raw_name: str) -> str:
+    s = str(raw_name or "").strip()
+    if not s:
+        return "业主"
+    return f"{s[0]}*"
+
+
+def mask_unit_for_partner(raw_unit: str) -> str:
+    s = str(raw_unit or "").strip()
+    if not s:
+        return "-"
+    bldg = s.split("-")[0].strip()
+    return f"{bldg}栋(已脱敏)" if bldg and bldg != s else "本小区业主"
 
 
 def _clean_text(val: Any, max_len: int = 120) -> str:
@@ -428,8 +454,8 @@ class AdOperationsManager:
         saved = self.db.get_ad_settings()
         merged = dict(DEFAULT_AD_SETTINGS)
         merged.update(saved)
-        merged["ads_enabled"] = bool(merged.get("ads_enabled", True))
-        merged["voice_tail_master_enabled"] = bool(merged.get("voice_tail_master_enabled", True))
+        merged["ads_enabled"] = bool(merged.get("ads_enabled", False))
+        merged["voice_tail_master_enabled"] = bool(merged.get("voice_tail_master_enabled", False))
         merged["max_carousel_items"] = max(1, min(6, int(merged.get("max_carousel_items") or 3)))
         return merged
 
@@ -697,7 +723,7 @@ class AdOperationsManager:
                 )
             else:
                 raw_target = f"https://uri.amap.com/search?keyword={_url_quote(str(cr['nav_name']))}&src=community_parking"
-        if not raw_target:
+        if not raw_target or not raw_target.lower().startswith(("http://", "https://")):
             return ""
         self.record_event(
             campaign_id=campaign_id,
@@ -864,9 +890,10 @@ class AdOperationsManager:
     ) -> List[Dict[str, Any]]:
         """Rank eligible campaigns by Waterfall Tier (1->2->3), Contextual Bonus, and Weighted Rotation."""
         settings = self.get_settings()
-        if not settings.get("ads_enabled", True):
-            return []
+        commercial_on = bool(settings.get("ads_enabled", False))
         all_camps = self.db.list_ad_campaigns(only_enabled=True)
+        if not commercial_on:
+            all_camps = [c for c in all_camps if str(c.get("billing_model") or "").upper() == "PUBLIC"]
         if not all_camps:
             return []
 
@@ -946,8 +973,6 @@ class AdOperationsManager:
         now_dt: Optional[datetime.datetime] = None,
     ) -> Dict[str, Any]:
         settings = self.get_settings()
-        if not settings.get("ads_enabled", True):
-            return {"enabled": False, "live_capsule": None, "portal_items": []}
         web_matched = self._select_waterfall_campaigns(
             surface_filter_fn=lambda c: bool((c.get("placements") or {}).get("p18791_web_enabled", True)),
             unit_id=unit_id,
@@ -957,9 +982,11 @@ class AdOperationsManager:
             limit=4,
             now_dt=now_dt,
         )
+        if not web_matched and not settings.get("ads_enabled", False):
+            return {"enabled": False, "live_capsule": None, "portal_items": []}
         pub_list = [self.to_public_ad(c, surface="18791_web", include_full_image=True) for c in web_matched]
         return {
-            "enabled": True,
+            "enabled": bool(pub_list) or bool(settings.get("ads_enabled", False)),
             "live_capsule": pub_list[0] if pub_list else None,
             "portal_items": pub_list,
         }
@@ -975,8 +1002,6 @@ class AdOperationsManager:
     ) -> Dict[str, Any]:
         """Select ad for Siri Shortcut post-execution surfaces (`both`, `map`, `text`, `silent`)."""
         settings = self.get_settings()
-        if not settings.get("ads_enabled", True):
-            return {"hud_ad": None, "voice_tail_ad": None, "voice_tail_text": ""}
         dt = now_dt or datetime.datetime.now()
 
         hud_list = self._select_waterfall_campaigns(
@@ -996,7 +1021,7 @@ class AdOperationsManager:
 
         voice_tail_ad = None
         voice_tail_text = ""
-        if include_voice_tail and settings.get("voice_tail_master_enabled", True):
+        if include_voice_tail and settings.get("voice_tail_master_enabled", False):
             now_mins = dt.hour * 60 + dt.minute
 
             def _voice_ok(camp: Dict[str, Any]) -> bool:
@@ -1125,9 +1150,16 @@ class AdOperationsManager:
                 else:
                     uv_key = f"{fp}|{cid}|{stat_date}"
                     is_new_uv = not self._check_dedup_locked(self._uv_dedup, uv_key, 1800.0, ts)
-            elif ev == "click":
-                clk_key = f"{fp}|{cid}|{surf}"
-                if self._check_dedup_locked(self._click_dedup, clk_key, 60.0, ts):
+            elif ev in ("click", "call", "copy", "navigate", "audio_play", "video_view"):
+                act_ttl = 120.0 if ev in ("call", "copy", "navigate") else 60.0
+                act_key = f"{fp}|{cid}|{ev}|{surf}"
+                if self._check_dedup_locked(self._click_dedup, act_key, act_ttl, ts):
+                    dedup_skipped = True
+            elif ev == "submit_lead":
+                lp_chk = lead_payload or {}
+                ph_chk = re.sub(r"\D+", "", str(lp_chk.get("phone") or lp_chk.get("contact_phone") or ""))
+                lead_key = f"{cid}|lead|{ph_chk or fp}"
+                if self._check_dedup_locked(self._click_dedup, lead_key, 600.0, ts):
                     dedup_skipped = True
 
         if dedup_skipped:
@@ -1179,7 +1211,8 @@ class AdOperationsManager:
                     self._coupon_dedup[cp_dedup_key] = code_str
                     while len(self._coupon_dedup) > self.MAX_DEDUP_ENTRIES:
                         self._coupon_dedup.popitem(last=False)
-                deltas["clicks"] = 1
+                if not surf.startswith("18791_siri"):
+                    deltas["clicks"] = 1
                 deltas["coupons_issued"] = 1
         elif ev == "submit_lead":
             lp = lead_payload or {}
@@ -1263,7 +1296,10 @@ class AdOperationsManager:
         agg_stats: Dict[str, Any],
     ) -> Dict[str, Any]:
         billing = str(campaign.get("billing_model") or "CPS").upper()
-        price = float(campaign.get("unit_price") or 0.0)
+        price_dec = Decimal(str(campaign.get("unit_price") or 0)).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        price = float(price_dec)
         imp = int(agg_stats.get("impressions") or 0)
         uv = int(agg_stats.get("unique_visitors") or 0)
         aud = int(agg_stats.get("audio_plays") or 0)
@@ -1284,28 +1320,31 @@ class AdOperationsManager:
 
         if billing == "CPT":
             billable_units = max(1, active_days) if (active_days > 0 or campaign.get("enabled")) else 0
-            amount = round(billable_units * price, 2)
+            amt_dec = (Decimal(billable_units) * price_dec).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             formula = f"在线履约 {billable_units} 天 × ¥{price:g}/天"
         elif billing == "CPM":
             billable_units = total_reach
-            amount = round((total_reach / 1000.0) * price, 2)
+            amt_dec = ((Decimal(total_reach) * price_dec) / Decimal(1000)).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
             formula = f"有效触达 {total_reach} 次(画面{imp}+语音{aud}) ÷ 1000 × ¥{price:g}"
         elif billing == "CPC":
             billable_units = clk
-            amount = round(clk * price, 2)
+            amt_dec = (Decimal(clk) * price_dec).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             formula = f"去重有效点击 {clk} 次 × ¥{price:g}/次"
         elif billing == "CPA":
             billable_units = cpa_actions
-            amount = round(cpa_actions * price, 2)
+            amt_dec = (Decimal(cpa_actions) * price_dec).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             formula = f"有效线索/咨询 {cpa_actions} 次(留资{leads}+拨号{calls}+复制{copies}) × ¥{price:g}"
         elif billing == "CPS":
             billable_units = c_red
-            amount = round(c_red * price, 2)
+            amt_dec = (Decimal(c_red) * price_dec).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             formula = f"到店实锤核销 {c_red} 单(领券{c_iss}张) × ¥{price:g}/单"
         else:
             billable_units = 0
-            amount = 0.0
+            amt_dec = Decimal("0.00")
             formula = "物业/社区免费公益通知"
+        amount = float(amt_dec)
 
         return {
             "impressions": imp,
@@ -1461,9 +1500,27 @@ class AdOperationsManager:
         stats_map = self.db.get_ad_stats_by_campaign(days=clean_days)
         settlement = self.compute_campaign_settlement(camp, stats_map.get(campaign_id, {}))
         daily_rows = self.db.list_ad_daily_rows(campaign_id=campaign_id, days=clean_days)
-        coupons = self.db.list_ad_coupons(campaign_id=campaign_id, limit=40)
-        # Mask middle digits of resident phone numbers on read-only partner view if needed, or show masked lead summary
+        coupons_raw = self.db.list_ad_coupons(campaign_id=campaign_id, limit=40)
+        coupons = [
+            {
+                **cp,
+                "unit_id": mask_unit_for_partner(cp.get("unit_id") or ""),
+            }
+            for cp in coupons_raw
+        ]
         leads_raw = self.db.list_ad_leads(campaign_id=campaign_id, limit=40)
+        leads_masked = [
+            {
+                "lead_id": ld.get("lead_id", ""),
+                "campaign_id": ld.get("campaign_id", ""),
+                "contact_phone": mask_phone_for_partner(ld.get("contact_phone") or ""),
+                "contact_name": mask_name_for_partner(ld.get("contact_name") or ""),
+                "unit_id": mask_unit_for_partner(ld.get("unit_id") or ""),
+                "vehicle_type": ld.get("vehicle_type", ""),
+                "created_at": ld.get("created_at"),
+            }
+            for ld in leads_raw
+        ]
         return {
             "ok": True,
             "days": clean_days,
@@ -1480,7 +1537,7 @@ class AdOperationsManager:
             "settlement": settlement,
             "daily_rows": daily_rows,
             "coupons": coupons,
-            "leads": leads_raw,
+            "leads": leads_masked,
         }
 
     def render_partner_report_html(

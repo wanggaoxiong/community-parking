@@ -46,17 +46,17 @@ cd community-parking
 > **Windows 物业主机容器化**：安装 [Docker Desktop for Windows](https://www.docker.com/products/docker-desktop/)（开启开机自启 `Start Docker Desktop when you sign in`），在 PowerShell 进入仓库执行 `.\parking-ctl.ps1 docker-up` 即可。
 
 ### 3. 零成本接入 Cloudflare Tunnel（为什么已经有公网 IP 仍强烈推荐？）
-即使你的 Ubuntu 云主机拥有公网 IP（例如 `40.82.129.122`），接入 **Cloudflare Tunnel（`cloudflared`）** 依然有四大核心价值（0 元免备案，支持 1,000+ 业主）：
-1. **免装 Nginx/Certbot 自动开启全站 HTTPS（443 端口）**：Cloudflare 普通 DNS 橙云代理仅支持 `80/443/8080/8443` 等标准端口，**无法直接代理自定义的 `18790` / `18791` 端口**。通过 Tunnel 可直接把 `https://parking.listingworker.com` 转发到容器内部 `:18790`、`https://voice.listingworker.com` 转发到 `:18791`，自动签发并续期 SSL 证书，从而解锁手机浏览器 **GPS 进场自动播报、麦克风语音提问、剪贴板一键复制**（这些浏览器权限在纯 `http://IP:端口` 下会被现代手机拦截）。
+即使你的 Ubuntu 云主机拥有公网 IP（例如 `203.0.113.10`），接入 **Cloudflare Tunnel（`cloudflared`）** 依然有四大核心价值（0 元免备案，支持 1,000+ 业主）：
+1. **免装 Nginx/Certbot 自动开启全站 HTTPS（443 端口）**：Cloudflare 普通 DNS 橙云代理仅支持 `80/443/8080/8443` 等标准端口，**无法直接代理自定义的 `18790` / `18791` 端口**。通过 Tunnel 可直接把 `https://parking.example.com` 转发到容器内部 `:18790`、`https://voice.example.com` 转发到 `:18791`，自动签发并续期 SSL 证书，从而解锁手机浏览器 **GPS 进场自动播报、麦克风语音提问、剪贴板一键复制**（这些浏览器权限在纯 `http://IP:端口` 下会被现代手机拦截）。
 2. **Spot 竞价实例换 IP 永不失联**：如果云主机因 Spot 回收重建换了公网 IP，或后续迁回物业内网无公网 IP 主机，出站隧道重连后域名保持不变，全小区业主手机里已添加的 Siri 快捷指令**无需重新下载**。
 3. **云主机零入站端口暴露（防扫段与 DDoS）**：Azure NSG / Ubuntu `ufw` 无需对公网开放 `18790`、`18791`、`8790` 任何业务端口（仅留管理员 SSH `22`），流量经 Cloudflare 边缘清洗后通过加密出站隧道直达容器。
-4. **完全可选（支持双模平滑切换）**：若初期想先用 `http://40.82.129.122:18791` 直连测试，留空 `CLOUDFLARE_TUNNEL_TOKEN` 并放行防火墙 `18790/18791` 即可，仓库已同时内置 `voice.listingworker.com` 与 `40.82.129.122:18791` 两套全模式 Apple 官方签名包！
+4. **完全可选（支持双模平滑切换）**：若初期想先在内网或测试 IP（如 `http://203.0.113.10:18791`）验证，留空 `CLOUDFLARE_TUNNEL_TOKEN` 即可；在 macOS 上执行 `./parking-ctl.sh sign-pack "https://voice.example.com"` 即可在 `data/shortcuts/presigned_packs/` 生成自有域名的 Apple 官方签名包！
 
 **Cloudflare Tunnel 2 分钟配置步骤**：
 1. 登录 [Cloudflare Zero Trust 控制台](https://one.dash.cloudflare.com/) -> **Networks -> Tunnels -> Create a tunnel（Cloudflared）**，复制生成的 `Tunnel Token`。
-2. 在该 Tunnel 的 **Public Hostname** 添加两条子域名映射（**切勿映射 `8790`**）：
-   - `parking.listingworker.com` -> `Service: HTTP`，`URL: community-parking:18790`（若宿主机直跑填 `127.0.0.1:18790`）
-   - `voice.listingworker.com` -> `Service: HTTP`，`URL: community-parking:18791`（若宿主机直跑填 `127.0.0.1:18791`）
+2. 在该 Tunnel 的 **Public Hostname** 添加两条子域名映射（**切勿裸奔映射 `8790`**）：
+   - `parking.example.com` -> `Service: HTTP`，`URL: community-parking:18790`（若宿主机直跑填 `127.0.0.1:18790`）
+   - `voice.example.com` -> `Service: HTTP`，`URL: community-parking:18791`（若宿主机直跑填 `127.0.0.1:18791`）
 3. 在项目目录复制 `.env.example` 为 `.env`，填入 `CLOUDFLARE_TUNNEL_TOKEN` 后一键启动：
 
 ```bash
@@ -65,8 +65,8 @@ cp -n .env.example .env
 ./parking-ctl.sh docker-up
 ```
 
-> **从开发机一键同步已标定数据与模型配置到 Ubuntu**：
-> 在本地 Mac 执行 `./parking-ctl.sh sync-ubuntu ericwang@40.82.129.122`，即可通过 `rsync` 将代码、Apple 预签名包以及本地已标定的 `data/`（含 `parking.db` 与 `runtime_config.json`）安全同步至 Ubuntu 主机。
+> **从开发机一键同步已标定数据与预签名包到 Ubuntu**：
+> 在本地 Mac 执行 `./parking-ctl.sh sync-ubuntu deploy@203.0.113.10`，即可通过 `rsync` 将代码以及本地已标定的 `data/`（含 `parking.db`、`data/shortcuts/` 与 `runtime_config.json`）安全同步至 Ubuntu 主机。
 
 ---
 
@@ -240,9 +240,8 @@ sudo loginctl enable-linger "$USER"
    - 选择海康、大华、TP-Link、萤石、ONVIF 等预设模板，点击「测试抓图预览」出图后绑定到平面图对应车位带，最后前往「空间标定」框选地面车位框并保存空场基准模板。
 5. **配置 `:18791` Siri 车载免手播报与苹果签名说明**：
    - **macOS 本机运行**：`:18791` 点击「📲 一键下载『小区车位』Siri 快捷指令」时，后端会自动调用系统内置 `/usr/bin/shortcuts sign --mode anyone` 生成 **Apple 官方签名包（`AEA1`）** 并缓存于 `data/shortcuts/`，双击或发送至 iPhone 即可直接添加为「小区车位」（不再报错“不支持导入未签名快捷指令”），导入后直接喊 **“嘿 Siri，小区车位”** 即可双遍播报。
-   - **Ubuntu 24.04 / Docker / Spot VM / Windows 云端部署（开箱即用多模式预签名包）**：
-     - **内置全模式 Apple 官方签名包（`app/presigned_shortcuts/`）**：仓库已针对 `https://voice.listingworker.com` 与 `http://40.82.129.122:18791` 预置全套 `AEA1` 官方签名快捷指令包，在 Ubuntu 上无需 `/usr/bin/shortcuts` 即可原生分发 **仅文字（`text`）**、**仅动态平面图（`map`）**、**文字+平面图同屏（`both`）**、**纯语音（`silent`）** 与 **大模型问答（`ask`）**，且同时支持单元直连、首次运行选一次（`setup_once`）与每次动态菜单（实时拉取 `/api/voice/units.txt`）。
-     - **更换新域名时重新生成签名包**：在任意 Mac 执行一次 `./parking-ctl.sh sign-pack "https://voice.新域名.com"` 即可一键重签全套模式包；也可随时在 `:8790` 粘贴 iCloud 快捷指令分享链接（`https://www.icloud.com/shortcuts/...`）分发。
+   - **Ubuntu 24.04 / Docker / Spot VM / Windows 云端部署（挂载数据卷预签名包）**：
+     - **生成自有域名全模式 Apple 官方签名包（`data/shortcuts/presigned_packs/`）**：在任意 Mac 执行一次 `./parking-ctl.sh sign-pack "https://voice.example.com"` 即可在本地 `data/shortcuts/presigned_packs/` 生成自有域名的 `AEA1` 签名快捷指令包（随 `./data` 卷挂载，不进入公开 Git 仓库），覆盖 **仅文字（`text`）**、**仅动态平面图（`map`）**、**文字+平面图同屏（`both`）**、**纯语音（`silent`）** 与 **大模型问答（`ask`）**；未生成预签名包时自动引导 20 秒免签向导或跳转管理员配置的 iCloud 分享链接。
 
 ---
 
@@ -287,8 +286,8 @@ cd ~/community-parking
 ### 4. Cloudflare Tunnel 托管私有 SSH（彻底关闭公网 22 端口）
 
 `docker-compose.yml` 已为 `cloudflared` 注入 `host.docker.internal:host-gateway`：
-1. 在 Cloudflare Zero Trust -> **Networks -> Tunnels -> Public Hostname** 新增 `ssh.listingworker.com` -> `SSH` -> `host.docker.internal:22`；
-2. 在 **Access -> Applications** 为 `ssh.listingworker.com` 绑定与 `admin.listingworker.com` 相同的本人邮箱验证码策略；
+1. 在 Cloudflare Zero Trust -> **Networks -> Tunnels -> Public Hostname** 新增 `ssh.example.com` -> `SSH` -> `host.docker.internal:22`；
+2. 在 **Access -> Applications** 为 `ssh.example.com` 绑定与 `admin.example.com` 相同的本人邮箱验证码策略；
 3. 在云厂商安全组彻底删除公网 `22` 入站规则，日常应急直接通过 Cloudflare 浏览器 Web SSH 终端或本机 `cloudflared access ssh` 安全接入。
 
 

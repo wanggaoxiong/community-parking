@@ -126,7 +126,12 @@ def main() -> None:
         if stopping.is_set():
             return
         stopping.set()
-        print(f"\n收到退出信号 ({signum})，正在安全刷写 SQLite WAL 并停止服务...", flush=True)
+        print(f"\n收到退出信号 ({signum})，正在立即执行预刷写 SQLite WAL 并停止服务...", flush=True)
+        try:
+            app_ctx.voice_gateway.stop_background_workers()
+            app_ctx.db.checkpoint_wal("PASSIVE")
+        except Exception:
+            pass
         threading.Thread(target=httpd.shutdown, name="GracefulShutdown", daemon=True).start()
 
     signal.signal(signal.SIGTERM, _request_shutdown)

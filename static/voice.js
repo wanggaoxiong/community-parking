@@ -1,6 +1,21 @@
 (function () {
   "use strict";
 
+  try {
+    const rp = new URLSearchParams(window.location.search);
+    if (rp.get("reset_local_identity") === "1") {
+      Object.keys(localStorage).forEach((k) => {
+        if (k.startsWith("cp_voice_") || k.startsWith("cp_vg_")) localStorage.removeItem(k);
+      });
+      Object.keys(sessionStorage).forEach((k) => {
+        if (k.startsWith("cp_voice_") || k.startsWith("cp_vg_")) sessionStorage.removeItem(k);
+      });
+      rp.delete("reset_local_identity");
+      const qsClean = rp.toString();
+      window.history.replaceState(null, "", window.location.pathname + (qsClean ? `?${qsClean}` : "") + window.location.hash);
+    }
+  } catch (_e) {}
+
   function detectWorkspaceId() {
     const m = (window.location.pathname || "").match(/^\/w\/([a-zA-Z0-9_-]{1,40})(?:\/|$)/);
     if (m && m[1]) return m[1];
@@ -966,7 +981,7 @@
 
     let html = `<rect x="0.25" y="0.25" width="${(worldW - 0.5).toFixed(2)}" height="${(
       worldH - 0.5
-    ).toFixed(2)}" rx="2.6" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="0.4"/>`;
+    ).toFixed(2)}" rx="2.6" fill="var(--map-canvas, #F8FAFC)" stroke="var(--map-stroke, #E2E8F0)" stroke-width="0.4"/>`;
 
     if (state.mapShowBackdrop && state.mapBackdropUrl) {
       const bgAlpha = Number((smap.meta && smap.meta.backdrop_alpha) || 0.58).toFixed(2);
@@ -1076,12 +1091,12 @@
       const angle = Number(sp.map_angle || 0);
       const effSt = sp.effective_status || sp.status || "FREE";
       const obsType = String(sp.obstacle_type || "none").toLowerCase();
-      let fill = "#24B83B";
+      let fill = "#059669";
       if (effSt === "FREE" && obsType === "movable") fill = "#0D9488";
       else if (effSt === "FREE" && obsType === "pedestrian") fill = "#0284C7";
-      else if (effSt === "OCCUPIED") fill = "#F03226";
-      else if (effSt === "BLOCKED") fill = "#F58A00";
-      else if (effSt === "UNKNOWN") fill = "#64748B";
+      else if (effSt === "OCCUPIED") fill = "#64748B";
+      else if (effSt === "BLOCKED") fill = "#D97706";
+      else if (effSt === "UNKNOWN") fill = "#475569";
       const isUnassigned = !sp.camera_id || sp.camera_id === "UNASSIGNED";
       if (isUnassigned) fill = "#475569";
 
@@ -1794,9 +1809,8 @@
         showToast("快捷指令生成失败，请稍后重试");
         return;
       }
-      // Signed bytes are now warm in memory cache (<5ms) — append `_ts` to defeat Safari/Chrome URL cache!
+      // Signed bytes are now warm in memory cache (<5ms)
       const dlTarget = new URL(state.currentShortcutUrl);
-      dlTarget.searchParams.set("_ts", String(Date.now()));
       window.location.assign(dlTarget.toString());
       showToast("✅ 已生成，请在弹出的快捷指令页点击「添加快捷指令」");
     } catch (_err) {
@@ -1907,6 +1921,12 @@
     el("vgOptArrival").checked = state.arrivalEnabled;
 
     state.units = data.units || [];
+    const validUnitIds = new Set(state.units.map((u) => String(u.unit_id)));
+    if (state.unitId && validUnitIds.size > 0 && !validUnitIds.has(String(state.unitId))) {
+      state.unitId = "";
+      localStorage.removeItem(LS_UNIT);
+      showToast("原收藏单元已变更，已为您切换至默认单元");
+    }
     if (!state.unitId) {
       state.unitId =
         data.default_unit_id ||
@@ -2569,15 +2589,26 @@
       switchPage(btn.getAttribute("data-page") || "live");
     });
 
-    el("vgSaveTokenBtn").addEventListener("click", async () => {
+    el("vgSaveTokenBtn").addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      const origTxt = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "验证中…";
       state.token = el("vgTokenInput").value.trim();
       localStorage.setItem(LS_TOKEN, state.token);
-      const ok = await loadGatewayStatus();
-      if (ok) {
-        showToast("口令验证通过");
-        refreshBrief(false);
-      } else {
-        showToast("口令不正确");
+      try {
+        const ok = await loadGatewayStatus();
+        if (ok) {
+          showToast("✅ 口令验证通过");
+          await refreshBrief(false);
+        } else {
+          showToast("❌ 口令不正确，请重新核对");
+        }
+      } catch (_err) {
+        showToast("⚠️ 网络异常，请稍后重试");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origTxt;
       }
     });
 
@@ -3089,7 +3120,7 @@
             const accent = it.accent_color || "#0071e3";
             let mediaHtml = "";
             if (it.layout === "video" && it.video_url) {
-              mediaHtml = `<div class="vg-life-media"><video src="${escHtmlAd(it.video_url)}" autoplay muted loop playsinline webkit-playsinline preload="metadata" data-vg-vid="${escHtmlAd(it.campaign_id)}"></video></div>`;
+              mediaHtml = `<div class="vg-life-media"><video src="${escHtmlAd(it.video_url)}" muted playsinline webkit-playsinline preload="none" data-vg-vid="${escHtmlAd(it.campaign_id)}"></video></div>`;
             } else if (it.image_data_url || it.hud_thumb_data_url) {
               mediaHtml = `<div class="vg-life-media"><img src="${escHtmlAd(it.image_data_url || it.hud_thumb_data_url)}" alt="" /></div>`;
             }
@@ -3111,7 +3142,6 @@
           .join("");
         showEl.classList.remove("hidden");
         gridEl.querySelectorAll("video[data-vg-vid]").forEach((v) => {
-          v.play().catch(() => {});
           v.addEventListener("timeupdate", () => {
             const cid = v.getAttribute("data-vg-vid");
             if (v.currentTime >= 2.0 && cid && !vgAdState.videoViewedIds.has(cid)) {
@@ -3237,10 +3267,14 @@
 
     if (ad.action_type === "coupon" && !vgAdState.issuedCoupons[ad.campaign_id]) {
       const res = await postVoiceAdEvent(ad.campaign_id, "issue_coupon", surface);
-      const code = res?.coupon?.coupon_code || "VIP-8888";
-      vgAdState.issuedCoupons[ad.campaign_id] = code;
       const codeNode = el("vgCouponCodeTxt");
-      if (codeNode) codeNode.textContent = code;
+      if (res?.coupon?.coupon_code) {
+        vgAdState.issuedCoupons[ad.campaign_id] = res.coupon.coupon_code;
+        if (codeNode) codeNode.textContent = res.coupon.coupon_code;
+      } else if (codeNode) {
+        codeNode.textContent = "⚠️ 领券失败，请稍后重试";
+        codeNode.style.color = "#dc2626";
+      }
     }
   }
 
@@ -3298,9 +3332,13 @@
       switchPlatformTab("android");
     }
     bindEvents();
-    const ok = await loadGatewayStatus();
-    if (ok) {
-      await refreshBrief(state.autostartRequested);
+    try {
+      const ok = await loadGatewayStatus();
+      if (ok) {
+        await refreshBrief(state.autostartRequested);
+      }
+    } catch (_err) {
+      el("vgLiveDot")?.classList.add("is-offline");
     }
     setInterval(() => {
       if (!document.hidden && el("vgAuthBar").classList.contains("hidden")) {

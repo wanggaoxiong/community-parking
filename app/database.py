@@ -2,6 +2,7 @@ import datetime
 import heapq
 import json
 import math
+from pathlib import Path
 import random
 import re
 import sqlite3
@@ -816,9 +817,16 @@ DEFAULT_SITE_MAP_TOPOLOGY: Dict[str, Any] = {
 
 
 class Database:
-    def __init__(self, db_path: str = str(DB_PATH), seed_default: bool = True) -> None:
-        self.db_path = db_path
+    def __init__(self, db_path: str = "", seed_default: bool = True) -> None:
+        from app.config import DATA_DIR as _CUR_DATA_DIR
+
+        resolved_path = str(db_path).strip() if db_path else str(_CUR_DATA_DIR / "parking.db")
+        self.db_path = resolved_path
         self._lock = threading.RLock()
+        self._conn_track_lock = threading.Lock()
+        self._tls = threading.local()
+        self._conn_gen = 0
+        self._all_conns: set[sqlite3.Connection] = set()
         self._site_map_cache: Optional[Dict[str, Any]] = None
         self._init_schema()
         if seed_default:
@@ -826,11 +834,37 @@ class Database:
         self.reconcile_spot_groups_and_doors()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        cached = getattr(self._tls, "conn_pair", None)
+        if cached is not None and cached[0] == self._conn_gen:
+            return cached[1]
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.db_path, timeout=5.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=FULL;")
+        conn.execute("PRAGMA busy_timeout=5000;")
         conn.execute("PRAGMA foreign_keys=ON;")
+        self._tls.conn_pair = (self._conn_gen, conn)
+        with self._conn_track_lock:
+            self._all_conns.add(conn)
         return conn
+
+    def close(self) -> None:
+        with self._conn_track_lock:
+            self._conn_gen += 1
+            conns = list(self._all_conns)
+            self._all_conns.clear()
+        for c in conns:
+            try:
+                c.close()
+            except Exception:
+                pass
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
@@ -1002,22 +1036,33 @@ class Database:
             )
             self._ensure_migrations(conn)
 
+    def ping(self) -> bool:
+        try:
+            with self._connect() as conn:
+                row = conn.execute("SELECT 1").fetchone()
+                return row is not None and int(row[0]) == 1
+        except Exception:
+            return False
+
     def checkpoint_wal(self, mode: str = "TRUNCATE") -> Dict[str, Any]:
         """Flush SQLite WAL pages to disk cleanly before container / Spot VM shutdown."""
         clean_mode = str(mode or "TRUNCATE").strip().upper()
         if clean_mode not in ("PASSIVE", "FULL", "RESTART", "TRUNCATE"):
             clean_mode = "TRUNCATE"
-        with self._lock, self._connect() as conn:
-            row = conn.execute(f"PRAGMA wal_checkpoint({clean_mode})").fetchone()
-            if row is not None and len(row) >= 3:
-                return {
-                    "ok": int(row[0]) == 0,
-                    "mode": clean_mode,
-                    "busy": int(row[0]),
-                    "log": int(row[1]),
-                    "checkpointed": int(row[2]),
-                }
-            return {"ok": True, "mode": clean_mode, "busy": 0, "log": 0, "checkpointed": 0}
+        with self._lock:
+            if clean_mode == "TRUNCATE":
+                self.close()
+            with self._connect() as conn:
+                row = conn.execute(f"PRAGMA wal_checkpoint({clean_mode})").fetchone()
+                if row is not None and len(row) >= 3:
+                    return {
+                        "ok": int(row[0]) == 0,
+                        "mode": clean_mode,
+                        "busy": int(row[0]),
+                        "log": int(row[1]),
+                        "checkpointed": int(row[2]),
+                    }
+                return {"ok": True, "mode": clean_mode, "busy": 0, "log": 0, "checkpointed": 0}
 
     def get_im_user_binding(
         self, channel: str, external_uid: str
@@ -1490,6 +1535,10 @@ class Database:
                     "UPDATE spots SET near_unit_id = ? WHERE near_unit_id = ?",
                     (uid, old_uid),
                 )
+                conn.execute(
+                    "UPDATE im_user_bindings SET unit_id = ? WHERE unit_id = ?",
+                    (uid, old_uid),
+                )
 
             conn.execute(
                 """
@@ -1534,6 +1583,7 @@ class Database:
                 "UPDATE spots SET near_unit_id = '', near_unit_custom = 0 WHERE near_unit_id = ?",
                 (uid,),
             )
+            conn.execute("DELETE FROM im_user_bindings WHERE unit_id = ?", (uid,))
         self.reconcile_spot_groups_and_doors()
         return {"deleted_unit_id": uid, "units": self.list_units()}
 
@@ -2212,9 +2262,12 @@ class Database:
         if not full_frame_jpeg_b64:
             return
         with self._lock, self._connect() as conn:
+            from app.auto_calibrator import sanitize_reference_b64_for_disk
+
+            safe_ff_b64 = sanitize_reference_b64_for_disk(full_frame_jpeg_b64)
             conn.execute(
                 "UPDATE cameras SET full_frame_jpeg_b64 = ? WHERE camera_id = ?",
-                (full_frame_jpeg_b64, camera_id),
+                (safe_ff_b64, camera_id),
             )
 
     def save_camera_latest_frame(
@@ -2225,6 +2278,11 @@ class Database:
         image_height: Optional[int] = None,
     ) -> None:
         if not full_frame_jpeg_b64:
+            return
+        from app.auto_calibrator import sanitize_reference_b64_for_disk
+
+        safe_ff_b64 = sanitize_reference_b64_for_disk(full_frame_jpeg_b64)
+        if not safe_ff_b64:
             return
         with self._lock, self._connect() as conn:
             cal_row = conn.execute(
@@ -2243,13 +2301,20 @@ class Database:
                     SET full_frame_jpeg_b64 = ?, image_width = ?, image_height = ?
                     WHERE camera_id = ?
                     """,
-                    (full_frame_jpeg_b64, int(image_width), int(image_height), camera_id),
+                    (safe_ff_b64, int(image_width), int(image_height), camera_id),
                 )
             else:
                 conn.execute(
                     "UPDATE cameras SET full_frame_jpeg_b64 = ? WHERE camera_id = ?",
-                    (full_frame_jpeg_b64, camera_id),
+                    (safe_ff_b64, camera_id),
                 )
+
+    def touch_camera_spots_seen(self, camera_id: str, seen_ts: float) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE spots SET last_seen_at = ? WHERE camera_id = ?",
+                (float(seen_ts), str(camera_id)),
+            )
 
     def get_camera_ingest_record(self, camera_id: str) -> Optional[Dict[str, Any]]:
         from app.camera_ingestor import normalize_ingest_config
@@ -6896,11 +6961,46 @@ class Database:
 
     def reset_seed_data(self) -> None:
         with self._lock, self._connect() as conn:
-            for tbl in ("spots", "cameras", "unit_zone_dist", "zones", "units", "site_map"):
-                conn.execute(f"DELETE FROM {tbl}")
+            for tbl in (
+                "spots",
+                "camera_slot_calibrations",
+                "cameras",
+                "unit_zone_dist",
+                "zones",
+                "units",
+                "site_map",
+                "im_user_bindings",
+                "ad_campaigns",
+                "ad_daily_stats",
+                "ad_coupons",
+                "ad_leads",
+                "ad_settings",
+            ):
+                try:
+                    conn.execute(f"DELETE FROM {tbl}")
+                except sqlite3.OperationalError:
+                    pass
             self._site_map_cache = None
         self._seed_if_empty()
         self.reconcile_spot_groups_and_doors()
 
 
-db = Database()
+class _LazyDefaultDatabase:
+    """Lazy proxy avoiding host `data/parking.db` creation/mutation during module import."""
+
+    def __init__(self) -> None:
+        self._inst: Optional[Database] = None
+        self._init_lock = threading.Lock()
+
+    def _get(self) -> Database:
+        if self._inst is None:
+            with self._init_lock:
+                if self._inst is None:
+                    self._inst = Database()
+        return self._inst
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._get(), name)
+
+
+db = _LazyDefaultDatabase()  # type: ignore[assignment]

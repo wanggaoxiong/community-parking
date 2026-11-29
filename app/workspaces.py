@@ -473,10 +473,12 @@ class WorkspaceRegistry:
                 vg = cfg.get("voice_gateway", {})
                 if cfg.get("community_name"):
                     prof["name"] = cfg["community_name"]
-                if not prof.get("access_token") and vg.get("access_token"):
-                    prof["access_token"] = vg["access_token"]
-                if not prof.get("arrival_place") and vg.get("arrival_place"):
+                if "access_token" in vg:
+                    prof["access_token"] = str(vg.get("access_token") or "")
+                if vg.get("arrival_place") and not prof.get("arrival_place"):
                     prof["arrival_place"] = vg["arrival_place"]
+                if vg.get("default_unit_id") and not prof.get("default_unit_id"):
+                    prof["default_unit_id"] = vg["default_unit_id"]
             return prof
 
     def list_workspaces(self, scoped_admin_ws: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -533,13 +535,33 @@ class WorkspaceRegistry:
 
     def verify_admin_token(self, ws_id: str, provided_admin_token: str) -> bool:
         prof = self.get_raw_profile(ws_id)
-        expected = str(prof.get("admin_token") or "").strip()
-        if not expected:
+        ws_expected = str(prof.get("admin_token") or "").strip()
+        global_expected = str(config_manager.get().get("admin_token") or "").strip()
+        if not ws_expected and not global_expected:
             return True
         cand = str(provided_admin_token or "").strip()
         if not cand:
             return False
-        return hmac.compare_digest(expected.encode("utf-8"), cand.encode("utf-8"))
+        if global_expected and hmac.compare_digest(global_expected.encode("utf-8"), cand.encode("utf-8")):
+            return True
+        if ws_expected and hmac.compare_digest(ws_expected.encode("utf-8"), cand.encode("utf-8")):
+            return True
+        return False
+
+    def verify_global_admin_token(self, provided_admin_token: str) -> bool:
+        """Verify global super-admin token (or default workspace admin_token) for cross-workspace mutations."""
+        global_expected = str(config_manager.get().get("admin_token") or "").strip()
+        default_expected = str(self.get_raw_profile("default").get("admin_token") or "").strip()
+        if not global_expected and not default_expected:
+            return True
+        cand = str(provided_admin_token or "").strip()
+        if not cand:
+            return False
+        if global_expected and hmac.compare_digest(global_expected.encode("utf-8"), cand.encode("utf-8")):
+            return True
+        if default_expected and hmac.compare_digest(default_expected.encode("utf-8"), cand.encode("utf-8")):
+            return True
+        return False
 
     def create_workspace(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         raw_id = str(payload.get("workspace_id") or payload.get("slug") or "").strip()
@@ -708,6 +730,7 @@ class WorkspaceRegistry:
                     ctx.stop_camera_ingestor()
                     ctx.voice_gateway.stop_background_workers()
                     ctx.db.checkpoint_wal("TRUNCATE")
+                    ctx.db.close()
                 except Exception:
                     pass
             self._profiles.pop(target, None)
@@ -731,5 +754,6 @@ class WorkspaceRegistry:
                 c.stop_camera_ingestor()
                 c.voice_gateway.stop_background_workers()
                 c.db.checkpoint_wal("TRUNCATE")
+                c.db.close()
             except Exception:
                 pass

@@ -1,7 +1,10 @@
 :root {
+  color-scheme: light dark;
   --bg: #f2f4f7;
   --surface: rgba(255, 255, 255, 0.88);
   --surface-solid: #ffffff;
+  --map-canvas: #f8fafc;
+  --map-stroke: #e2e8f0;
   --field-bg: rgba(118, 118, 128, 0.08);
   --field-bg-hover: rgba(118, 118, 128, 0.12);
   --line: rgba(15, 23, 42, 0.07);
@@ -12,18 +15,41 @@
   --accent: #0071e3;
   --accent-press: #0062c4;
   --accent-soft: rgba(0, 113, 227, 0.1);
-  --green: #1ea83c;
-  --green-ink: #117a27;
-  --green-soft: rgba(30, 168, 60, 0.12);
+  --green: #059669;
+  --green-ink: #047857;
+  --green-soft: rgba(5, 150, 105, 0.12);
   --teal: #0d9488;
   --teal-ink: #0f766e;
   --teal-soft: rgba(13, 148, 136, 0.11);
-  --red: #ff3b30;
-  --red-ink: #c81e1e;
-  --red-soft: rgba(255, 59, 48, 0.11);
-  --amber: #f59e0b;
+  --red: #64748b;
+  --red-ink: #b91c1c;
+  --red-soft: rgba(185, 28, 28, 0.11);
+  --amber: #d97706;
   --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.03), 0 8px 24px -6px rgba(15, 23, 42, 0.06);
   --shadow-float: 0 4px 16px rgba(15, 23, 42, 0.1), 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0f17;
+    --surface: rgba(22, 27, 38, 0.9);
+    --surface-solid: #161b26;
+    --map-canvas: #111827;
+    --map-stroke: #1e293b;
+    --field-bg: rgba(148, 163, 184, 0.14);
+    --field-bg-hover: rgba(148, 163, 184, 0.22);
+    --line: rgba(148, 163, 184, 0.16);
+    --line-strong: rgba(148, 163, 184, 0.24);
+    --text: #f8fafc;
+    --text-secondary: #cbd5e1;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent-press: #0ea5e9;
+    --accent-soft: rgba(56, 189, 248, 0.16);
+    --green: #10b981;
+    --green-ink: #34d399;
+    --green-soft: rgba(16, 185, 129, 0.18);
+  }
 }
 
 *,

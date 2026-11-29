@@ -1779,8 +1779,11 @@
           </label>
           <div class="key-input-group">
             <input
-              type="password"
+              type="text"
               id="vlmApiKey"
+              style="-webkit-text-security:disc;"
+              autocomplete="off"
+              spellcheck="false"
               placeholder="粘贴 Azure AI Foundry 密钥（留空保存则保留现有密钥）"
             />
             <button id="btnToggleKeyVis" class="btn-apple btn-apple-ghost btn-apple-sm" type="button">显示</button>
@@ -1830,7 +1833,7 @@
               <label for="vgCfgAccessToken">
                 共享访问口令 <span id="vgTokenSavedPill" class="saved-key-pill"></span>
               </label>
-              <input type="password" id="vgCfgAccessToken" placeholder="如 xiaoqu888（留空保持原状态）" />
+              <input type="text" id="vgCfgAccessToken" style="-webkit-text-security:disc;" autocomplete="off" spellcheck="false" placeholder="如 xiaoqu888（留空保持原状态）" />
             </div>
             <div class="field">
               <label for="vgCfgDefaultUnit">未指定时默认单元门</label>
@@ -2250,7 +2253,7 @@
                   密码 / 验证码 <span id="camCfgPwdSavedPill" class="saved-key-pill hidden">已加密保存</span>
                 </label>
                 <div class="key-input-group">
-                  <input type="password" id="camCfgPasswordInput" placeholder="相机密码或机身6位验证码" autocomplete="new-password" />
+                  <input type="text" id="camCfgPasswordInput" style="-webkit-text-security:disc;" placeholder="相机密码或机身6位验证码" autocomplete="off" spellcheck="false" />
                   <button id="btnToggleCamPwdVis" class="btn-apple btn-apple-ghost btn-apple-xs" type="button">显示</button>
                 </div>
               </div>
@@ -2612,13 +2615,13 @@
               <label for="wsAccessTokenInput">
                 业主/员工查看与播报口令 <span id="wsViewerTokPill" class="saved-key-pill"></span>
               </label>
-              <input type="password" id="wsAccessTokenInput" placeholder="留空不修改（新空间留空则免口令）" autocomplete="off" />
+              <input type="text" id="wsAccessTokenInput" style="-webkit-text-security:disc;" placeholder="留空不修改（新空间留空则免口令）" autocomplete="off" spellcheck="false" />
             </div>
             <div class="field">
               <label for="wsAdminTokenInput">
                 物业站点管理口令（选填） <span id="wsAdminTokPill" class="saved-key-pill"></span>
               </label>
-              <input type="password" id="wsAdminTokenInput" placeholder="可选独立后台管理口令" autocomplete="off" />
+              <input type="text" id="wsAdminTokenInput" style="-webkit-text-security:disc;" placeholder="可选独立后台管理口令" autocomplete="off" spellcheck="false" />
             </div>
             <div class="field">
               <label for="wsArrivalPlaceInput">到达自动播报地标（选填）</label>

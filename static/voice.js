@@ -3398,6 +3398,9 @@
     if (/android/i.test(navigator.userAgent || "")) {
       switchPlatformTab("android");
     }
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
     bindEvents();
     try {
       const ok = await loadGatewayStatus();

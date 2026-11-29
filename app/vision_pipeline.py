@@ -217,6 +217,7 @@ class VisionPipeline:
         self._dynamic_roi_cache: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         self._last_spot_touch_ts: Dict[str, float] = {}
         self._recommender: Any = None
+        self._telemetry_getter: Optional[Any] = None
         # Ephemeral RAM-only sandbox spots for benchmark testing on 0-spot cameras (never persisted to DB)
         self._sandbox_spots: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
 
@@ -4603,7 +4604,7 @@ class VisionPipeline:
             return {
                 "status": "FREE",
                 "obstacle_type": "movable",
-                "action_hint": "车位内有单车/轻便物或临时行人，移开或示意让行即可停入",
+                "action_hint": "车位内有临停轻物，请减速观察安全停入",
                 "free_units": 1,
                 "occupied_units": 0,
                 "confidence": 0.66,  # <0.78 -> escalates to Azure VLM in hybrid mode!
@@ -4944,6 +4945,22 @@ class VisionPipeline:
                 return None, f"HTTP {resp.status_code}: {snippet}", url
 
             data = resp.json()
+            if callable(self._telemetry_getter):
+                try:
+                    from app.telemetry import extract_token_usage_from_response
+
+                    tok_u = extract_token_usage_from_response(data)
+                    t_store = self._telemetry_getter()
+                    if t_store is not None:
+                        t_store.record_ai_cost(
+                            feature_key="vision_vlm",
+                            model_name=model_name,
+                            prompt_tokens=tok_u["prompt_tokens"],
+                            cached_tokens=tok_u["cached_tokens"],
+                            completion_tokens=tok_u["completion_tokens"],
+                        )
+                except Exception:
+                    pass
             if api_style == "responses":
                 content = self._extract_responses_api_text(data)
             else:

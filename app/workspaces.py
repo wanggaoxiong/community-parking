@@ -730,6 +730,9 @@ class WorkspaceRegistry:
                     ctx.stop_camera_ingestor()
                     ctx.voice_gateway.stop_background_workers()
                     ctx.db.checkpoint_wal("TRUNCATE")
+                    if getattr(ctx, "_telemetry_store", None) is not None:
+                        ctx._telemetry_store.checkpoint_wal("TRUNCATE")
+                        ctx._telemetry_store.close()
                     ctx.db.close()
                 except Exception:
                     pass
@@ -754,6 +757,9 @@ class WorkspaceRegistry:
                 c.stop_camera_ingestor()
                 c.voice_gateway.stop_background_workers()
                 c.db.checkpoint_wal("TRUNCATE")
+                if getattr(c, "_telemetry_store", None) is not None:
+                    c._telemetry_store.checkpoint_wal("TRUNCATE")
+                    c._telemetry_store.close()
                 c.db.close()
             except Exception:
                 pass

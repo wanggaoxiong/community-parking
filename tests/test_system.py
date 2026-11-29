@@ -8546,6 +8546,137 @@ class CommunityParkingSystemTests(unittest.TestCase):
         self.assertIn("lastSvgHtml", mob_js_raw)
         self.assertIn("lastMapSvgHtml", voice_js_raw)
 
+    def test_prod_council_phase3_split_telemetry_governance_flywheel_pwa_and_spot_guard(self) -> None:
+        """
+        Permanent Phase 3 regression gates:
+        1) Split `telemetry.db` physical isolation + 4-Layer Telemetry & 0.0001-CNY AI token cost ledger (with 90% cached token discount) + saved-seconds ROI
+        2) Property Manager Governance Flywheel: sustained `BLOCKED >= 15min` cone/lock spot auto-creates ticket and 1-click resolve restores spot to `FREE`
+        3) PWA Offline Shell: `/manifest.webmanifest` icons (`192x192`, `512x512`), `/icon-192.png` valid PNG header, and `/sw.js` `no-store` cache header across `:18790` & `:18791`
+        4) Spot VM Pre-Eviction Guard (`SpotEvictionMonitor`) triggers immediate WAL checkpoint callback + `/api/dev/purge-identities` cleans all stores
+        """
+        import time as _time
+        from app.config import BASE_DIR
+        from app.spot_guard import SpotEvictionMonitor
+
+        ctx = ParkingAppContext(database=self.db)
+        adm_srv = create_http_server(host="127.0.0.1", port=0, ctx=ctx)
+        mob_srv = create_mobile_http_server(host="127.0.0.1", port=0, ctx=ctx)
+        voice_srv = create_voice_http_server(host="127.0.0.1", port=0, ctx=ctx)
+        ctx.stop_camera_ingestor()
+        a_port = adm_srv.server_address[1]
+        m_port = mob_srv.server_address[1]
+        v_port = voice_srv.server_address[1]
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+
+        try:
+            # --- Gate 1: Split `telemetry.db` + 0.0001 CNY Cost Math (90% Cache Discount) + Saved-Seconds ROI ---
+            self.assertNotEqual(Path(ctx.telemetry.db_path).name, Path(ctx.db.db_path).name)
+            self.assertEqual(Path(ctx.telemetry.db_path).name, "telemetry.db")
+
+            # 1,000 prompt tokens (800 cached @ 10% + 200 uncached @ 100%) + 100 output tokens on `gpt-4o` (18/1M in, 72/1M out):
+            # in_cost = (200 * 18 + 800 * 1.8) / 1e6 = 5040 / 1e6 = 0.00504 CNY
+            # out_cost = (100 * 72) / 1e6 = 0.00720 CNY -> total = 0.01224 -> quantized `0.0122` CNY!
+            cost_rec = ctx.telemetry.record_ai_cost(
+                feature_key="vision_vlm",
+                model_name="gpt-4o",
+                prompt_tokens=1000,
+                cached_tokens=800,
+                completion_tokens=100,
+            )
+            self.assertEqual(cost_rec["estimated_cost_cny_str"], "0.0122")
+
+            # Trigger Siri brief to record saved-seconds ROI (`95s`)
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/voice/brief?unit=3-1&uid=roi_u1&format=text", timeout=5
+            ) as _:
+                pass
+
+            # --- Gate 2: Sustained `BLOCKED >= 15min` -> Governance Ticket -> 1-Click Property Resolve -> `FREE` ---
+            spots_all = self.db.list_spots()
+            target_sp = next(s for s in spots_all if s.get("camera_id") != "UNASSIGNED")
+            sid = target_sp["spot_id"]
+            self.db.update_spot_state(
+                sid,
+                {
+                    "status": "BLOCKED",
+                    "free_units": 0,
+                    "occupied_units": 0,
+                    "obstacle_type": "immovable",
+                    "action_hint": "雪糕桶占道",
+                    "last_changed_at": _time.time() - 1200.0,  # 20 min (> 15 min threshold)
+                },
+            )
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{a_port}/api/telemetry/overview?days=7", timeout=5) as r_tel:
+                tel_ov = json.loads(r_tel.read().decode("utf-8"))
+            self.assertTrue(tel_ov["ok"])
+            self.assertTrue(tel_ov["telemetry_db_isolated"])
+            self.assertGreaterEqual(tel_ov["layer2_ops_roi"]["saved_seconds_total"], 95)
+            self.assertEqual(tel_ov["layer4_finops_ledger"]["total_cost_cny_str"], "0.0122")
+            self.assertAlmostEqual(tel_ov["layer4_finops_ledger"]["prompt_cache_hit_pct"], 80.0)
+            open_tids = [t["ticket_id"] for t in tel_ov["governance_open_tickets"]]
+            expected_tid = f"GOV_BLOCKED_{sid}"
+            self.assertIn(expected_tid, open_tids)
+
+            # Resolve ticket via Admin API -> spot automatically restored to `FREE`!
+            req_res = urllib.request.Request(
+                f"http://127.0.0.1:{a_port}/api/governance/tickets/resolve",
+                data=json.dumps({"ticket_id": expected_tid, "note": "保安巡逻已收走雪糕桶"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_res, timeout=5) as r_res:
+                res_json = json.loads(r_res.read().decode("utf-8"))
+            self.assertTrue(res_json["ok"])
+            self.assertEqual(res_json["ticket"]["status"], "resolved")
+            restored_sp = next(s for s in self.db.list_spots() if s["spot_id"] == sid)
+            self.assertEqual(restored_sp["status"], "FREE")
+
+            # --- Gate 3: PWA Manifest Icons, PNG Endpoint & `no-store` Service Worker ---
+            with urllib.request.urlopen(f"http://127.0.0.1:{m_port}/manifest.webmanifest", timeout=5) as r_mf:
+                mf_json = json.loads(r_mf.read().decode("utf-8"))
+            self.assertGreaterEqual(len(mf_json.get("icons") or []), 2)
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{m_port}/icon-192.png", timeout=5) as r_ic:
+                ic_bytes = r_ic.read()
+                self.assertEqual(ic_bytes[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertIn("immutable", r_ic.headers.get("Cache-Control", ""))
+
+            for p_chk in (m_port, v_port):
+                with urllib.request.urlopen(f"http://127.0.0.1:{p_chk}/sw.js", timeout=5) as r_sw:
+                    self.assertIn("no-store", r_sw.headers.get("Cache-Control", ""))
+                    sw_txt = r_sw.read().decode("utf-8")
+                    self.assertIn("X-Parking-Offline-Snapshot", sw_txt)
+
+            # --- Gate 4: Spot VM Pre-Eviction Monitor & Dev-Janitor `purge-identities` ---
+            flushed_reasons = []
+            mon = SpotEvictionMonitor(
+                on_preempt=lambda r: flushed_reasons.append(r),
+                probe_fn=lambda: "azure:Preempt:evt-99",
+            )
+            self.assertEqual(mon.check_once(), "azure:Preempt:evt-99")
+            self.assertEqual(flushed_reasons, ["azure:Preempt:evt-99"])
+            # Duplicate same event ID must be idempotent
+            self.assertIsNone(mon.check_once())
+            self.assertEqual(len(flushed_reasons), 1)
+
+            req_purge = urllib.request.Request(
+                f"http://127.0.0.1:{a_port}/api/dev/purge-identities",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_purge, timeout=5) as r_pg:
+                self.assertTrue(json.loads(r_pg.read().decode("utf-8"))["ok"])
+            tel_after_purge = ctx.telemetry.build_4layer_summary(days=7)
+            self.assertEqual(tel_after_purge["layer4_finops_ledger"]["api_calls"], 0)
+            self.assertTrue((BASE_DIR / "litestream.yml.example").is_file())
+        finally:
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

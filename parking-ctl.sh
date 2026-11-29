@@ -650,8 +650,25 @@ print(f\"   默认网关地址: {res['default_base_url']} | 默认单元: {res['
 print('   提示: 将 data/ 目录随 Docker 挂载至 Linux/Windows 云端后，车主点击下载即可直接导入，不再提示未签名！')
 " "${BASE_ARG}" "${UNIT_ARG}"
     ;;
+  purge-dev-identities)
+    # Dev-Janitor one-step reset of local seed database, user bindings, ad test rows & telemetry ledger
+    "${VENV_PY}" -c "
+from pathlib import Path
+from app.config import DATA_DIR, config_manager
+from app.database import Database
+from app.telemetry import SplitTelemetryStore
+db = Database(str(DATA_DIR / 'parking.db'))
+db.reset_seed_data()
+db.close()
+ts = SplitTelemetryStore(DATA_DIR / 'telemetry.db')
+ts.purge_all()
+ts.close()
+config_manager.reset_finops_ledger()
+print('✅ 已执行 Dev-Janitor 纯血种子库重置（已清空测试身份绑定、广告线索与遥测成本脏数据）')
+"
+    ;;
   *)
-    echo "用法: $0 {start|stop|restart|status|health|logs|foreground|deploy-ubuntu|sign-pack|sync-ubuntu|sign-shortcut|install-launchd|uninstall-launchd|install-systemd|uninstall-systemd|docker-up|docker-autoupdate|docker-rollback|docker-status|docker-down|docker-restart|docker-logs}"
+    echo "用法: $0 {start|stop|restart|status|health|logs|foreground|purge-dev-identities|deploy-ubuntu|sign-pack|sync-ubuntu|sign-shortcut|install-launchd|uninstall-launchd|install-systemd|uninstall-systemd|docker-up|docker-autoupdate|docker-rollback|docker-status|docker-down|docker-restart|docker-logs}"
     exit 1
     ;;
 esac

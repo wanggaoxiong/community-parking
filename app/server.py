@@ -48,8 +48,10 @@ from app.homography import (
 )
 from app.recommender import ParkingRecommender
 from app.sitemap_generator import SiteMapGenerator
+from app.spot_guard import SpotEvictionMonitor, render_pwa_icon_png
 from app.spot_tags import SPOT_TAG_CATALOG, sanitize_spot_tag_meta_for_public
 from app.state_machine import SpotStateMachine
+from app.telemetry import SplitTelemetryStore
 from app.vision_pipeline import VisionPipeline
 from app.voice_gateway import VoiceGatewayService, create_voice_http_server
 from app.workspaces import (
@@ -328,8 +330,10 @@ class ParkingAppContext:
         self.workspace_id = str(workspace_id or "default")
         self.workspace_registry: Optional[WorkspaceRegistry] = workspace_registry
         self._reg_init_lock = threading.RLock()
+        self._telemetry_store: Optional[SplitTelemetryStore] = None
         self.fsm = SpotStateMachine(self.db)
         self.vision = VisionPipeline(self.db, self.fsm)
+        self.vision._telemetry_getter = lambda: self.telemetry
         self.calibrator = ReferenceAutoCalibrator(self.db, self.vision)
         self.sitemap_gen = SiteMapGenerator(self.db, self.vision)
         self.recommender = ParkingRecommender(self.db, profile_getter=self.get_workspace_profile)
@@ -344,6 +348,26 @@ class ParkingAppContext:
         )
         self.ads = AdOperationsManager(self.db, workspace_id_getter=lambda: self.workspace_id)
         self.voice_gateway = VoiceGatewayService(self)
+        self.spot_guard = SpotEvictionMonitor(on_preempt=self._handle_spot_preempt)
+
+    @property
+    def telemetry(self) -> SplitTelemetryStore:
+        with self._reg_init_lock:
+            if self._telemetry_store is None:
+                t_path = Path(self.db.db_path).resolve().with_name("telemetry.db")
+                self._telemetry_store = SplitTelemetryStore(t_path, workspace_id_getter=lambda: self.workspace_id)
+            return self._telemetry_store
+
+    def _handle_spot_preempt(self, reason: str) -> None:
+        self.push_event({"ts": time.time(), "source": f"Spot 抢占预刷盘 ({reason})", "camera_id": "SYSTEM", "elapsed_ms": 0.0, "processed_spots": 0})
+        try:
+            self.db.checkpoint_wal("PASSIVE")
+            if self._telemetry_store is not None:
+                self._telemetry_store.checkpoint_wal("PASSIVE")
+            if self.workspace_registry is not None:
+                self.workspace_registry.stop_all_and_checkpoint()
+        except Exception:
+            pass
 
     def ensure_workspace_registry(self) -> WorkspaceRegistry:
         with self._reg_init_lock:
@@ -936,6 +960,23 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
 
                 if path == "/api/spot-tags/catalog":
                     self._send_json({"ok": True, "catalog": SPOT_TAG_CATALOG})
+                    return
+
+                if path == "/api/telemetry/overview":
+                    days_raw = (qs.get("days") or ["30"])[0].strip()
+                    days = int(days_raw) if days_raw.isdigit() else 30
+                    ctx.telemetry.sync_governance_tickets(ctx.db.list_spots(), ctx.db.list_cameras())
+                    self._send_json(
+                        ctx.telemetry.build_4layer_summary(days=days, privacy_stats=ctx.vision.get_privacy_stats())
+                    )
+                    return
+
+                if path == "/api/governance/tickets":
+                    only_open = (qs.get("only_open") or ["0"])[0].lower() in ("1", "true", "yes")
+                    ctx.telemetry.sync_governance_tickets(ctx.db.list_spots(), ctx.db.list_cameras())
+                    self._send_json(
+                        {"ok": True, "tickets": ctx.telemetry.list_governance_tickets(only_open=only_open)}
+                    )
                     return
 
                 if path == "/api/ads/dashboard":
@@ -2555,12 +2596,28 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     try_handle_public_ad_post(self, ctx, path, qs=qs, default_surface="8790_admin")
                     return
 
-                if path == "/api/reset":
+                if path == "/api/governance/tickets/resolve":
+                    body = self._read_json()
+                    resolved = ctx.telemetry.resolve_governance_ticket(
+                        ticket_id=str(body.get("ticket_id") or ""),
+                        note=str(body.get("note") or "物业管家已清障恢复"),
+                        core_db=ctx.db,
+                    )
+                    if not resolved:
+                        self._send_json({"ok": False, "error": "未找到对应治理工单"}, 404)
+                        return
+                    self._send_json({"ok": True, "ticket": resolved})
+                    return
+
+                if path in ("/api/dev/purge-identities", "/api/reset"):
                     ctx.db.reset_seed_data()
+                    if ctx._telemetry_store is not None:
+                        ctx._telemetry_store.purge_all()
+                    config_manager.reset_finops_ledger()
                     ctx.vision.clear_frame_cache()
                     ctx.recommender.clear_locks()
                     ctx.recent_events.clear()
-                    self._send_json({"ok": True, "message": "已恢复示例小区初始状态"})
+                    self._send_json({"ok": True, "message": "已恢复示例小区初始状态并清空测试身份/遥测脏数据"})
                     return
 
                 self._send_json({"error": f"Unknown endpoint {path}"}, 404)
@@ -2751,6 +2808,17 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
 
         def _serve_static(self, req_path: str, head_only: bool = False) -> None:
             clean_path = unquote(req_path)
+            if clean_path in ("/icon-192.png", "/icon-512.png"):
+                png_b = render_pwa_icon_png(512 if "512" in clean_path else 192)
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                if not head_only:
+                    self.wfile.write(png_b)
+                return
             if clean_path in ("/", ""):
                 rel = "index.html"
             elif clean_path in ("/mobile", "/mobile/"):
@@ -2787,7 +2855,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                 content = html_txt.encode("utf-8")
             req_v = (parse_qs(urlparse(self.path).query).get("v") or [""])[0].strip()
             expected_v = _compute_mobile_version() if rel.startswith("mobile.") else _compute_frontend_version()
-            is_immutable = (not rel.endswith(".html")) and bool(req_v) and req_v == expected_v
+            is_immutable = (not rel.endswith(".html")) and rel != "sw.js" and bool(req_v) and req_v == expected_v
             try:
                 self.send_response(HTTPStatus.OK)
                 content_type = mime or "application/octet-stream"
@@ -2817,6 +2885,7 @@ MOBILE_ALLOWED_STATIC_FILES = frozenset(
         "mobile.css",
         "mobile.js",
         "manifest.webmanifest",
+        "sw.js",
     }
 )
 
@@ -3023,6 +3092,17 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
 
         def _serve_mobile_static(self, req_path: str, head_only: bool = False) -> None:
             clean_path = unquote(req_path)
+            if clean_path in ("/icon-192.png", "/icon-512.png"):
+                png_b = render_pwa_icon_png(512 if "512" in clean_path else 192)
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                if not head_only:
+                    self.wfile.write(png_b)
+                return
             if clean_path in ("/", "", "/index.html", "/mobile", "/mobile/", "/mobile.html"):
                 rel = "mobile.html"
             elif clean_path == "/favicon.ico":
@@ -3060,7 +3140,7 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
                 content = html_txt.encode("utf-8")
 
             req_v = (parse_qs(urlparse(self.path).query).get("v") or [""])[0].strip()
-            is_immutable = (not rel.endswith(".html")) and bool(req_v) and req_v == _compute_mobile_version()
+            is_immutable = (not rel.endswith(".html")) and rel != "sw.js" and bool(req_v) and req_v == _compute_mobile_version()
             try:
                 self.send_response(HTTPStatus.OK)
                 content_type = mime or "application/octet-stream"
@@ -3125,9 +3205,13 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
         if self._ctx_ref is not None:
             self._ctx_ref.stop_camera_ingestor()
             self._ctx_ref.stop_calib_scheduler()
+            self._ctx_ref.spot_guard.stop()
             self._ctx_ref.voice_gateway.stop_background_workers()
             try:
                 self._ctx_ref.db.checkpoint_wal()
+                if self._ctx_ref._telemetry_store is not None:
+                    self._ctx_ref._telemetry_store.checkpoint_wal("TRUNCATE")
+                    self._ctx_ref._telemetry_store.close()
                 self._ctx_ref.db.close()
             except Exception:
                 pass
@@ -3141,4 +3225,5 @@ def create_http_server(
     srv = ReusableThreadingHTTPServer((host, port), handler_cls, ctx_ref=ctx)
     ctx.start_calib_scheduler()
     ctx.start_camera_ingestor()
+    ctx.spot_guard.start_if_enabled()
     return srv

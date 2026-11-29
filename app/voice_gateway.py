@@ -913,6 +913,8 @@ VOICE_ALLOWED_STATIC_FILES = {
     "voice.html",
     "voice.css",
     "voice.js",
+    "manifest.webmanifest",
+    "sw.js",
     "mobile-icon.svg",
 }
 
@@ -2035,6 +2037,18 @@ class VoiceGatewayService:
 
         prof = self._ws_profile()
         comm_label = str(prof.get("name") or cfg.get("community_name") or "邻里公益寻位")
+        if hasattr(self.ctx, "telemetry") and channel in ("siri", "weixin"):
+            try:
+                self.ctx.telemetry.record_business_event(
+                    event_name="voice_brief_broadcast",
+                    actor_role="consumer_c",
+                    actor_id=external_uid,
+                    entity_id=resolved_uid,
+                    saved_seconds_est=95 if bool(rec.get("has_recommendation")) else 0,
+                    reach_channel=channel,
+                )
+            except Exception:
+                pass
         return {
             "ok": True,
             "workspace_id": self._ws_id(),
@@ -2166,6 +2180,20 @@ class VoiceGatewayService:
             if resp.status_code >= 400:
                 return None, f"HTTP {resp.status_code}: {resp.text[:160]}"
             data = resp.json()
+            if hasattr(self.ctx, "telemetry"):
+                try:
+                    from app.telemetry import extract_token_usage_from_response
+
+                    tok_u = extract_token_usage_from_response(data)
+                    self.ctx.telemetry.record_ai_cost(
+                        feature_key="voice_qa",
+                        model_name=model_name,
+                        prompt_tokens=tok_u["prompt_tokens"],
+                        cached_tokens=tok_u["cached_tokens"],
+                        completion_tokens=tok_u["completion_tokens"],
+                    )
+                except Exception:
+                    pass
             txt = VisionPipeline._extract_responses_api_text(data)
             return (txt or None), (None if txt else "大模型返回内容为空")
         except Exception as exc:
@@ -6638,6 +6666,19 @@ code{{display:block;background:#0f172a;padding:10px;border-radius:8px;word-break
                 self.send_header("Connection", "close")
                 self.end_headers()
                 return
+            elif clean_path in ("/icon-192.png", "/icon-512.png"):
+                from app.spot_guard import render_pwa_icon_png
+
+                png_b = render_pwa_icon_png(512 if "512" in clean_path else 192)
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                if not head_only:
+                    self.wfile.write(png_b)
+                return
             else:
                 rel = clean_path.lstrip("/")
 
@@ -6663,11 +6704,14 @@ code{{display:block;background:#0f172a;padding:10px;border-radius:8px;word-break
                 content_type = "text/css; charset=utf-8"
             elif rel.endswith(".js"):
                 content_type = "application/javascript; charset=utf-8"
+            elif rel.endswith(".webmanifest"):
+                content_type = "application/manifest+json; charset=utf-8"
             elif rel.endswith(".svg"):
                 content_type = "image/svg+xml"
 
             req_v = (parse_qs(urlparse(self.path).query).get("v") or [""])[0].strip()
-            is_immutable = (not rel.endswith(".html")) and bool(req_v) and req_v == _compute_voice_static_version()
+            is_sw = rel == "sw.js"
+            is_immutable = (not rel.endswith(".html")) and (not is_sw) and bool(req_v) and req_v == _compute_voice_static_version()
             try:
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", content_type)

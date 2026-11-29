@@ -1874,11 +1874,15 @@
         return false;
       }
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const isOfflineSnap = resp.headers.get("X-Parking-Offline-Snapshot") === "1";
       if (els.authCard) {
         els.authCard.hidden = true;
         if (els.authTitle) els.authTitle.style.color = "";
       }
       const data = await resp.json();
+      if (els.liveTagText) {
+        els.liveTagText.textContent = isOfflineSnap ? "⚠️ 离线快照" : "实时";
+      }
 
       if (data.workspace && data.workspace.preferred_voice_lang != null) {
         state.preferredVoiceLang = data.workspace.preferred_voice_lang || "";
@@ -2834,6 +2838,9 @@
     bindControls();
     bindMapGestures();
     fetchOverview({ forceSpeak: false });
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
     state.pollTimer = setInterval(() => {
       if (!document.hidden) {
         fetchOverview({ forceSpeak: false });

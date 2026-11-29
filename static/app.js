@@ -422,6 +422,7 @@ function switchMainTab(tabName) {
   if (resolved === "calibrate") renderCalibCanvas();
   if (resolved === "lab" && !state.lab.busy) refreshLabCameraHint();
   if (resolved === "ads") refreshAdsDashboard();
+  if (resolved === "governance") refreshGovernanceTelemetryPanel();
 }
 
 function showAppleToast(message, tone = "success", durationMs = 3800) {
@@ -19363,5 +19364,63 @@ function bindAdsOperationsConsole() {
     }
   });
 }
+
+async function refreshGovernanceTelemetryPanel() {
+  try {
+    const data = await api("/api/telemetry/overview?days=30");
+    const zEl = document.getElementById("govTelZeroComputePct");
+    const cEl = document.getElementById("govTelCacheHitPct");
+    const sEl = document.getElementById("govTelSavedTime");
+    const mEl = document.getElementById("govTelCostCny");
+    if (zEl) zEl.textContent = `${data?.layer3_system_tiers?.zero_paid_compute_ratio_pct ?? 100}%`;
+    if (cEl) cEl.textContent = `${data?.layer4_finops_ledger?.prompt_cache_hit_pct ?? 0}%`;
+    if (sEl) {
+      const sec = Number(data?.layer2_ops_roi?.saved_seconds_total || 0);
+      sEl.textContent = sec >= 3600 ? `${(sec / 3600).toFixed(1)} 小时` : `${Math.round(sec / 60)} 分钟`;
+    }
+    if (mEl) mEl.textContent = `¥${data?.layer4_finops_ledger?.total_cost_cny_str || "0.0000"}`;
+
+    const listEl = document.getElementById("govTicketsList");
+    if (listEl) {
+      const tickets = data?.governance_open_tickets || [];
+      if (!tickets.length) {
+        listEl.innerHTML = `<span style="color:#059669;">✅ 当前无超 15 分钟雪糕桶/地锁占道或机位偏移待办工单</span>`;
+      } else {
+        listEl.innerHTML = tickets
+          .map(
+            (t) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 10px;border-radius:10px;background:#fff;border:0.5px solid rgba(217,119,6,0.35);">
+              <span>⚠️ ${escapeHtml(t.summary || t.ticket_id)}</span>
+              <button type="button" class="btn-apple btn-apple-tinted btn-apple-xs" data-resolve-ticket="${escapeHtml(t.ticket_id)}">✅ 已清障恢复</button>
+            </div>`
+          )
+          .join("");
+      }
+    }
+  } catch (_) {}
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  document.getElementById("btnRefreshGovTelemetry")?.addEventListener("click", refreshGovernanceTelemetryPanel);
+  document.getElementById("govTicketsList")?.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("[data-resolve-ticket]");
+    if (!btn) return;
+    const tid = btn.getAttribute("data-resolve-ticket");
+    btn.disabled = true;
+    btn.textContent = "⏳ 处理中…";
+    try {
+      await api("/api/governance/tickets/resolve", {
+        method: "POST",
+        body: JSON.stringify({ ticket_id: tid, note: "管理台物业清障核销" }),
+      });
+      await refreshOverview();
+      await refreshGovernanceTelemetryPanel();
+      showAppleToast("✅ 已完成清障核销，对应车位已恢复空闲可停");
+    } catch (err) {
+      showAppleToast(`处理失败：${err.message}`, "error");
+      btn.disabled = false;
+      btn.textContent = "✅ 已清障恢复";
+    }
+  });
+});
 
 

@@ -1,0 +1,24 @@
+# ==============================================================================
+# Litestream 连续流式备份配置模板 (RPO <= 1s · 支持 Cloudflare R2 / AWS S3 / 私有 COS/OSS)
+# 启用方式: cp litestream.yml.example data/litestream.yml 填入私有桶凭据后执行:
+#   docker compose --profile backup up -d
+# ==============================================================================
+dbs:
+  - path: /app/data/parking.db
+    replicas:
+      - type: s3
+        bucket: ${LITESTREAM_BUCKET}
+        path: community-parking/core/parking.db
+        endpoint: ${LITESTREAM_ENDPOINT}
+        access-key-id: ${LITESTREAM_ACCESS_KEY_ID}
+        secret-access-key: ${LITESTREAM_SECRET_ACCESS_KEY}
+        sync-interval: 1s
+  - path: /app/data/telemetry.db
+    replicas:
+      - type: s3
+        bucket: ${LITESTREAM_BUCKET}
+        path: community-parking/telemetry/telemetry.db
+        endpoint: ${LITESTREAM_ENDPOINT}
+        access-key-id: ${LITESTREAM_ACCESS_KEY_ID}
+        secret-access-key: ${LITESTREAM_SECRET_ACCESS_KEY}
+        sync-interval: 10s

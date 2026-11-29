@@ -17,11 +17,12 @@
 })();
 
 const VEHICLE_MODELS_CLIENT = {
-  sedan: { key: "sedan", label: "标准竖停轿车", code: "V", w: 1.75, h: 3.25, compact_only: 0, angleOffset: 0 },
-  parallel: { key: "parallel", label: "横向顺停轿车", code: "H", w: 3.75, h: 1.85, compact_only: 0, angleOffset: 0 },
-  suv: { key: "suv", label: "SUV宽体车位", code: "V", w: 2.05, h: 3.65, compact_only: 0, angleOffset: 0 },
-  compact: { key: "compact", label: "紧凑小车位", code: "V", w: 1.55, h: 2.85, compact_only: 1, angleOffset: 0 },
-  angled: { key: "angled", label: "45°斜列式车位", code: "V", w: 1.80, h: 3.30, compact_only: 0, angleOffset: 45 },
+  sedan: { key: "sedan", label: "标准竖停位", code: "V", w: 1.75, h: 3.25, spot_type: "standard", compact_only: 0, angleOffset: 0 },
+  parallel: { key: "parallel", label: "侧方顺停位", code: "H", w: 3.75, h: 1.85, spot_type: "standard", compact_only: 0, angleOffset: 0 },
+  suv: { key: "suv", label: "SUV宽体位", code: "V", w: 2.05, h: 3.65, spot_type: "standard", compact_only: 0, angleOffset: 0 },
+  compact: { key: "compact", label: "紧凑小车位", code: "V", w: 1.55, h: 2.85, spot_type: "standard", compact_only: 1, angleOffset: 0 },
+  angled: { key: "angled", label: "45°斜列位", code: "V", w: 1.80, h: 3.30, spot_type: "standard", compact_only: 0, angleOffset: 45 },
+  elastic: { key: "elastic", label: "无划线顺停区", code: "E", w: 7.80, h: 1.95, spot_type: "elastic_strip", compact_only: 0, angleOffset: 0 },
 };
 
 function parseSingleGroupTokenClient(rawToken) {
@@ -4186,6 +4187,15 @@ function syncMapWorkspaceLayout() {
   const onDriverTab = document.getElementById("tab-driver")?.classList.contains("active") !== false;
 
   document.body.classList.toggle("studio-wide", onDriverTab && (isEdit || isSplit || isCollapsed));
+  document.body.classList.toggle("map-editing-active", onDriverTab && isEdit);
+  if (!isEdit || !onDriverTab) {
+    document.body.classList.remove("map-studio-fullscreen");
+    const fsBtn = document.getElementById("btnMapStudioFullscreen");
+    if (fsBtn) {
+      fsBtn.classList.remove("active");
+      fsBtn.textContent = "⛶ 沉浸全屏";
+    }
+  }
 
   const bento = document.getElementById("driverBentoGrid");
   const driverCard = document.getElementById("driverGuidanceCard");
@@ -4694,6 +4704,9 @@ function setDesignatedPlaceMode(mode) {
 }
 
 function getSpotModelPreset(sp) {
+  if (sp?.spot_type === "elastic_strip" || sp?.vehicle_model === "elastic") {
+    return VEHICLE_MODELS_CLIENT.elastic;
+  }
   const key =
     sp?.vehicle_model ||
     (Number(sp?.map_w || 1.75) > Number(sp?.map_h || 3.25) * 1.2
@@ -4852,20 +4865,13 @@ function syncSiteMapStudioControls() {
     }
   }
 
-  // Sync vehicle count pills with state.siteMap.spotPlaceCountMode & #spotPlaceCountInput
-  const curPlaceCount = Math.max(
-    1,
-    Math.min(40, Number(document.getElementById("spotPlaceCountInput")?.value || 1))
-  );
+  // Sync clean 2-segment count switch (`auto` vs `fixed`) & conditional `- [N] +` stepper
   const isAutoCount = (state.siteMap.spotPlaceCountMode || "auto") === "auto";
   document.querySelectorAll("#spotCountPills .spot-count-pill").forEach((pill) => {
-    if (pill.dataset.countMode === "auto") {
-      pill.classList.toggle("active", isAutoCount);
-    } else {
-      const pVal = Number(pill.dataset.countVal || 0);
-      pill.classList.toggle("active", !isAutoCount && pVal === curPlaceCount);
-    }
+    const modeAttr = pill.dataset.countMode || "fixed";
+    pill.classList.toggle("active", modeAttr === "auto" ? isAutoCount : !isAutoCount);
   });
+  document.getElementById("spotFixedCountStepper")?.classList.toggle("hidden", isAutoCount);
 
   const delBtn = document.getElementById("btnMapDeleteSpot");
   if (delBtn) {
@@ -6042,10 +6048,34 @@ function bindSiteMapControls() {
           setDesignatedPlaceMode("spots");
         }
       } else {
-        const v = Number(pill.dataset.countVal || 1);
-        setSpotPlaceCountAndMode(v, "fixed");
+        const curV = Math.max(1, Math.min(40, Number(document.getElementById("spotPlaceCountInput")?.value || 4)));
+        setSpotPlaceCountAndMode(curV, "fixed");
       }
     });
+  });
+
+  document.getElementById("btnSpotCountMinus")?.addEventListener("click", () => {
+    const inp = document.getElementById("spotPlaceCountInput");
+    const cur = Math.max(1, Math.min(40, Number(inp?.value || 4)));
+    setSpotPlaceCountAndMode(Math.max(1, cur - 1), "fixed");
+  });
+  document.getElementById("btnSpotCountPlus")?.addEventListener("click", () => {
+    const inp = document.getElementById("spotPlaceCountInput");
+    const cur = Math.max(1, Math.min(40, Number(inp?.value || 4)));
+    setSpotPlaceCountAndMode(Math.min(40, cur + 1), "fixed");
+  });
+
+  document.getElementById("btnUploadSiteMapInlineEdit")?.addEventListener("click", () => {
+    document.getElementById("btnUploadSiteMap")?.click();
+  });
+  document.getElementById("btnToggleMapBackdropEdit")?.addEventListener("click", () => {
+    document.getElementById("btnToggleMapBackdrop")?.click();
+  });
+  document.getElementById("btnMapStudioFullscreen")?.addEventListener("click", (ev) => {
+    const on = document.body.classList.toggle("map-studio-fullscreen");
+    const b = ev.currentTarget;
+    b.classList.toggle("active", on);
+    b.textContent = on ? "✕ 退出全屏" : "⛶ 沉浸全屏";
   });
 
   document.getElementById("spotPlaceCountInput")?.addEventListener("input", (e) => {
@@ -6754,6 +6784,7 @@ function bindSiteMapControls() {
     const metrics = getSiteMapMetrics(state.overview.site_map);
     const cfg = getDesignatedPlaceConfig(sourceMode, overrideModelKey);
     const preset = VEHICLE_MODELS_CLIENT[cfg.modelKey] || VEHICLE_MODELS_CLIENT.sedan;
+    const isElastic = preset.spot_type === "elastic_strip";
     const w = preset.w;
     const h = preset.h;
     const isParallel = w > h * 1.2;
@@ -6767,6 +6798,50 @@ function bindSiteMapControls() {
     const spanDist = endWorld
       ? Math.hypot(endWorld[0] - anchorWorld[0], endWorld[1] - anchorWorld[1])
       : 0;
+
+    // Special Mode: Unlined Roadside Curb Strip (`elastic_strip` / 没有画停车位)
+    if (isElastic) {
+      if (endWorld && spanDist >= 1.2) {
+        const bx = Math.min(metrics.worldW - 1.2, Math.max(1.2, endWorld[0]));
+        const by = Math.min(metrics.worldH - 1.2, Math.max(1.2, endWorld[1]));
+        const vecDeg = (Math.atan2(by - ay, bx - ax) * 180) / Math.PI;
+        const estCap =
+          cfg.countMode === "auto"
+            ? Math.max(1, Math.min(30, Math.round(spanDist / 3.8)))
+            : Math.max(1, cfg.count);
+        const stripW = +Math.max(3.8, spanDist).toFixed(2);
+        return [
+          {
+            wx: (ax + bx) / 2,
+            wy: (ay + by) / 2,
+            w: stripW,
+            h: preset.h,
+            angle: normalizeDeg(vecDeg + (state.siteMap.placeReverseDir ? 180 : 0)),
+            isElastic: true,
+            capacity: estCap,
+            preset,
+            cfg,
+          },
+        ];
+      }
+      const nearE = findNearestRouteOrRoadTangent(ax, ay, metrics);
+      const tanDegE = nearE && nearE.dist < 32 ? nearE.angleDeg : 0;
+      const capE = cfg.countMode === "auto" ? 3 : Math.max(1, cfg.count);
+      const stripWE = +(Math.max(4.0, capE * 3.7)).toFixed(2);
+      return [
+        {
+          wx: ax,
+          wy: ay,
+          w: stripWE,
+          h: preset.h,
+          angle: normalizeDeg(tanDegE + (state.siteMap.placeReverseDir ? 180 : 0)),
+          isElastic: true,
+          capacity: capE,
+          preset,
+          cfg,
+        },
+      ];
+    }
 
     const items = [];
     if (endWorld && spanDist >= 1.0) {
@@ -7012,7 +7087,11 @@ function bindSiteMapControls() {
     const createdIds = [];
     previewItems.forEach((it, idx) => {
       const seqNum = sameGroupExisting + idx + 1;
-      const labelStr = gCodeNorm
+      const isElasticSpot = Boolean(it.isElastic || preset.spot_type === "elastic_strip");
+      const capVal = isElasticSpot ? Math.max(1, Number(it.capacity || 3)) : 1;
+      const labelStr = isElasticSpot
+        ? `${gCodeNorm || "顺停"}`
+        : gCodeNorm
         ? `${gCodeNorm}-${String(seqNum).padStart(2, "0")}`
         : String(seqNum).padStart(2, "0");
       const newId = `SP_${(gCodeNorm || cfg.camId || "M")
@@ -7026,10 +7105,10 @@ function bindSiteMapControls() {
         zone_id: zoneId,
         zone_name: zoneName,
         label: labelStr,
-        spot_type: "standard",
+        spot_type: isElasticSpot ? "elastic_strip" : "standard",
         compact_only: preset.compact_only ? 1 : 0,
-        capacity: 1,
-        free_units: 1,
+        capacity: capVal,
+        free_units: cfg.camId === "UNASSIGNED" ? 0 : capVal,
         status: cfg.camId === "UNASSIGNED" ? "UNKNOWN" : "FREE",
         effective_status: cfg.camId === "UNASSIGNED" ? "UNKNOWN" : "FREE",
         obstacle_type: "none",
@@ -9424,8 +9503,8 @@ function renderAbstractSvgMap(data) {
   // Helper for directional flow chevrons on unified 2F roads & routes (arc-length spaced)
   const renderChevronAlongSegments = (ptsArr, color, scaleMul = 1.0, twoWay = false) => {
     let chevHtml = "";
-    const stepWorld = 10.5;
-    let nextAt = 4.5;
+    const stepWorld = 16.0;
+    let nextAt = 6.0;
     let accum = 0;
     for (let i = 0; i < ptsArr.length - 1; i++) {
       const [x1, y1] = ptsArr[i];
@@ -9436,30 +9515,20 @@ function renderAbstractSvgMap(data) {
       if (segLen < 0.05) continue;
       const ang = (Math.atan2(dy, dx) * 180) / Math.PI;
       while (nextAt <= accum + segLen) {
-        const t = Math.max(0.08, Math.min(0.92, (nextAt - accum) / segLen));
+        const t = Math.max(0.12, Math.min(0.88, (nextAt - accum) / segLen));
         const cx = x1 + dx * t;
         const cy = y1 + dy * t;
-        const s = 0.72 * scaleMul;
-        chevHtml += `<g transform="translate(${cx.toFixed(2)} ${cy.toFixed(2)}) rotate(${ang.toFixed(
-          1
-        )})">
-          <polygon points="${(1.25 * s).toFixed(2)},0 ${(-0.85 * s).toFixed(2)},${(
-          -0.85 * s
-        ).toFixed(2)} ${(-0.38 * s).toFixed(2)},0 ${(-0.85 * s).toFixed(2)},${(
-          0.85 * s
-        ).toFixed(2)}" fill="${color}"/>
+        const s = 0.82 * scaleMul;
+        chevHtml += `<g transform="translate(${cx.toFixed(2)} ${cy.toFixed(2)}) rotate(${ang.toFixed(1)})">
+          <polyline points="${(-0.55 * s).toFixed(2)},${(-0.52 * s).toFixed(2)} ${(0.38 * s).toFixed(2)},0 ${(-0.55 * s).toFixed(2)},${(0.52 * s).toFixed(2)}"
+                    fill="none" stroke="${color}" stroke-width="${(0.32 * s).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>
         </g>`;
-        if (twoWay && segLen > 7.5) {
+        if (twoWay && segLen > 9.0) {
           const cx2 = x1 + dx * Math.min(0.86, t + 0.16);
           const cy2 = y1 + dy * Math.min(0.86, t + 0.16);
-          chevHtml += `<g transform="translate(${cx2.toFixed(2)} ${cy2.toFixed(2)}) rotate(${(
-            ang + 180
-          ).toFixed(1)})">
-            <polygon points="${(1.05 * s).toFixed(2)},0 ${(-0.75 * s).toFixed(2)},${(
-            -0.75 * s
-          ).toFixed(2)} ${(-0.32 * s).toFixed(2)},0 ${(-0.75 * s).toFixed(2)},${(
-            0.75 * s
-          ).toFixed(2)}" fill="${color}" opacity="0.82"/>
+          chevHtml += `<g transform="translate(${cx2.toFixed(2)} ${cy2.toFixed(2)}) rotate(${(ang + 180).toFixed(1)})" opacity="0.82">
+            <polyline points="${(-0.50 * s).toFixed(2)},${(-0.48 * s).toFixed(2)} ${(0.34 * s).toFixed(2)},0 ${(-0.50 * s).toFixed(2)},${(0.48 * s).toFixed(2)}"
+                      fill="none" stroke="${color}" stroke-width="${(0.30 * s).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>
           </g>`;
         }
         nextAt += stepWorld;
@@ -9469,7 +9538,7 @@ function renderAbstractSvgMap(data) {
     return chevHtml;
   };
 
-  // 1. Unified 2F Vehicular Roads Layer (Road Surface + Flow Chevrons + Editor Handles)
+  // 1. Unified 2F Vehicular Roads Layer (Apple Maps 3-Layer Road Deck + Clean Feather Chevrons)
   roads.forEach((r, rIdx) => {
     const ptsArr = (r.points || []).map(([rx, ry]) => [px(rx), py(ry)]);
     if (ptsArr.length < 2) return;
@@ -9478,21 +9547,16 @@ function renderAbstractSvgMap(data) {
     const isSelRoad = isEditing && subTool === "roads" && rIdx === state.siteMap.selectedRoadIdx;
     const isTwoWay = r.one_way === false || r.direction === "twoway";
 
+    const casingStroke = isSelRoad ? "rgba(0, 113, 227, 0.55)" : "rgba(30, 41, 59, 0.22)";
     const roadFillStroke = state.siteMap.showBackdrop
       ? isSelRoad
-        ? "rgba(0, 113, 227, 0.34)"
-        : "rgba(148, 163, 184, 0.38)"
+        ? "rgba(219, 234, 254, 0.86)"
+        : "rgba(248, 250, 252, 0.78)"
       : isSelRoad
-      ? "rgba(0, 113, 227, 0.24)"
+      ? "#DBEAFE"
       : "#E2E8F0";
 
-    const centerDashStroke = isSelRoad
-      ? "#0071E3"
-      : state.siteMap.showBackdrop
-      ? "rgba(2, 132, 199, 0.62)"
-      : "rgba(14, 165, 233, 0.45)";
-
-    const chevColor = isSelRoad ? "#0071E3" : "rgba(2, 132, 199, 0.80)";
+    const chevColor = isSelRoad ? "#0071E3" : "rgba(3, 105, 161, 0.75)";
     const selectAttr =
       isEditing && subTool === "roads"
         ? `data-road-select="${rIdx}" style="cursor:pointer"`
@@ -9500,35 +9564,42 @@ function renderAbstractSvgMap(data) {
 
     html += `
       <g ${selectAttr}>
+        <polyline points="${ptsStr}" fill="none" stroke="${casingStroke}"
+                  stroke-width="${(rw + 0.52).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>
         <polyline points="${ptsStr}" fill="none" stroke="${roadFillStroke}"
-                  stroke-width="${rw}" stroke-linecap="round" stroke-linejoin="round"/>
-        <polyline points="${ptsStr}" fill="none" stroke="${centerDashStroke}"
-                  stroke-width="${isSelRoad ? 0.52 : 0.40}" stroke-dasharray="1.6,1.3"/>
-        ${renderChevronAlongSegments(ptsArr, chevColor, isSelRoad ? 1.12 : 0.92, isTwoWay)}
+                  stroke-width="${rw.toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>
+        ${
+          isTwoWay
+            ? `<polyline points="${ptsStr}" fill="none" stroke="rgba(100, 116, 139, 0.38)" stroke-width="0.28" stroke-dasharray="1.4,1.4"/>`
+            : ""
+        }
+        ${renderChevronAlongSegments(ptsArr, chevColor, isSelRoad ? 1.08 : 0.92, isTwoWay)}
       </g>
     `;
 
     if (isEditing && subTool === "roads") {
-      // Midpoint '+' insertion handles
-      for (let i = 0; i < ptsArr.length - 1; i++) {
-        const mxW = +((ptsArr[i][0] + ptsArr[i + 1][0]) / 2).toFixed(2);
-        const myW = +((ptsArr[i][1] + ptsArr[i + 1][1]) / 2).toFixed(2);
-        const mr = +(0.95 * invScale).toFixed(2);
-        html += `
-          <g class="road-mid-handle" data-drag-kind="road-mid" data-road-idx="${rIdx}" data-seg-idx="${i}">
-            <circle cx="${mxW}" cy="${myW}" r="${mr}" fill="#FFFFFF" stroke="#0071E3" stroke-width="${(
-          0.32 * invScale
-        ).toFixed(2)}" opacity="${isSelRoad ? 0.96 : 0.65}"/>
-            <text x="${mxW}" y="${(myW + 0.36 * invScale).toFixed(2)}" font-size="${(
-          1.15 * invScale
-        ).toFixed(2)}" fill="#0071E3" font-weight="700" text-anchor="middle">＋</text>
-          </g>
-        `;
+      // Show midpoint '+' insertion handles ONLY on the selected road to keep canvas clean
+      if (isSelRoad) {
+        for (let i = 0; i < ptsArr.length - 1; i++) {
+          const mxW = +((ptsArr[i][0] + ptsArr[i + 1][0]) / 2).toFixed(2);
+          const myW = +((ptsArr[i][1] + ptsArr[i + 1][1]) / 2).toFixed(2);
+          const mr = +(0.88 * invScale).toFixed(2);
+          html += `
+            <g class="road-mid-handle" data-drag-kind="road-mid" data-road-idx="${rIdx}" data-seg-idx="${i}">
+              <circle cx="${mxW}" cy="${myW}" r="${mr}" fill="#FFFFFF" stroke="#0071E3" stroke-width="${(
+            0.30 * invScale
+          ).toFixed(2)}" opacity="0.94"/>
+              <text x="${mxW}" y="${(myW + 0.34 * invScale).toFixed(2)}" font-size="${(
+            1.05 * invScale
+          ).toFixed(2)}" fill="#0071E3" font-weight="700" text-anchor="middle">＋</text>
+            </g>
+          `;
+        }
       }
       // Vertex handles (start node highlighted emerald so direction is immediately clear)
       ptsArr.forEach(([vx, vy], pIdx) => {
         const isSelPt = isSelRoad && pIdx === state.siteMap.selectedRoadPtIdx;
-        const vr = +((isSelPt ? 1.35 : 1.08) * invScale).toFixed(2);
+        const vr = +((isSelPt ? 1.30 : isSelRoad ? 1.02 : 0.78) * invScale).toFixed(2);
         const ptFill =
           pIdx === 0 && !isTwoWay
             ? "#16A34A"
@@ -9540,7 +9611,7 @@ function renderAbstractSvgMap(data) {
         html += `
           <circle cx="${vx}" cy="${vy}" r="${vr}"
                   fill="${ptFill}"
-                  stroke="#FFFFFF" stroke-width="${(0.38 * invScale).toFixed(2)}"
+                  stroke="#FFFFFF" stroke-width="${(0.34 * invScale).toFixed(2)}"
                   class="draggable-node" data-drag-kind="road-pt" data-road-idx="${rIdx}" data-pt-idx="${pIdx}">
             <title>${pIdx === 0 && !isTwoWay ? "单向驶入起点" : `车行道折点 #${pIdx + 1}`}（右键删除）</title>
           </circle>
@@ -9557,55 +9628,58 @@ function renderAbstractSvgMap(data) {
       : draftWorld;
     const pStr = previewPts.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(" ");
     html += `
-      <polyline points="${pStr}" fill="none" stroke="rgba(0,113,227,0.45)" stroke-width="3.6" stroke-linecap="round" stroke-dasharray="1.8,1.2"/>
-      ${renderChevronAlongSegments(previewPts, "#0071E3", 1.05, false)}
+      <polyline points="${pStr}" fill="none" stroke="rgba(0,113,227,0.28)" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <polyline points="${pStr}" fill="none" stroke="#0071E3" stroke-width="0.45" stroke-linecap="round" stroke-dasharray="1.4,1.0"/>
+      ${renderChevronAlongSegments(previewPts, "#0071E3", 1.02, false)}
     `;
     draftWorld.forEach(([vx, vy], i) => {
       html += `<circle cx="${vx.toFixed(2)}" cy="${vy.toFixed(2)}" r="${(
-        1.1 * invScale
-      ).toFixed(2)}" fill="${i === 0 ? "#16A34A" : "#0071E3"}" stroke="#FFFFFF" stroke-width="0.35"/>`;
+        1.05 * invScale
+      ).toFixed(2)}" fill="${i === 0 ? "#16A34A" : "#0071E3"}" stroke="#FFFFFF" stroke-width="0.34"/>`;
     });
   }
 
-  // 1.3 2F Courtyard Pedestrian Walkways Layer (Walk-only footpaths + magnetic snap handles)
+  // 1.3 2F Courtyard Pedestrian Walkways Layer (Contrast White Casing + Emerald Stepping Dots)
   walkways.forEach((wk, wIdx) => {
     const ptsArr = (wk.points || []).map(([wx, wy]) => [px(wx), py(wy)]);
     if (ptsArr.length < 2) return;
     const ptsStr = ptsArr.map(([x, y]) => `${x},${y}`).join(" ");
     const isSelWk =
       isEditing && subTool === "walkways" && wIdx === state.siteMap.selectedWalkwayIdx;
-    const haloStroke = isSelWk ? "rgba(16, 185, 129, 0.28)" : "rgba(16, 185, 129, 0.15)";
-    const dashStroke = isSelWk ? "#059669" : "#10B981";
+    const casingStroke = isSelWk ? "rgba(255, 255, 255, 0.96)" : "rgba(255, 255, 255, 0.88)";
+    const dashStroke = isSelWk ? "#047857" : "#0D9488";
     const selectAttr =
       isEditing && subTool === "walkways"
         ? `data-walkway-select="${wIdx}" style="cursor:pointer"`
         : "";
     html += `
       <g ${selectAttr}>
-        <polyline points="${ptsStr}" fill="none" stroke="${haloStroke}" stroke-width="${
-      isSelWk ? 2.15 : 1.55
+        <polyline points="${ptsStr}" fill="none" stroke="${casingStroke}" stroke-width="${
+      isSelWk ? 1.55 : 1.24
     }" stroke-linecap="round" stroke-linejoin="round"/>
         <polyline points="${ptsStr}" fill="none" stroke="${dashStroke}" stroke-width="${
-      isSelWk ? 0.62 : 0.46
-    }" stroke-dasharray="1.05,0.85" stroke-linecap="round" stroke-linejoin="round"/>
+      isSelWk ? 0.72 : 0.58
+    }" stroke-dasharray="0.22,1.06" stroke-linecap="round" stroke-linejoin="round"/>
       </g>
     `;
 
     if (isEditing && subTool === "walkways") {
-      for (let i = 0; i < ptsArr.length - 1; i++) {
-        const mxW = +((ptsArr[i][0] + ptsArr[i + 1][0]) / 2).toFixed(2);
-        const myW = +((ptsArr[i][1] + ptsArr[i + 1][1]) / 2).toFixed(2);
-        const mr = +(0.90 * invScale).toFixed(2);
-        html += `
-          <g class="road-mid-handle" data-drag-kind="walkway-mid" data-walkway-idx="${wIdx}" data-seg-idx="${i}">
-            <circle cx="${mxW}" cy="${myW}" r="${mr}" fill="#FFFFFF" stroke="#10B981" stroke-width="${(
-          0.30 * invScale
-        ).toFixed(2)}" opacity="${isSelWk ? 0.96 : 0.68}"/>
-            <text x="${mxW}" y="${(myW + 0.35 * invScale).toFixed(2)}" font-size="${(
-          1.10 * invScale
-        ).toFixed(2)}" fill="#059669" font-weight="700" text-anchor="middle">＋</text>
-          </g>
-        `;
+      if (isSelWk) {
+        for (let i = 0; i < ptsArr.length - 1; i++) {
+          const mxW = +((ptsArr[i][0] + ptsArr[i + 1][0]) / 2).toFixed(2);
+          const myW = +((ptsArr[i][1] + ptsArr[i + 1][1]) / 2).toFixed(2);
+          const mr = +(0.86 * invScale).toFixed(2);
+          html += `
+            <g class="road-mid-handle" data-drag-kind="walkway-mid" data-walkway-idx="${wIdx}" data-seg-idx="${i}">
+              <circle cx="${mxW}" cy="${myW}" r="${mr}" fill="#FFFFFF" stroke="#10B981" stroke-width="${(
+            0.30 * invScale
+          ).toFixed(2)}" opacity="0.95"/>
+              <text x="${mxW}" y="${(myW + 0.34 * invScale).toFixed(2)}" font-size="${(
+            1.05 * invScale
+          ).toFixed(2)}" fill="#059669" font-weight="700" text-anchor="middle">＋</text>
+            </g>
+          `;
+        }
       }
       ptsArr.forEach(([vx, vy], pIdx) => {
         const isSelPt = isSelWk && pIdx === state.siteMap.selectedWalkwayPtIdx;
@@ -9804,11 +9878,12 @@ function renderAbstractSvgMap(data) {
 
     const effSt = sp.effective_status || sp.status || "FREE";
     const obsType = sp.obstacle_type || "none";
-    let fill = "#24B83B";
+    const isElasticStrip = sp.spot_type === "elastic_strip";
+    let fill = "#10B981";
     if (effSt === "FREE" && obsType === "movable") fill = "#0D9488";
     else if (effSt === "FREE" && obsType === "pedestrian") fill = "#0284C7";
-    else if (effSt === "OCCUPIED") fill = "#F03226";
-    else if (effSt === "BLOCKED") fill = "#F58A00";
+    else if (effSt === "OCCUPIED") fill = "#64748B";
+    else if (effSt === "BLOCKED") fill = "#D97706";
     else if (effSt === "UNKNOWN") fill = "#64748B";
 
     const isRecZone =
@@ -9827,7 +9902,7 @@ function renderAbstractSvgMap(data) {
 
     const isUnassigned = !sp.camera_id || sp.camera_id === "UNASSIGNED";
     const statusCn = isUnassigned
-      ? "待接入摄像头(规划态)"
+      ? "待接入摄像头(规划蓝图态)"
       : effSt === "FREE" && obsType === "movable"
       ? "可移轻物(可停)"
       : effSt === "FREE" && obsType === "pedestrian"
@@ -9841,7 +9916,7 @@ function renderAbstractSvgMap(data) {
       : "待抓拍/离线";
 
     if (isUnassigned) {
-      fill = "#475569";
+      fill = isElasticStrip ? "rgba(13, 148, 136, 0.20)" : "rgba(37, 99, 235, 0.18)";
     }
 
     const spTags = Array.isArray(sp.tags) ? sp.tags : [];
@@ -9887,15 +9962,23 @@ function renderAbstractSvgMap(data) {
     const outerStroke = isSelSpot || isTagPopSel
       ? "#0071E3"
       : isSelGroup
-      ? "rgba(0, 113, 227, 0.85)"
+      ? "rgba(0, 113, 227, 0.88)"
       : isEvSpot
       ? "#059669"
       : isUnassigned
-      ? "#F59E0B"
-      : "rgba(15, 23, 42, 0.36)";
-    const outerStrokeW = isSelSpot || isTagPopSel ? 0.38 : isSelGroup ? 0.28 : isEvSpot ? 0.28 : isUnassigned ? 0.26 : 0.20;
-    const outerDash = isUnassigned && !isSelSpot && !isTagPopSel ? `stroke-dasharray="0.65,0.4"` : "";
+      ? isElasticStrip
+        ? "#0D9488"
+        : "#2563EB"
+      : "rgba(15, 23, 42, 0.32)";
+    const outerStrokeW = isSelSpot || isTagPopSel ? 0.36 : isSelGroup ? 0.28 : isUnassigned ? 0.26 : 0.18;
+    const outerDash = isElasticStrip
+      ? `stroke-dasharray="0.85,0.48"`
+      : isUnassigned && !isSelSpot && !isTagPopSel
+      ? `stroke-dasharray="0.62,0.36"`
+      : "";
     const dimOpacityAttr = !filterMatched ? `opacity="0.22"` : "";
+    const stallRx = isElasticStrip ? Math.min(1.05, h * 0.45).toFixed(2) : "0.38";
+    const lblTextColor = isUnassigned ? (isElasticStrip ? "#0F766E" : "#1E3A8A") : "#FFFFFF";
 
     html += `<g transform="translate(${sx.toFixed(2)} ${sy.toFixed(2)}) rotate(${angle.toFixed(
       1
@@ -9921,76 +10004,70 @@ function renderAbstractSvgMap(data) {
       )}" rx="0.65" fill="rgba(40, 205, 65, 0.28)" stroke="#28CD41" stroke-width="0.30"/>`;
     }
 
-    // Crisp stall rectangle with high-contrast keyline + subtle inner white rim
+    // Crisp architectural stall / curb bay
     html += `
       <rect x="${(-w / 2).toFixed(2)}" y="${(-h / 2).toFixed(2)}" width="${w.toFixed(
       2
-    )}" height="${h.toFixed(2)}" rx="0.36"
+    )}" height="${h.toFixed(2)}" rx="${stallRx}"
             fill="${fill}" stroke="${outerStroke}" stroke-width="${outerStrokeW}" ${outerDash}/>
-      <rect x="${(-w / 2 + 0.14).toFixed(2)}" y="${(-h / 2 + 0.14).toFixed(2)}" width="${Math.max(
-      0.2,
-      w - 0.28
-    ).toFixed(2)}" height="${Math.max(0.2, h - 0.28).toFixed(2)}" rx="0.26"
-            fill="none" stroke="rgba(255,255,255,0.72)" stroke-width="0.14"/>
+      ${
+        !isUnassigned && !isElasticStrip
+          ? `<rect x="${(-w / 2 + 0.14).toFixed(2)}" y="${(-h / 2 + 0.14).toFixed(2)}" width="${Math.max(
+              0.2,
+              w - 0.28
+            ).toFixed(2)}" height="${Math.max(0.2, h - 0.28).toFixed(2)}" rx="0.26"
+                  fill="none" stroke="rgba(255,255,255,0.62)" stroke-width="0.12"/>`
+          : ""
+      }
     `;
 
-    // Top-down vehicle model silhouette + orientation nose indicator
-    if (sp.spot_type === "elastic_strip") {
-      const cap = Math.max(2, Number(sp.capacity || 3));
-      for (let k = 1; k < cap; k++) {
-        const divX = -w / 2 + (w * k) / cap;
-        html += `<line x1="${divX.toFixed(2)}" y1="${(-h * 0.38).toFixed(
+    // Vehicle silhouette: Unlined Curb Zone (`elastic_strip`) shows soft ghost cars; Lined Stall shows crisp nose mark
+    if (isElasticStrip) {
+      const cap = Math.max(1, Math.min(12, Number(sp.capacity || 3)));
+      const slotSpan = w / cap;
+      const carW = Math.min(2.6, slotSpan * 0.68);
+      const carH = Math.min(1.25, h * 0.54);
+      const ghostStroke = isUnassigned ? "rgba(13,148,136,0.45)" : "rgba(255,255,255,0.48)";
+      for (let k = 0; k < cap; k++) {
+        const cxCar = -w / 2 + slotSpan * (k + 0.5);
+        html += `<rect x="${(cxCar - carW / 2).toFixed(2)}" y="${(-carH / 2).toFixed(
           2
-        )}" x2="${divX.toFixed(2)}" y2="${(h * 0.38).toFixed(
+        )}" width="${carW.toFixed(2)}" height="${carH.toFixed(2)}" rx="${(carH * 0.32).toFixed(
           2
-        )}" stroke="rgba(255,255,255,0.62)" stroke-width="0.18" stroke-dasharray="0.45,0.35"/>`;
+        )}" fill="none" stroke="${ghostStroke}" stroke-width="0.14" stroke-dasharray="0.4,0.28"/>`;
       }
     } else if (w > h * 1.22) {
-      // Horizontal / Parallel Car Silhouette (nose pointing +X right along driving direction)
-      const cw = w * 0.76;
-      const ch = h * 0.68;
-      html += `
-        <rect x="${(-cw / 2).toFixed(2)}" y="${(-ch / 2).toFixed(2)}" width="${cw.toFixed(
+      const noseCol = isUnassigned ? "rgba(37,99,235,0.75)" : "rgba(255,255,255,0.85)";
+      if (effSt === "OCCUPIED" && !isUnassigned) {
+        const cw = w * 0.74;
+        const ch = h * 0.64;
+        html += `<rect x="${(-cw / 2).toFixed(2)}" y="${(-ch / 2).toFixed(2)}" width="${cw.toFixed(
+          2
+        )}" height="${ch.toFixed(2)}" rx="${(ch * 0.3).toFixed(
+          2
+        )}" fill="rgba(255,255,255,0.22)" stroke="rgba(255,255,255,0.65)" stroke-width="0.12"/>`;
+      }
+      html += `<line x1="${(w / 2 - 0.30).toFixed(2)}" y1="${(-h * 0.25).toFixed(
         2
-      )}" height="${ch.toFixed(2)}" rx="${(ch * 0.28).toFixed(
+      )}" x2="${(w / 2 - 0.30).toFixed(2)}" y2="${(h * 0.25).toFixed(
         2
-      )}" fill="rgba(255,255,255,0.16)" stroke="rgba(255,255,255,0.58)" stroke-width="0.13"/>
-        <polygon points="${(cw * 0.10).toFixed(2)},${(-ch * 0.36).toFixed(2)} ${(
-        cw * 0.32
-      ).toFixed(2)},${(-ch * 0.28).toFixed(2)} ${(cw * 0.32).toFixed(2)},${(
-        ch * 0.28
-      ).toFixed(2)} ${(cw * 0.10).toFixed(2)},${(ch * 0.36).toFixed(
-        2
-      )}" fill="rgba(255,255,255,0.34)"/>
-        <line x1="${(w / 2 - 0.34).toFixed(2)}" y1="${(-h * 0.26).toFixed(
-        2
-      )}" x2="${(w / 2 - 0.34).toFixed(2)}" y2="${(h * 0.26).toFixed(
-        2
-      )}" stroke="rgba(255,255,255,0.88)" stroke-width="0.20" stroke-linecap="round"/>
-      `;
+      )}" stroke="${noseCol}" stroke-width="0.20" stroke-linecap="round"/>`;
     } else {
-      // Vertical / Angled Car Silhouette (nose pointing -Y top edge)
-      const cw = w * 0.70;
-      const ch = h * 0.76;
-      html += `
-        <rect x="${(-cw / 2).toFixed(2)}" y="${(-ch / 2).toFixed(2)}" width="${cw.toFixed(
+      const noseCol = isUnassigned ? "rgba(37,99,235,0.75)" : "rgba(255,255,255,0.85)";
+      if (effSt === "OCCUPIED" && !isUnassigned) {
+        const cw = w * 0.66;
+        const ch = h * 0.74;
+        html += `<rect x="${(-cw / 2).toFixed(2)}" y="${(-ch / 2).toFixed(2)}" width="${cw.toFixed(
+          2
+        )}" height="${ch.toFixed(2)}" rx="${(cw * 0.3).toFixed(
+          2
+        )}" fill="rgba(255,255,255,0.22)" stroke="rgba(255,255,255,0.65)" stroke-width="0.12"/>`;
+      }
+      html += `<line x1="${(-w * 0.26).toFixed(2)}" y1="${(-h / 2 + 0.32).toFixed(
         2
-      )}" height="${ch.toFixed(2)}" rx="${(cw * 0.28).toFixed(
+      )}" x2="${(w * 0.26).toFixed(2)}" y2="${(-h / 2 + 0.32).toFixed(
         2
-      )}" fill="rgba(255,255,255,0.16)" stroke="rgba(255,255,255,0.58)" stroke-width="0.13"/>
-        <polygon points="${(-cw * 0.36).toFixed(2)},${(-ch * 0.10).toFixed(2)} ${(
-        cw * 0.36
-      ).toFixed(2)},${(-ch * 0.10).toFixed(2)} ${(cw * 0.28).toFixed(2)},${(
-        -ch * 0.32
-      ).toFixed(2)} ${(-cw * 0.28).toFixed(2)},${(-ch * 0.32).toFixed(
-        2
-      )}" fill="rgba(255,255,255,0.34)"/>
-        <line x1="${(-w * 0.28).toFixed(2)}" y1="${(-h / 2 + 0.36).toFixed(
-        2
-      )}" x2="${(w * 0.28).toFixed(2)}" y2="${(-h / 2 + 0.36).toFixed(
-        2
-      )}" stroke="rgba(255,255,255,0.88)" stroke-width="0.20" stroke-linecap="round"/>
-      `;
+      )}" stroke="${noseCol}" stroke-width="0.20" stroke-linecap="round"/>`;
     }
 
     if (sp.pending_status) {
@@ -10001,20 +10078,32 @@ function renderAbstractSvgMap(data) {
       )}" rx="0.45" fill="none" stroke="#5856D6" stroke-width="0.34" stroke-dasharray="0.65,0.42"/>`;
     }
 
-    // Upright stall label
+    // Upright stall / curb-zone label (auto-flipped 180° when upside-down!)
     const minDim = Math.min(w, h);
-    if (sp.spot_type === "elastic_strip") {
-      const lblTxt = `${sp.label || "顺停"} 余${sp.free_units ?? 0}/${sp.capacity || 1}`;
-      html += `<text x="0" y="0.42" font-size="1.15" fill="#FFFFFF" font-weight="700" text-anchor="middle">${escapeHtml(
+    if (isElasticStrip) {
+      const capN = Math.max(1, Number(sp.capacity || 1));
+      const lblTxt = isUnassigned
+        ? `顺停 · 约${capN}辆`
+        : `顺停 余${sp.free_units ?? 0}/${capN}`;
+      const flipRot = Math.abs(angle) > 90 ? 180 : 0;
+      const pillW = Math.min(w - 0.4, Math.max(4.6, lblTxt.length * 0.92 + 1.1));
+      html += `<g transform="rotate(${flipRot})" pointer-events="none">
+        <rect x="${(-pillW / 2).toFixed(2)}" y="-0.72" width="${pillW.toFixed(
+        2
+      )}" height="1.44" rx="0.72" fill="${
+        isUnassigned ? "rgba(255,255,255,0.90)" : "rgba(15,23,42,0.56)"
+      }"/>
+        <text x="0" y="0.34" font-size="0.92" fill="${lblTextColor}" font-weight="700" text-anchor="middle">${escapeHtml(
         lblTxt
-      )}</text>`;
+      )}</text>
+      </g>`;
     } else if (minDim >= 1.1) {
       const shortLbl = shortenSpotLabel(sp.label, idx);
-      const fontSz = Math.min(1.18, Math.max(0.82, minDim * 0.56)).toFixed(2);
-      html += `<g transform="rotate(${(-angle).toFixed(1)})">
+      const fontSz = Math.min(1.04, Math.max(0.76, minDim * 0.48)).toFixed(2);
+      html += `<g transform="rotate(${(-angle).toFixed(1)})" pointer-events="none">
         <text x="0" y="${(Number(fontSz) * 0.35).toFixed(
           2
-        )}" font-size="${fontSz}" fill="#FFFFFF" font-weight="700" text-anchor="middle">${escapeHtml(
+        )}" font-size="${fontSz}" fill="${lblTextColor}" font-weight="700" text-anchor="middle">${escapeHtml(
         shortLbl
       )}</text>
       </g>`;
@@ -10947,8 +11036,22 @@ function updateSpotPlacePreviewDom(
   }
 
   items.forEach((it, idx) => {
-    const { wx, wy, w, h, angle } = it;
+    const { wx, wy, w, h, angle, isElastic, capacity } = it;
     const isParallel = w > h * 1.2;
+    if (isElastic) {
+      const rxEl = Math.min(1.05, h * 0.45).toFixed(2);
+      const flipEl = Math.abs(angle) > 90 ? 180 : 0;
+      markup += `
+        <g transform="translate(${wx.toFixed(2)}, ${wy.toFixed(2)}) rotate(${angle.toFixed(1)})" opacity="0.92">
+          <rect x="${(-w / 2).toFixed(2)}" y="${(-h / 2).toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" rx="${rxEl}"
+                fill="rgba(13, 148, 136, 0.22)" stroke="#0D9488" stroke-width="${(0.36 * invScale).toFixed(2)}" stroke-dasharray="${(0.85 * invScale).toFixed(2)},${(0.48 * invScale).toFixed(2)}"/>
+          <g transform="rotate(${flipEl})">
+            <text x="0" y="${(0.35 * invScale).toFixed(2)}" font-size="${(0.95 * invScale).toFixed(2)}" fill="#0F766E" font-weight="800" text-anchor="middle">无划线顺停 · 约${capacity || 1}辆</text>
+          </g>
+        </g>
+      `;
+      return;
+    }
     const nose = isParallel
       ? `<line x1="${(w * 0.36).toFixed(2)}" y1="${(-h * 0.34).toFixed(2)}" x2="${(
           w * 0.36
@@ -10969,15 +11072,15 @@ function updateSpotPlacePreviewDom(
       2
     )}" width="${w.toFixed(2)}" height="${h.toFixed(
       2
-    )}" rx="0.4" fill="rgba(16, 185, 129, 0.24)" stroke="#059669" stroke-width="${(
-      0.36 * invScale
-    ).toFixed(2)}" stroke-dasharray="${(0.7 * invScale).toFixed(2)},${(
-      0.45 * invScale
+    )}" rx="0.4" fill="rgba(37, 99, 235, 0.20)" stroke="#2563EB" stroke-width="${(
+      0.34 * invScale
+    ).toFixed(2)}" stroke-dasharray="${(0.68 * invScale).toFixed(2)},${(
+      0.42 * invScale
     ).toFixed(2)}"/>
         ${nose}
         <text x="0" y="${(0.35 * invScale).toFixed(2)}" font-size="${(
-      Math.min(w, h) * 0.45
-    ).toFixed(2)}" fill="#065F46" font-weight="800" text-anchor="middle">${numTxt}</text>
+      Math.min(w, h) * 0.42
+    ).toFixed(2)}" fill="#1E3A8A" font-weight="800" text-anchor="middle">${numTxt}</text>
       </g>
     `;
   });
@@ -10987,10 +11090,13 @@ function updateSpotPlacePreviewDom(
     sourceMode === "routes"
       ? items[0]?.cfg?.parsed?.code || items[0]?.cfg?.rawCode || allocateNextGroupCode()
       : allocateNextGroupCode();
+  const badgeCaption = items[0]?.isElastic
+    ? `${nextGroupLbl} · 顺停约 ${items[0].capacity || 1} 辆`
+    : `新组 ${nextGroupLbl} · ${items.length} 位`;
   const minPreviewY = Math.min(...items.map((it) => it.wy - Math.max(it.w, it.h) * 0.6));
   const avgPreviewX = items.reduce((s, it) => s + it.wx, 0) / items.length;
   const badgeY = Math.max(2.2, minPreviewY - 1.55 * invScale);
-  const badgeW = 9.4 * invScale;
+  const badgeW = Math.max(9.4, badgeCaption.length * 1.05 + 1.8) * invScale;
   const badgeH = 1.95 * invScale;
   markup += `
     <g pointer-events="none">
@@ -10998,16 +11104,16 @@ function updateSpotPlacePreviewDom(
     badgeY - badgeH / 2
   ).toFixed(2)}" width="${badgeW.toFixed(2)}" height="${badgeH.toFixed(2)}" rx="${(
     0.85 * invScale
-  ).toFixed(2)}" fill="#059669" stroke="#FFFFFF" stroke-width="${(0.24 * invScale).toFixed(
+  ).toFixed(2)}" fill="${items[0]?.isElastic ? "#0D9488" : "#2563EB"}" stroke="#FFFFFF" stroke-width="${(0.24 * invScale).toFixed(
     2
   )}"/>
       <text x="${avgPreviewX.toFixed(2)}" y="${(badgeY + 0.38 * invScale).toFixed(
     2
-  )}" font-size="${(1.06 * invScale).toFixed(
+  )}" font-size="${(1.02 * invScale).toFixed(
     2
-  )}" fill="#FFFFFF" font-weight="800" text-anchor="middle">新组 ${escapeHtml(
-    nextGroupLbl
-  )} · ${items.length} 辆</text>
+  )}" fill="#FFFFFF" font-weight="800" text-anchor="middle">${escapeHtml(
+    badgeCaption
+  )}</text>
     </g>
   `;
 
@@ -19754,6 +19860,27 @@ function initMultiDeviceSimulatorAndShareModals() {
     const txt = document.getElementById("shareGroupCopyText")?.value || "";
     await navigator.clipboard?.writeText(txt).catch(() => {});
     showAppleToast("✅ 已复制业主群公告文案，可直接粘贴至微信群");
+  });
+
+  // Keyboard shortcut `F` toggles Fullscreen Studio in Edit Mode, and `Esc` exits Fullscreen cleanly
+  window.addEventListener("keydown", (ev) => {
+    if (!state.siteMap?.editMode) return;
+    const tag = (ev.target?.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || ev.target?.isContentEditable) {
+      return;
+    }
+    if ((ev.key === "f" || ev.key === "F") && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+      ev.preventDefault();
+      document.getElementById("btnMapStudioFullscreen")?.click();
+    } else if (
+      ev.key === "Escape" &&
+      document.body.classList.contains("map-studio-fullscreen") &&
+      !state.siteMap.placeMode &&
+      !state.siteMap.drawingRoad &&
+      !state.siteMap.drawingWalkway
+    ) {
+      document.getElementById("btnMapStudioFullscreen")?.click();
+    }
   });
 }
 

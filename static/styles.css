@@ -241,7 +241,8 @@ body {
 
 body.studio-wide .page-shell,
 body.studio-wide .header-inner {
-  max-width: min(1900px, 98.5vw);
+  width: 100%;
+  max-width: min(2880px, 99vw);
 }
 
 .tab-panel {
@@ -628,7 +629,7 @@ input:focus, select:focus {
 
 .sw-free { background: var(--apple-green); }
 .sw-movable { background: #0D9488; }
-.sw-occupied { background: var(--apple-red); }
+.sw-occupied { background: #64748B; }
 .sw-blocked { background: var(--apple-amber); }
 .sw-unknown { background: #94A3B8; }
 .sw-pending { background: var(--apple-indigo); }
@@ -2334,7 +2335,7 @@ input:focus, select:focus {
 #communitySvg,
 #communityRefSvg {
   width: 100%;
-  height: clamp(480px, 62vh, 630px);
+  height: clamp(460px, calc(100dvh - 285px), 980px);
   display: block;
   user-select: none;
   touch-action: none;
@@ -2342,7 +2343,7 @@ input:focus, select:focus {
 
 .site-map-frame.editing #communitySvg,
 .map-split-stage.is-editing #communityRefSvg {
-  height: clamp(510px, 65vh, 660px);
+  height: clamp(490px, calc(100dvh - 195px), 1180px);
 }
 
 #siteMapRefFrame {
@@ -2359,12 +2360,12 @@ input:focus, select:focus {
 .map-edit-sidebar {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  background: linear-gradient(180deg, #F8FAFC 0%, #FFFFFF 100%);
-  border: 1px solid rgba(0, 113, 227, 0.22);
+  gap: 8px;
+  background: var(--surface-subtle);
+  border: 1px solid rgba(0, 113, 227, 0.20);
   border-radius: 16px;
-  padding: 11px;
-  max-height: clamp(548px, 69vh, 704px);
+  padding: 10px;
+  max-height: clamp(520px, calc(100dvh - 165px), 1220px);
   overflow-y: auto;
   box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
 }
@@ -7125,7 +7126,190 @@ input:focus, select:focus {
   cursor: pointer;
 }
 
-/* Built-in Multi-Device WYSIWYG Simulator Modal */
+/* ==================== WIDESCREEN, MULTI-WINDOW & FIGMA STUDIO REFINEMENTS ==================== */
+body.map-editing-active .page-shell {
+  padding-top: 10px;
+  padding-bottom: 16px;
+}
+
+body.map-editing-active #driverBentoGrid {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+
+body.map-editing-active #driverGuidanceCard,
+body.map-editing-active #spotTagFilterBar,
+body.map-editing-active #siteMapStudioCard > .card-head {
+  display: none !important;
+}
+
+body.map-editing-active #siteMapStudioCard {
+  padding: 12px 14px 14px;
+}
+
+/* Immersive 100% Window Fullscreen Studio Mode (F key or button) */
+body.map-studio-fullscreen {
+  overflow: hidden;
+}
+
+body.map-studio-fullscreen .glass-header {
+  display: none !important;
+}
+
+body.map-studio-fullscreen #siteMapStudioCard {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  border-radius: 0;
+  border: none;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-canvas);
+}
+
+body.map-studio-fullscreen #mapWorkspaceBody {
+  flex: 1;
+  min-height: 0;
+  margin-bottom: 0;
+}
+
+body.map-studio-fullscreen #communitySvg,
+body.map-studio-fullscreen #communityRefSvg {
+  height: calc(100dvh - 118px) !important;
+}
+
+body.map-studio-fullscreen .map-edit-sidebar {
+  max-height: calc(100dvh - 84px) !important;
+}
+
+/* Fix collapsed left rail badge wrapping */
+.rail-free-badge {
+  white-space: nowrap;
+  font-size: 10.5px;
+  padding: 3px 5px;
+}
+
+/* Clean 2-Mode Spot Count Segmented Switch & Conditional Stepper */
+.palette-group-caption {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-tertiary);
+  letter-spacing: 0.01em;
+  margin-top: 1px;
+}
+
+.vmodel-chip.vmodel-chip-elastic {
+  border-style: dashed;
+  border-color: rgba(13, 148, 136, 0.45);
+  background: rgba(13, 148, 136, 0.06);
+}
+
+.vmodel-chip.vmodel-chip-elastic.active {
+  border-style: solid;
+  border-color: #0D9488;
+  background: rgba(13, 148, 136, 0.14);
+  color: #0F766E;
+  box-shadow: 0 0 0 2px rgba(13, 148, 136, 0.18);
+}
+
+.spot-count-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.spot-count-seg {
+  display: inline-flex;
+  flex: 1;
+  background: rgba(118, 118, 128, 0.12);
+  padding: 2px;
+  border-radius: 8.5px;
+  gap: 2px;
+}
+
+.spot-count-seg .spot-count-pill {
+  flex: 1;
+  height: 27px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.spot-count-seg .spot-count-pill.active {
+  background: var(--surface);
+  color: var(--apple-blue);
+  font-weight: 700;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.10);
+}
+
+.spot-fixed-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.stepper-mini-btn {
+  width: 26px;
+  height: 27px;
+  border-radius: 7px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.stepper-mini-btn:hover {
+  border-color: var(--apple-blue);
+  color: var(--apple-blue);
+}
+
+/* Multi-Window & Multi-Device Adaptive Studio Breakpoints */
+@media (min-width: 1800px) {
+  .map-workspace-lr.with-sidebar {
+    grid-template-columns: minmax(0, 1fr) 316px;
+    gap: 14px;
+  }
+  .map-split-stage.is-split {
+    gap: 14px;
+  }
+}
+
+@media (max-width: 1180px) {
+  .map-workspace-lr.with-sidebar {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  .map-edit-sidebar {
+    max-height: none;
+    overflow: visible;
+  }
+  .map-edit-sidebar .map-studio-inspector {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 10px;
+  }
+}
+
+@media (max-width: 860px) {
+  .map-split-stage.is-split {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  #communitySvg,
+  #communityRefSvg {
+    height: clamp(340px, 52dvh, 520px) !important;
+  }
+}
+
 .cp-sim-frame-wrap {
   display: flex;
   justify-content: center;

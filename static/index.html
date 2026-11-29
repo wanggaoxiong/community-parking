@@ -318,17 +318,41 @@
 
             <div class="map-studio-right">
               <button
+                id="btnUploadSiteMapInlineEdit"
+                class="btn-apple btn-apple-secondary btn-apple-xs"
+                type="button"
+                title="更换或重新上传小区原始平面底图"
+              >
+                🖼️ 换底图
+              </button>
+              <button
+                id="btnToggleMapBackdropEdit"
+                class="btn-apple btn-apple-secondary btn-apple-xs"
+                type="button"
+                title="一键切换右侧画布底图叠显或纯白矢量"
+              >
+                👁️ 底图
+              </button>
+              <button
+                id="btnMapStudioFullscreen"
+                class="btn-apple btn-apple-secondary btn-apple-xs"
+                type="button"
+                title="切换全窗口沉浸式大画布编辑模式（自适应超宽屏与笔记本，快捷键 F）"
+              >
+                ⛶ 沉浸全屏
+              </button>
+              <button
                 id="btnToggleInspectorDrawer"
                 class="btn-apple btn-apple-secondary btn-apple-xs"
                 type="button"
                 title="展开或收起右侧编辑属性侧栏"
               >
-                ◨ 属性侧栏
+                ◨ 属性栏
               </button>
               <button id="btnMapUndo" class="btn-apple btn-apple-secondary btn-apple-xs" type="button" disabled title="撤销 (Ctrl/⌘+Z)">↶ 撤销</button>
               <button id="btnMapRedo" class="btn-apple btn-apple-secondary btn-apple-xs" type="button" disabled title="重做 (Ctrl/⌘+Shift+Z)">↷ 重做</button>
               <button id="btnSaveMapLayout" class="btn-apple btn-apple-primary btn-apple-sm" type="button">保存平面图与路径</button>
-              <button id="btnCancelMapLayout" class="btn-apple btn-apple-ghost btn-apple-sm" type="button">取消</button>
+              <button id="btnCancelMapLayout" class="btn-apple btn-apple-ghost btn-apple-sm" type="button">完成退出</button>
             </div>
           </div>
 
@@ -432,57 +456,62 @@
               <div id="mapInspectorSpots" class="map-studio-inspector">
                 <div class="sidebar-sec">
                   <div class="sidebar-sec-head-row">
-                    <div class="sidebar-sec-title">1. 按组拖放车型（每批独立成组）</div>
-                    <button id="btnToggleSpotPlaceMode" class="place-mode-pill" type="button" title="开启后可在左原图或右态势图上按住拉线动态拖出多辆车，或单击落位新一组（Esc 退出）">
-                      🎯 拉线/点选摆组
+                    <div class="sidebar-sec-title">车位类型（划线分格 / 无划线顺停）</div>
+                    <button id="btnToggleSpotPlaceMode" class="place-mode-pill" type="button" title="开启后直接在图上按住拉线或点击落位（快捷键 Esc 退出）">
+                      🎯 拉线摆位
                     </button>
                   </div>
 
                   <div id="activeGroupWorkflowBar" class="group-workflow-bar">
-                    <span id="nextGroupHintBadge" class="group-workflow-badge">新拖入自动建独立新组，绝不串联旧组</span>
-                    <button id="btnFinishCurrentGroup" class="btn-apple btn-apple-primary btn-apple-xs btn-finish-group" type="button" title="锁定当前这组车并清空选框手柄，准备独立添加下一组车（快捷键 Enter）">
-                      ✓ 完成本组 · 再加一组
+                    <span id="nextGroupHintBadge" class="group-workflow-badge">每拉一线自动独立成组</span>
+                    <button id="btnFinishCurrentGroup" class="btn-apple btn-apple-primary btn-apple-xs btn-finish-group" type="button" title="锁定当前组并准备画下一组（快捷键 Enter）">
+                      ＋ 新建下一组
                     </button>
                   </div>
 
-                  <div id="vehicleModelPalette" class="vehicle-palette-grid" aria-label="拖拽式车辆模型库">
-                    <button type="button" class="vmodel-chip active" draggable="true" data-vmodel="sedan" title="按住直接拖到左原图或右态势图指定位置落位（按所选辆数一次生成独立一组；拖拽中可滚轮增减辆数）">
-                      <span class="vm-title">🚗 标准竖停 V</span>
-                      <small>1.9×3.5m · 按组拖入</small>
+                  <div class="palette-group-caption">有划线标准车位（自动分格）</div>
+                  <div id="vehicleModelPalette" class="vehicle-palette-grid" aria-label="车位类型模板库">
+                    <button type="button" class="vmodel-chip active" draggable="true" data-vmodel="sedan" title="标准垂直划线车位（2.5×5.0m 比例），支持拉线成排或拖入">
+                      <span class="vm-title">▯ 垂直标准位</span>
+                      <small>划线竖停</small>
                     </button>
-                    <button type="button" class="vmodel-chip" draggable="true" data-vmodel="parallel" title="横向侧方顺停位，按住直接拖到指定位置一次生成独立一组">
-                      <span class="vm-title">🚙 横向顺停 H</span>
-                      <small>3.8×1.9m · 按组拖入</small>
+                    <button type="button" class="vmodel-chip" draggable="true" data-vmodel="parallel" title="道路侧方划线顺停位，支持沿路拉线成排">
+                      <span class="vm-title">▭ 侧方顺停位</span>
+                      <small>划线横停</small>
                     </button>
-                    <button type="button" class="vmodel-chip" draggable="true" data-vmodel="suv" title="SUV / MPV 加宽车位模型，按住直接拖到指定位置一次生成独立一组">
-                      <span class="vm-title">🚐 SUV宽体位</span>
-                      <small>2.1×3.7m · 按组拖入</small>
+                    <button type="button" class="vmodel-chip" draggable="true" data-vmodel="suv" title="加宽 SUV / MPV 友好划线车位">
+                      <span class="vm-title">▯+ 宽体大车位</span>
+                      <small>SUV 加宽</small>
                     </button>
-                    <button type="button" class="vmodel-chip" draggable="true" data-vmodel="compact" title="转角紧凑迷你车位（大SUV寻位时自动过滤），按住直接拖到指定位置">
-                      <span class="vm-title">🏎️ 紧凑小车位</span>
-                      <small>1.6×2.9m · 按组拖入</small>
+                    <button type="button" class="vmodel-chip" draggable="true" data-vmodel="angled" title="45° 斜列式快速进出划线车位">
+                      <span class="vm-title">▱ 45° 斜列位</span>
+                      <small>斜向好倒库</small>
                     </button>
-                    <button type="button" class="vmodel-chip vmodel-chip-wide" draggable="true" data-vmodel="angled" title="45° 斜列式快速进出车位，按住直接拖到指定位置一次生成独立一组">
-                      <span class="vm-title">📐 45° 斜列快速进出车位</span>
-                      <small>斜停 45° · 按组拖入</small>
+                    <button type="button" class="vmodel-chip" draggable="true" data-vmodel="compact" title="转角或树旁紧凑小型划线车位（大SUV寻位时自动避开）">
+                      <span class="vm-title">▫ 紧凑小车位</span>
+                      <small>仅限小车</small>
+                    </button>
+                    <button type="button" class="vmodel-chip vmodel-chip-elastic" draggable="true" data-vmodel="elastic" title="小区路边/树下没有画分格白线的顺停长条区：按拉线总长度自动测算可停几辆车">
+                      <span class="vm-title">〰️ 无划线顺停区</span>
+                      <small>路沿弹性带</small>
                     </button>
                   </div>
 
-                  <div class="spot-count-selector" aria-label="一次拖动摆放的车辆数量">
+                  <div class="spot-count-selector" aria-label="拉线与车位数量模式">
                     <div class="spot-count-head">
-                      <span>一次拖放车辆数（拖入中滚轮可调）</span>
-                      <button id="btnFlipSpotPlaceDir" class="btn-apple btn-apple-secondary btn-apple-xs" type="button" title="摆放预览时翻转车头/延伸方向 (快捷键 R)">⇄ 换向(R)</button>
+                      <span>生成数量方式</span>
+                      <button id="btnFlipSpotPlaceDir" class="btn-apple btn-apple-secondary btn-apple-xs" type="button" title="翻转车头或排布方向 (快捷键 R)">⇄ 换向(R)</button>
                     </div>
-                    <div id="spotCountPills" class="spot-count-pills">
-                      <button type="button" class="spot-count-pill is-auto active" data-count-mode="auto" title="在画布上按住拖拉线段时，根据拖动长度实时自动增减本组车辆数（1→2→3...）">📏拉线定数</button>
-                      <button type="button" class="spot-count-pill" data-count-val="1" title="一次拖入 1 辆车">1</button>
-                      <button type="button" class="spot-count-pill" data-count-val="2" title="一次拖入 2 辆车（独立一组）">2</button>
-                      <button type="button" class="spot-count-pill" data-count-val="3" title="一次拖入 3 辆车（独立一组）">3</button>
-                      <button type="button" class="spot-count-pill" data-count-val="4" title="一次拖入 4 辆车（独立一组）">4</button>
-                      <button type="button" class="spot-count-pill" data-count-val="5" title="一次拖入 5 辆车（独立一组）">5</button>
-                      <button type="button" class="spot-count-pill" data-count-val="6" title="一次拖入 6 辆车（独立一组）">6</button>
-                      <button type="button" class="spot-count-pill" data-count-val="8" title="一次拖入 8 辆车（独立一组）">8</button>
-                      <input type="number" id="spotPlaceCountInput" class="map-mini-input spot-count-num" min="1" max="40" value="1" title="自定义一次拖入/摆放的车辆数量（1~40 辆）" />
+                    <div id="spotCountPills" class="spot-count-mode-bar">
+                      <div class="spot-count-seg">
+                        <button type="button" class="spot-count-pill is-auto active" data-count-mode="auto" title="在图上按住拉线多长，就自动生成对应数量的划线车位或测算顺停容量">📏 拉线定数</button>
+                        <button type="button" class="spot-count-pill" data-count-mode="fixed" title="每次固定生成指定数量的车位">🔢 固定数量</button>
+                      </div>
+                      <div id="spotFixedCountStepper" class="spot-fixed-stepper hidden">
+                        <button type="button" id="btnSpotCountMinus" class="stepper-mini-btn" aria-label="减少数量">−</button>
+                        <input type="number" id="spotPlaceCountInput" class="map-mini-input spot-count-num" min="1" max="40" value="4" title="指定生成的车位数（1~40）" />
+                        <button type="button" id="btnSpotCountPlus" class="stepper-mini-btn" aria-label="增加数量">＋</button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -651,6 +680,7 @@
                         <option value="suv">SUV宽</option>
                         <option value="compact">小车位</option>
                         <option value="angled">45°斜</option>
+                        <option value="elastic">无划线顺停</option>
                       </select>
                     </label>
                     <label class="sidebar-mini-field">

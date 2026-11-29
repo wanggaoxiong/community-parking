@@ -1012,7 +1012,7 @@
       return chevHtml;
     };
 
-    // 1. Unified 2F Vehicular Roads Layer
+    // 1. Unified 2F Vehicular Roads Layer (Apple Maps 3-Layer Road Deck)
     roads.forEach((r) => {
       const ptsArr = (r.points || []).map(([rx, ry]) => [px(rx), py(ry)]);
       if (ptsArr.length < 2) return;
@@ -1020,38 +1020,40 @@
       const rw = Math.max(1.8, Number(r.width || 4.4));
       const isTwoWay = r.one_way === false || r.direction === "twoway";
       const roadFillStroke = state.showBackdrop
-        ? "rgba(148, 163, 184, 0.38)"
+        ? "rgba(248, 250, 252, 0.76)"
         : "#E2E8F0";
-      const centerDashStroke = state.showBackdrop
-        ? "rgba(2, 132, 199, 0.62)"
-        : "rgba(14, 165, 233, 0.45)";
       html += `
         <g pointer-events="none">
+          <polyline points="${ptsStr}" fill="none" stroke="rgba(30, 41, 59, 0.22)"
+                    stroke-width="${(rw + 0.5).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>
           <polyline points="${ptsStr}" fill="none" stroke="${roadFillStroke}"
-                    stroke-width="${rw}" stroke-linecap="round" stroke-linejoin="round"/>
-          <polyline points="${ptsStr}" fill="none" stroke="${centerDashStroke}"
-                    stroke-width="0.40" stroke-dasharray="1.6,1.3"/>
+                    stroke-width="${rw.toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>
+          ${
+            isTwoWay
+              ? `<polyline points="${ptsStr}" fill="none" stroke="rgba(100, 116, 139, 0.36)" stroke-width="0.28" stroke-dasharray="1.4,1.4"/>`
+              : ""
+          }
           ${renderChevronAlongSegments(
             ptsArr,
-            "rgba(2, 132, 199, 0.80)",
-            0.92,
+            "rgba(3, 105, 161, 0.72)",
+            0.88,
             isTwoWay
           )}
         </g>
       `;
     });
 
-    // 2. 2F Courtyard Pedestrian Walkways Layer
+    // 2. 2F Courtyard Pedestrian Walkways Layer (Contrast White Halo + Emerald Dots)
     walkways.forEach((wk) => {
       const ptsArr = (wk.points || []).map(([wx, wy]) => [px(wx), py(wy)]);
       if (ptsArr.length < 2) return;
       const ptsStr = ptsArr.map(([x, y]) => `${x},${y}`).join(" ");
       html += `
         <g pointer-events="none">
-          <polyline points="${ptsStr}" fill="none" stroke="rgba(16, 185, 129, 0.16)"
-                    stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>
-          <polyline points="${ptsStr}" fill="none" stroke="#10B981"
-                    stroke-width="0.46" stroke-dasharray="1.05,0.85" stroke-linecap="round" stroke-linejoin="round"/>
+          <polyline points="${ptsStr}" fill="none" stroke="rgba(255, 255, 255, 0.88)"
+                    stroke-width="1.24" stroke-linecap="round" stroke-linejoin="round"/>
+          <polyline points="${ptsStr}" fill="none" stroke="#0D9488"
+                    stroke-width="0.58" stroke-dasharray="0.22,1.06" stroke-linecap="round" stroke-linejoin="round"/>
         </g>
       `;
     });
@@ -1291,12 +1293,14 @@
 
       const minDim = Math.min(w, h);
       if (sp.spot_type === "elastic_strip") {
-        const lblTxt = `${sp.label || "顺停"} 余${sp.free_units ?? 0}/${
-          sp.capacity || 1
-        }`;
-        html += `<text x="0" y="0.42" font-size="1.15" fill="#FFFFFF" font-weight="700" text-anchor="middle">${escapeHtml(
+        const capN = Math.max(1, Number(sp.capacity || 1));
+        const lblTxt = isUnassigned
+          ? `顺停·约${capN}辆`
+          : `顺停 余${sp.free_units ?? 0}/${capN}`;
+        const flipRot = Math.abs(angle) > 90 ? 180 : 0;
+        html += `<g transform="rotate(${flipRot})" pointer-events="none"><text x="0" y="0.38" font-size="0.96" fill="#FFFFFF" font-weight="700" text-anchor="middle">${escapeHtml(
           lblTxt
-        )}</text>`;
+        )}</text></g>`;
       } else if (minDim >= 1.1) {
         const shortLbl = shortenSpotLabel(sp.label, idx);
         const fontSz = Math.min(1.18, Math.max(0.82, minDim * 0.56)).toFixed(2);

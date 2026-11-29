@@ -8851,8 +8851,44 @@ class CommunityParkingSystemTests(unittest.TestCase):
 
         mob_css = (BASE_DIR / "static" / "mobile.css").read_text(encoding="utf-8")
         voice_css = (BASE_DIR / "static" / "voice.css").read_text(encoding="utf-8")
+        styles_css = (BASE_DIR / "static" / "styles.css").read_text(encoding="utf-8")
+        index_html = (BASE_DIR / "static" / "index.html").read_text(encoding="utf-8")
         self.assertNotIn("#f03226", mob_css)
         self.assertNotIn("#f03226", voice_css)
+        # HITL Regression Gate: Widescreen Studio, clean 2-segment count switch (no `data-count-val` number spam), and unlined `elastic` curb strip
+        self.assertNotIn("data-count-val=", index_html)
+        self.assertIn('data-vmodel="elastic"', index_html)
+        self.assertIn('id="spotFixedCountStepper"', index_html)
+        self.assertIn('id="btnMapStudioFullscreen"', index_html)
+        self.assertIn("body.map-editing-active", styles_css)
+        self.assertIn("body.map-studio-fullscreen", styles_css)
+        self.assertIn("min(2880px, 99vw)", styles_css)
+
+        # Verify long unlined roadside curb strip (`map_w > 28`) persists without clipping
+        self.db.apply_sitemap_layout(
+            spots_payload=[
+                {
+                    "spot_id": "SP_CURB_WIDE_TEST",
+                    "camera_id": "UNASSIGNED",
+                    "group_code": "CURB01",
+                    "zone_id": "Z_NORTH",
+                    "label": "顺停区",
+                    "spot_type": "elastic_strip",
+                    "capacity": 8,
+                    "map_x": 52.0,
+                    "map_y": 78.0,
+                    "map_w": 46.5,
+                    "map_h": 1.95,
+                    "map_angle": -150.0,
+                    "map_custom": 1,
+                }
+            ]
+        )
+        saved_curb = next(s for s in self.db.list_spots() if s["spot_id"] == "SP_CURB_WIDE_TEST")
+        self.assertEqual(saved_curb["spot_type"], "elastic_strip")
+        self.assertEqual(saved_curb["capacity"], 8)
+        self.assertAlmostEqual(float(saved_curb["map_w"]), 46.5, places=1)
+        self.db.apply_sitemap_layout(deleted_spot_ids=["SP_CURB_WIDE_TEST"])
 
         # --- Gate 2: Live `rental_window` Time Check & Personal Mobile Masking ---
         masked_meta = sanitize_spot_tag_meta_for_public(

@@ -14,6 +14,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/icon-192.png" />
   <title>邻里寻位 · 语音与快捷指令</title>
+  <link rel="stylesheet" href="/tokens.css?v=__ASSET_VER__" />
   <link rel="stylesheet" href="/voice.css?v=__ASSET_VER__" />
 </head>
 <body>
@@ -67,6 +68,9 @@
             <button id="vgSpeakBriefBtn" type="button" class="vg-speak-btn" aria-live="polite">
               🔊 播报
             </button>
+            <button id="vgPrefsToggleBtn" type="button" class="cp-prefs-toggle-btn" aria-expanded="false" title="展开/收起遍数、车型与方言偏好" aria-label="播报偏好设置">
+              ⚙️
+            </button>
           </div>
 
           <div id="vgManualUnitRow" class="vg-manual-unit-row hidden">
@@ -80,7 +84,7 @@
             <button id="vgApplyManualUnitBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm">确定</button>
           </div>
 
-          <div class="vg-sub-controls">
+          <div class="vg-sub-controls is-collapsed" id="vgSubControlsRow">
             <div class="vg-seg-group" id="vgRepeatSeg" role="radiogroup" aria-label="播报遍数">
               <button type="button" class="vg-seg-btn" data-repeat="1" role="radio" aria-checked="false">1遍</button>
               <button type="button" class="vg-seg-btn is-active" data-repeat="2" role="radio" aria-checked="true">2遍</button>
@@ -126,6 +130,13 @@
             <span id="vgAlternatives" class="vg-alt-inline"></span>
             <span class="vg-walk-pill" id="vgBriefWalk">🚶 --m</span>
           </div>
+          <div class="cp-trust-row" style="width:100%;">
+            <span class="cp-fresh-pill is-fresh" id="vgFreshnessPill">🟢 实时视觉核验</span>
+            <div style="display:inline-flex;align-items:center;gap:6px;margin-left:auto;">
+              <span class="cp-privacy-pill" title="所有视频帧仅在内存提取车位状态后毫秒级销毁，零原图落盘">🛡️ 零原图</span>
+              <button type="button" id="vgRerouteFullBtn" class="cp-reroute-btn" style="display:none;" title="现场发现该排已停满？一键切换备选车位并触发自动复核">↪️ 这排已满·换备选</button>
+            </div>
+          </div>
         </div>
 
         <!-- 实况页极简车主礼遇胶囊条（无在投计划时隐藏，零遮挡） -->
@@ -168,7 +179,10 @@
             <h2>智能语音寻位助手</h2>
             <p>基于实时余位、车型尺寸与步行路网互动解答</p>
           </div>
-          <span id="vgLlmBadge" class="vg-subtle-tag vg-tag-accent">大模型就绪</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span id="vgLlmBadge" class="vg-subtle-tag vg-tag-accent">大模型就绪</span>
+            <button type="button" id="vgAsrModeBtn" class="vg-chip" style="height:26px;font-size:11.5px;padding:0 9px;" title="点击切换语音识别引擎：混合双擎（本地极速+云端兜底） / 云端 gpt-4o-transcribe 高准识别">🎙️ 混合听写</button>
+          </div>
         </div>
 
         <div class="vg-quick-chips" id="vgQuickChipsRow">

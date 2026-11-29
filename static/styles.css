@@ -35,6 +35,27 @@
   --radius-pill: 980px;
 }
 
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg-canvas: #0B0F17;
+    --surface: #161B26;
+    --surface-subtle: #1E293B;
+    --surface-hover: #263349;
+    --hairline: rgba(148, 163, 184, 0.16);
+    --hairline-strong: rgba(148, 163, 184, 0.25);
+    --text-primary: #F8FAFC;
+    --text-secondary: #CBD5E1;
+    --text-tertiary: #94A3B8;
+    --apple-blue: #38BDF8;
+    --apple-blue-hover: #0EA5E9;
+    --apple-blue-tint: rgba(56, 189, 248, 0.16);
+    --apple-green-tint: rgba(16, 185, 129, 0.16);
+    --apple-red-tint: rgba(239, 68, 68, 0.16);
+    --apple-amber-tint: rgba(245, 158, 11, 0.16);
+    --apple-indigo-tint: rgba(99, 102, 241, 0.18);
+  }
+}
+
 * {
   box-sizing: border-box;
 }
@@ -54,7 +75,7 @@ body {
   position: sticky;
   top: 0;
   z-index: 40;
-  background: rgba(248, 248, 250, 0.88);
+  background: var(--cp-surface-glass, rgba(248, 248, 250, 0.88));
   backdrop-filter: saturate(180%) blur(24px);
   -webkit-backdrop-filter: saturate(180%) blur(24px);
   border-bottom: 1px solid var(--hairline-strong);
@@ -106,13 +127,23 @@ body {
   padding: 3px;
   border-radius: 11px;
   gap: 2px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.segmented-nav::-webkit-scrollbar {
+  display: none;
 }
 
 .tab-btn {
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  padding: 6px 16px;
+  padding: 7px 15px;
+  min-height: 36px;
+  white-space: nowrap;
+  flex-shrink: 0;
   border-radius: 8.5px;
   font-size: 13px;
   font-weight: 500;
@@ -6971,14 +7002,14 @@ input:focus, select:focus {
 }
 
 .ad-prev-tab.active {
-  background: #ffffff;
+  background: var(--surface);
   color: var(--text-primary);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
 }
 
 .ad-phone-frame {
   border-radius: 24px;
-  background: #eef2f6;
+  background: var(--surface-subtle);
   border: 4px solid #1e293b;
   padding: 12px;
   min-height: 390px;
@@ -6987,6 +7018,142 @@ input:focus, select:focus {
   gap: 10px;
   box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
 }
+
+/* ==================== WAVE 5 & 6: MULTI-DEVICE RESPONSIVE, SIMULATOR, STEPPER & UNDO TOAST ==================== */
+@media (max-width: 1024px) {
+  .bento-driver, .bento-calibrate, .bento-lab {
+    grid-template-columns: 1fr !important;
+  }
+  .header-inner {
+    padding: 10px 14px;
+  }
+  .page-shell {
+    padding: 14px 12px 36px;
+  }
+}
+
+@media (pointer: coarse) {
+  .tab-btn,
+  .btn,
+  select,
+  input[type="text"],
+  input[type="password"],
+  input[type="number"] {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 680px) {
+  .field-grid-2,
+  .field-grid-3 {
+    grid-template-columns: 1fr !important;
+  }
+  .telemetry-capsule {
+    display: none;
+  }
+}
+
+/* 5-Step Blank Workspace Guided Onboarding Stepper */
+.cp-setup-stepper {
+  margin: 0 0 16px;
+  padding: 14px 18px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid rgba(0, 113, 227, 0.25);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cp-stepper-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cp-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cp-step-pill.is-done {
+  border-color: rgba(16, 185, 129, 0.4);
+  background: var(--apple-green-tint);
+  color: #059669;
+}
+
+/* 3.5s Poka-Yoke Undo Toast */
+.cp-undo-toast {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1200;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.94);
+  color: #f8fafc;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(14px);
+}
+
+.cp-undo-toast button {
+  border: none;
+  border-radius: 999px;
+  padding: 5px 12px;
+  background: #38bdf8;
+  color: #0f172a;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+/* Built-in Multi-Device WYSIWYG Simulator Modal */
+.cp-sim-frame-wrap {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 14px;
+  background: var(--surface-subtle);
+  border-radius: 16px;
+  border: 1px solid var(--hairline);
+  overflow: auto;
+  min-height: 460px;
+}
+
+.cp-sim-device-bezel {
+  border-radius: 26px;
+  border: 6px solid #1e293b;
+  background: var(--bg-canvas);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
+  overflow: hidden;
+  transition: width 0.22s ease, height 0.22s ease;
+}
+
+.cp-sim-device-bezel iframe {
+  width: 100%;
+  height: 100%;
+  border: none;
+  display: block;
+}
+
 
 
 

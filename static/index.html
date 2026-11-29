@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="parking-frontend-version" content="20260420h" />
   <title>邻里停 · 社区公益智能寻位</title>
+  <link rel="stylesheet" href="/tokens.css?v=20260420h" />
   <link rel="stylesheet" href="/styles.css?v=20260420h" />
   <script>
     window.getEffectiveSpotStatusClient = window.getEffectiveSpotStatusClient || function (sp) {
@@ -71,6 +72,14 @@
           <span>净余 <strong id="statTotalFree" class="accent-green">-</strong>/<span id="statTotalCap">-</span></span>
         </div>
 
+        <button id="btnOpenMultiDeviceSim" class="model-pill-btn" type="button" title="一键同屏预览 PC / iPad / 手机竖屏 / 车载横屏 真实效果">
+          <span>📱 多端预览</span>
+        </button>
+
+        <button id="btnOpenShareCard" class="model-pill-btn" type="button" title="生成业主群通知文案、专属免输口令链接与物业巡逻端入口">
+          <span>🔗 业主分享</span>
+        </button>
+
         <button id="btnOpenModelModal" class="model-pill-btn" type="button">
           <span id="modelStatusDot" class="status-dot dot-idle"></span>
           <span id="modelStatusText">配置 Azure 模型</span>
@@ -83,6 +92,15 @@
   </header>
 
   <main class="page-shell">
+    <!-- 新建站点 5 步零指导开荒向导条（全部完成后可一键收起） -->
+    <section id="cpSetupStepperBanner" class="cp-setup-stepper hidden" aria-label="站点快速开通向导">
+      <div>
+        <strong style="font-size:13.5px;">🚀 新站点 5 步极速开通向导</strong>
+        <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">点击任意步骤即可直达对应配置页，零说明书完成上线</div>
+      </div>
+      <div class="cp-stepper-pills" id="cpStepperPills"></div>
+    </section>
+
     <!-- ==================== TAB 1: DRIVER GUIDANCE ==================== -->
     <section id="tab-driver" class="tab-panel active">
       <div class="bento-driver" id="driverBentoGrid">
@@ -1882,6 +1900,26 @@
             </div>
           </div>
 
+          <div class="field-grid-2" style="margin-top:8px;">
+            <div class="field">
+              <label for="vgCfgAsrMode">🎤 语音提问听写策略（本地 + 云端混合）</label>
+              <select id="vgCfgAsrMode">
+                <option value="hybrid" selected>混合双擎（本地极速优先 + 微信/弱网自动切 gpt-4o-transcribe）</option>
+                <option value="cloud">云端高准优先（全程调用 gpt-4o-transcribe，方言/地库降噪更准）</option>
+                <option value="browser">纯浏览器本地听写（零云端算力消耗）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="vgCfgAsrModel">云端语音转写模型 / Deployment 名称</label>
+              <input type="text" id="vgCfgAsrModel" value="gpt-4o-transcribe" placeholder="gpt-4o-transcribe 或 gpt-4o-mini-transcribe" />
+            </div>
+          </div>
+
+          <div class="field" style="margin-top:6px;">
+            <label for="vlmBackupEndpointUrl">⚡ 容灾备用模型节点 Base URL（选填 · 主节点 429/超时 0ms 自动切流，支持本地 Ollama）</label>
+            <input type="url" id="vlmBackupEndpointUrl" placeholder="例如 http://127.0.0.1:11434/v1 或备用 Azure Foundry / OpenAI 节点" />
+          </div>
+
           <div class="options-row" style="margin-top:8px;flex-direction:column;align-items:flex-start;gap:6px;">
             <label class="apple-check">
               <input type="checkbox" id="vgCfgClearAccessToken" />
@@ -2644,15 +2682,27 @@
             </div>
           </div>
 
-          <div class="options-row" style="margin-top:6px;gap:16px;">
-            <label class="apple-check">
-              <input type="checkbox" id="wsClearAccessTokenChk" />
-              清空业主/员工查看口令
-            </label>
-            <label class="apple-check">
-              <input type="checkbox" id="wsClearAdminTokenChk" />
-              清空物业管理口令
-            </label>
+          <div class="field-grid-2" style="margin-top:6px;">
+            <div class="field">
+              <label for="wsPatrolTokenInput">
+                🛡️ 一线保安巡逻端专属口令（选填 · 仅限清障与发应急通知） <span id="wsPatrolTokPill" class="saved-key-pill"></span>
+              </label>
+              <input type="text" id="wsPatrolTokenInput" style="-webkit-text-security:disc;" placeholder="留空不修改（保安扫码访问 /patrol 即可极简清障）" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="options-row" style="margin-top:22px;gap:14px;flex-wrap:wrap;">
+              <label class="apple-check">
+                <input type="checkbox" id="wsClearAccessTokenChk" />
+                清空业主口令
+              </label>
+              <label class="apple-check">
+                <input type="checkbox" id="wsClearPatrolTokenChk" />
+                清空巡逻口令
+              </label>
+              <label class="apple-check">
+                <input type="checkbox" id="wsClearAdminTokenChk" />
+                清空管理口令
+              </label>
+            </div>
           </div>
 
           <div id="wsExclusiveLinksBox" class="ws-links-bar">
@@ -3017,6 +3067,64 @@
       <div class="sheet-footer">
         <button id="btnCancelAdCampaignModal" class="btn-apple btn-apple-ghost" type="button">取消</button>
         <button id="btnSaveAdCampaignModal" class="btn-apple btn-apple-primary" type="button">保存并发布推广计划</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MULTI-DEVICE WYSIWYG SIMULATOR MODAL ==================== -->
+  <div id="multiDeviceSimModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="multiSimTitle">
+    <div id="multiDeviceSimBackdrop" class="modal-backdrop"></div>
+    <div class="modal-sheet" style="max-width:1320px;width:96vw;">
+      <div class="sheet-header">
+        <div>
+          <span class="eyebrow">所见即所得 · 多终端响应式与车载横屏真机验证</span>
+          <h2 id="multiSimTitle">多设备端实景模拟器（PC / iPad / 手机竖屏 / 车载横屏）</h2>
+        </div>
+        <button id="btnCloseMultiDeviceSim" class="icon-close-btn" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet-body" style="display:flex;flex-direction:column;gap:12px;">
+        <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;">
+          <div class="segmented-nav" id="simSurfaceTabs">
+            <button type="button" class="tab-btn active" data-sim-surface="18790">🗺️ :18790 车主平面图</button>
+            <button type="button" class="tab-btn" data-sim-surface="18791">🎙️ :18791 语音与快捷指令</button>
+            <button type="button" class="tab-btn" data-sim-surface="patrol">🛡️ /patrol 物业巡逻端</button>
+          </div>
+          <div class="segmented-nav" id="simDeviceTabs">
+            <button type="button" class="tab-btn active" data-w="390" data-h="760">📱 手机竖屏</button>
+            <button type="button" class="tab-btn" data-w="844" data-h="390">🚗 车载横屏</button>
+            <button type="button" class="tab-btn" data-w="860" data-h="640">📲 iPad 平板</button>
+            <button type="button" class="tab-btn" data-w="1200" data-h="680">💻 PC 宽屏</button>
+          </div>
+        </div>
+        <div class="cp-sim-frame-wrap">
+          <div id="simDeviceBezel" class="cp-sim-device-bezel" style="width:390px;height:760px;">
+            <iframe id="simPreviewIframe" title="多终端实时预览" src="about:blank"></iframe>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== RESIDENT & PATROL SHARE CARD MODAL ==================== -->
+  <div id="residentShareModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="shareCardTitle">
+    <div id="residentShareBackdrop" class="modal-backdrop"></div>
+    <div class="modal-sheet" style="max-width:640px;">
+      <div class="sheet-header">
+        <div>
+          <span class="eyebrow">零指导开箱即用 · 微信业主群公告与保安巡检入口</span>
+          <h2 id="shareCardTitle">一键生成业主群分享文案与多角色入口</h2>
+        </div>
+        <button id="btnCloseShareCard" class="icon-close-btn" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet-body" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="inset-group">
+          <h3 style="margin:0 0 6px;font-size:14px;">📢 业主微信群直接转发文案（已自动拼好当前站点地址）</h3>
+          <textarea id="shareGroupCopyText" rows="6" style="width:100%;border-radius:12px;padding:10px 12px;border:1px solid var(--hairline-strong);background:var(--surface-subtle);color:var(--text-primary);font-size:13px;line-height:1.55;"></textarea>
+          <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
+            <button type="button" id="btnCopyShareNotice" class="btn-apple btn-apple-primary btn-apple-sm">📋 一键复制群公告</button>
+            <a id="shareOpenPatrolLink" href="/patrol" target="_blank" rel="noopener" class="btn-apple btn-apple-tinted btn-apple-sm">🛡️ 打开物业保安手机巡检台 ↗</a>
+          </div>
+        </div>
       </div>
     </div>
   </div>

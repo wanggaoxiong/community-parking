@@ -15,6 +15,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/icon-192.png" />
   <title>邻里寻位 · 实时车位平面图</title>
+  <link rel="stylesheet" href="/tokens.css" />
   <link rel="stylesheet" href="/mobile.css" />
 </head>
 <body>
@@ -86,9 +87,18 @@
             </svg>
             <span>播报</span>
           </button>
+
+          <button
+            type="button"
+            id="btnMobPrefsToggle"
+            class="cp-prefs-toggle-btn"
+            aria-expanded="false"
+            title="展开/收起播报遍数与音色偏好"
+            aria-label="播报偏好设置"
+          >⚙️</button>
         </div>
 
-        <div class="m-broadcast-row">
+        <div class="m-broadcast-row is-collapsed" id="mobBroadcastRow">
           <div class="m-seg-group" id="repeatModeGroup" role="radiogroup" aria-label="播报遍数">
             <button type="button" class="m-seg-btn" data-repeat="1" role="radio" aria-checked="false">1 遍</button>
             <button type="button" class="m-seg-btn is-active" data-repeat="2" role="radio" aria-checked="true">2 遍</button>
@@ -141,6 +151,13 @@
         <div class="m-guide-sub">
           <span class="m-backup-line" id="recBackupText">点选目的地或轻触平面图楼栋即可切换寻位</span>
           <span class="m-voice-state" id="voiceStatusBadge">自动播报已开启</span>
+        </div>
+        <div class="cp-trust-row">
+          <span class="cp-fresh-pill is-fresh" id="mobFreshnessPill">🟢 实时视觉核验中</span>
+          <div style="display:inline-flex;align-items:center;gap:6px;margin-left:auto;">
+            <span class="cp-privacy-pill" id="mobPrivacyBadge" title="所有视频帧仅在内存提取车位状态后毫秒级销毁，零原图落盘">🛡️ 零原图落盘</span>
+            <button type="button" id="btnMobRerouteFull" class="cp-reroute-btn" hidden title="现场发现该排已停满？一键切换备选车位并触发自动复核">↪️ 这排已满·换备选</button>
+          </div>
         </div>
       </div>
 

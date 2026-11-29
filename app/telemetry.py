@@ -81,6 +81,7 @@ class SplitTelemetryStore:
         self._tls = threading.local()
         self._conn_gen = 0
         self._all_conns: set[sqlite3.Connection] = set()
+        self._write_ops_since_gc = 0
         self._init_schema()
 
     def _ws_id(self) -> str:
@@ -194,8 +195,26 @@ class SplitTelemetryStore:
                     resolved_at REAL,
                     resolution_note TEXT NOT NULL DEFAULT ''
                 );
+
+                CREATE INDEX IF NOT EXISTS idx_tel_biz_ws_ts ON telemetry_business_events (workspace_id, created_at);
+                CREATE INDEX IF NOT EXISTS idx_tel_reach_ws_ts ON telemetry_ops_reach (workspace_id, sent_at);
+                CREATE INDEX IF NOT EXISTS idx_tel_sys_ws_ts ON telemetry_system_logs (workspace_id, created_at);
+                CREATE INDEX IF NOT EXISTS idx_finops_ws_ts ON finops_cost_ledger (workspace_id, created_at);
                 """
             )
+
+    def maybe_run_ttl_gc(self, now_ts: Optional[float] = None) -> None:
+        with self._lock:
+            self._write_ops_since_gc += 1
+            if self._write_ops_since_gc < 500:
+                return
+            self._write_ops_since_gc = 0
+            now = float(now_ts if now_ts is not None else time.time())
+            with self._connect() as conn:
+                conn.execute("DELETE FROM telemetry_system_logs WHERE created_at < ?", (now - 14 * 86400.0,))
+                conn.execute("DELETE FROM telemetry_business_events WHERE created_at < ?", (now - 90 * 86400.0,))
+                conn.execute("DELETE FROM telemetry_ops_reach WHERE sent_at < ?", (now - 90 * 86400.0,))
+                conn.execute("DELETE FROM governance_tickets WHERE status = 'resolved' AND resolved_at < ?", (now - 30 * 86400.0,))
 
     # ------------------------------------------------------------------
     # Layer 1-4 Recording APIs
@@ -435,25 +454,17 @@ class SplitTelemetryStore:
             ).fetchone()
             if not row:
                 return None
-            conn.execute(
-                """
-                UPDATE governance_tickets
-                SET status = 'resolved', resolved_at = ?, updated_at = ?, resolution_note = ?
-                WHERE ticket_id = ?
-                """,
-                (now, now, str(note or "物业管家已处理")[:120], tid),
-            )
-            updated = dict(
-                conn.execute("SELECT * FROM governance_tickets WHERE ticket_id = ?", (tid,)).fetchone()
-            )
+            ticket_info = dict(row)
 
-        if core_db is not None and updated.get("ticket_type") == "spot_blocked":
-            target_spot = str(updated.get("target_id") or "")
-            if target_spot:
-                sp = next((s for s in (core_db.list_spots() or []) if s.get("spot_id") == target_spot), None)
+        # Update `core_db` FIRST so concurrent `sync_governance_tickets` never resurrects a resolved ticket!
+        if core_db is not None:
+            t_type = str(ticket_info.get("ticket_type") or "")
+            target_id = str(ticket_info.get("target_id") or "")
+            if t_type == "spot_blocked" and target_id:
+                sp = next((s for s in (core_db.list_spots() or []) if s.get("spot_id") == target_id), None)
                 if sp:
                     core_db.update_spot_state(
-                        target_spot,
+                        target_id,
                         {
                             "status": "FREE",
                             "free_units": max(1, int(sp.get("capacity") or 1)),
@@ -468,6 +479,28 @@ class SplitTelemetryStore:
                             "last_seen_at": now,
                         },
                     )
+            elif t_type == "camera_drifted" and target_id and hasattr(core_db, "save_camera_calib_health"):
+                core_db.save_camera_calib_health(
+                    target_id,
+                    {
+                        "status": "OK",
+                        "checked_at": now,
+                        "note": "物业巡检已扶正复核",
+                    },
+                )
+
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE governance_tickets
+                SET status = 'resolved', resolved_at = ?, updated_at = ?, resolution_note = ?
+                WHERE ticket_id = ?
+                """,
+                (now, now, str(note or "物业管家已处理")[:120], tid),
+            )
+            updated = dict(
+                conn.execute("SELECT * FROM governance_tickets WHERE ticket_id = ?", (tid,)).fetchone()
+            )
         return updated
 
     def build_4layer_summary(self, days: int = 30, privacy_stats: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:

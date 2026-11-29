@@ -321,6 +321,7 @@ class ParkingRecommender:
                         "occupied_units": eff_occ_u,
                         "total_meters": sp["total_meters"],
                         "last_reason": sp["last_reason"],
+                        "last_seen_at": sp.get("last_seen_at"),
                         "is_calibrated": is_spot_calibrated,
                         "tags": sp_tags,
                         "tag_meta": sp_tag_meta,
@@ -352,12 +353,15 @@ class ParkingRecommender:
             is_calibrated_zone = calibrated_spot_count > 0 or any(
                 bool(c.get("has_template")) for c in z_cams
             )
+            seen_vals = [float(s["last_seen_at"]) for s in enriched_zone_spots if s.get("last_seen_at")]
+            freshest_age_sec = max(0, int(round(ts - max(seen_vals)))) if seen_vals else None
 
             summaries.append(
                 {
                     **z,
                     "is_calibrated": is_calibrated_zone,
                     "any_system_calibrated": any_real_calibrated,
+                    "freshest_seen_age_sec": freshest_age_sec,
                     "cameras": [
                         {
                             "camera_id": c["camera_id"],
@@ -729,6 +733,11 @@ class ParkingRecommender:
                     "blocked": blk_cnt,
                     "unknown": unk_cnt,
                     "pending_confirming": pend_cnt,
+                    "freshest_seen_age_sec": (
+                        max(0, int(round(time.time() - max(float(s["last_seen_at"]) for s in g_spots if s.get("last_seen_at")))))
+                        if any(s.get("last_seen_at") for s in g_spots)
+                        else None
+                    ),
                     "door_distances": door_distances,
                     "selected_door_walk": selected_walk,
                     "spots": g_spots,
@@ -1074,6 +1083,7 @@ class ParkingRecommender:
         tag_filter: Optional[str] = None,
         now: Optional[float] = None,
         lock_owner_key: str = "",
+        exclude_groups: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         ts = now if now is not None else time.time()
         cfg = config_manager.get()
@@ -1503,6 +1513,15 @@ class ParkingRecommender:
                 "lock_created": None,
                 "all_candidates": [],
             }
+
+        excluded_set = {str(g).strip() for g in (exclude_groups or []) if str(g).strip()}
+        if excluded_set and len(candidates) > 1:
+            filtered_cands = [
+                c for c in candidates
+                if c.get("group_code") not in excluded_set and c.get("zone_id") not in excluded_set
+            ]
+            if filtered_cands:
+                candidates = filtered_cands
 
         primary = candidates[0]
         backup = candidates[1] if len(candidates) > 1 else None

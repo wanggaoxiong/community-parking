@@ -52,6 +52,7 @@
   const LS_CUSTOM_CHIPS = `cp_voice_${WS_KEY_PREFIX}custom_chips`;
   const LS_TAG_FILTER = `cp_voice_${WS_KEY_PREFIX}tag_filter`;
   const LS_FONT_SCALE = `cp_voice_${WS_KEY_PREFIX}font_scale`;
+  const LS_ASR_MODE = `cp_voice_${WS_KEY_PREFIX}asr_mode`;
 
   const MANUAL_OPT_VAL = "__manual__";
 
@@ -1995,12 +1996,35 @@
     } else {
       llmBadge.textContent = "⚡ 本地极速引擎";
     }
+    state.asrConfigured = Boolean(gw.asr_configured ?? data.vlm_configured);
+    state.asrModelName = String(gw.asr_model || "gpt-4o-transcribe");
+    if (!state.asrMode) {
+      state.asrMode = localStorage.getItem(LS_ASR_MODE) || String(gw.asr_mode || "hybrid");
+    }
+    syncAsrModeButtonUI();
 
     syncShortcutBuilderUI();
     return true;
   }
 
-  async function refreshBrief(speakAfterFetch) {
+  function syncAsrModeButtonUI() {
+    const btn = el("vgAsrModeBtn");
+    if (!btn) return;
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR && state.asrConfigured) {
+      btn.textContent = `☁️ ${state.asrModelName || "gpt-4o-transcribe"}`;
+      return;
+    }
+    if (state.asrMode === "cloud" && state.asrConfigured) {
+      btn.textContent = `☁️ ${state.asrModelName || "gpt-4o-transcribe"}`;
+    } else if (state.asrMode === "browser") {
+      btn.textContent = "⚡ 纯本地听写";
+    } else {
+      btn.textContent = state.asrConfigured ? "🎙️ 混合双擎听写" : "⚡ 本地语音听写";
+    }
+  }
+
+  async function refreshBrief(speakAfterFetch, isAutoPoll = false) {
     const u = applyWsParam(new URL("/api/voice/brief", window.location.origin));
     u.searchParams.set("unit", state.unitId || "8-1");
     u.searchParams.set("repeat", String(state.repeat || 2));
@@ -2010,6 +2034,12 @@
     }
     if (state.voiceLang) {
       u.searchParams.set("lang", state.voiceLang);
+    }
+    if ((state.excludedGroups || []).length > 0) {
+      u.searchParams.set("exclude_groups", state.excludedGroups.join(","));
+    }
+    if (isAutoPoll) {
+      u.searchParams.set("poll", "1");
     }
     u.searchParams.set("format", "json");
 
@@ -2032,12 +2062,22 @@
       }
 
       const recTag = el("vgRecTag");
+      const rerouteBtn = el("vgRerouteFullBtn");
+      const freshEl = el("vgFreshnessPill");
       if (data.primary_zone) {
         recTag.textContent = data.tag_label ? `${data.tag_label}` : "推荐";
         recTag.classList.remove("is-empty");
         el("vgBriefSummary").textContent =
           `${data.primary_zone.zone_name}（余 ${data.primary_zone.effective_free} 位）`;
         el("vgBriefWalk").textContent = `🚶 ${Math.round(data.primary_zone.distance_m)}m`;
+        if (rerouteBtn) {
+          rerouteBtn.style.display = "inline-flex";
+          rerouteBtn.dataset.groupCode = data.primary_zone.group_code || data.primary_zone.zone_id || "";
+        }
+        if (freshEl) {
+          freshEl.className = "cp-fresh-pill is-fresh";
+          freshEl.textContent = "🟢 实时视觉核验";
+        }
       } else {
         recTag.textContent = data.tag_label ? `${data.tag_label}已满` : "已满";
         recTag.classList.add("is-empty");
@@ -2045,6 +2085,11 @@
           ? `当前「${data.tag_label}」车位净余 0/${data.tag_total_spots || 0} 位`
           : "院内车位已停满，请往周边车场";
         el("vgBriefWalk").textContent = data.unit_name || "";
+        if (rerouteBtn) rerouteBtn.style.display = "none";
+        if (freshEl) {
+          freshEl.className = "cp-fresh-pill is-warn";
+          freshEl.textContent = "🟡 全场巡检中";
+        }
       }
 
       state.latestSingleText = data.single_text || "";
@@ -2158,50 +2203,191 @@
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     const micBtn = el("vgMicBtn");
     const micLabel = el("vgMicLabel");
-    if (!SR) {
-      micBtn.addEventListener("click", () => {
-        el("vgAskInput").focus();
-        showToast("可点键盘麦克风语音听写输入，或使用 Siri 快捷指令");
-      });
-      return;
-    }
-    const rec = new SR();
-    rec.lang = "zh-CN";
-    rec.interimResults = false;
-    rec.maxAlternatives = 1;
+    const asrBtn = el("vgAsrModeBtn");
+    let mediaRecorder = null;
+    let mediaStream = null;
+    let audioChunks = [];
+    let autoStopTimer = null;
 
-    rec.onstart = () => {
-      state.recording = true;
-      micBtn.classList.add("recording");
-      micLabel.textContent = "聆听中";
-    };
-    rec.onend = () => {
-      state.recording = false;
-      micBtn.classList.remove("recording");
-      micLabel.textContent = "说话";
-    };
-    rec.onerror = () => {
-      state.recording = false;
-      micBtn.classList.remove("recording");
-      micLabel.textContent = "说话";
-      showToast("未听清语音，请重试或直接输入");
-    };
-    rec.onresult = (ev) => {
-      const transcript =
-        ev.results && ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript : "";
-      if (transcript) {
-        el("vgAskInput").value = transcript;
-        askGateway(transcript);
+    if (asrBtn) {
+      asrBtn.addEventListener("click", () => {
+        const order = state.asrConfigured ? ["hybrid", "cloud", "browser"] : ["browser"];
+        const curIdx = Math.max(0, order.indexOf(state.asrMode || "hybrid"));
+        state.asrMode = order[(curIdx + 1) % order.length];
+        localStorage.setItem(LS_ASR_MODE, state.asrMode);
+        syncAsrModeButtonUI();
+        showToast(
+          state.asrMode === "cloud"
+            ? `☁️ 已切换至云端 ${state.asrModelName || "gpt-4o-transcribe"} 高准识别`
+            : state.asrMode === "browser"
+            ? "⚡ 已切换至纯浏览器本地语音听写"
+            : `🎙️ 已启用混合双擎（本地优先 + ${state.asrModelName || "gpt-4o-transcribe"} 自动兜底）`
+        );
+      });
+    }
+
+    const stopCloudRecorder = () => {
+      if (autoStopTimer) {
+        clearTimeout(autoStopTimer);
+        autoStopTimer = null;
+      }
+      if (mediaRecorder && mediaRecorder.state !== "inactive") {
+        try {
+          mediaRecorder.stop();
+        } catch (_e) {}
       }
     };
-    state.recognition = rec;
+
+    const startCloudMediaRecorder = async () => {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+        el("vgAskInput").focus();
+        showToast("当前环境不支持麦克风录音，请使用键盘听写或 Siri 快捷指令");
+        return;
+      }
+      try {
+        stopSpeaking();
+        mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+          ? "audio/webm;codecs=opus"
+          : MediaRecorder.isTypeSupported("audio/mp4")
+          ? "audio/mp4"
+          : "";
+        mediaRecorder = mime ? new MediaRecorder(mediaStream, { mimeType: mime }) : new MediaRecorder(mediaStream);
+        audioChunks = [];
+        state.recording = true;
+        micBtn.classList.add("recording");
+        micLabel.textContent = "录音中·点结束";
+
+        mediaRecorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) audioChunks.push(ev.data);
+        };
+        mediaRecorder.onstop = async () => {
+          state.recording = false;
+          micBtn.classList.remove("recording");
+          if (mediaStream) {
+            mediaStream.getTracks().forEach((t) => t.stop());
+            mediaStream = null;
+          }
+          if (!audioChunks.length) {
+            micLabel.textContent = "说话";
+            return;
+          }
+          const actualMime = (mediaRecorder && mediaRecorder.mimeType) || mime || "audio/webm";
+          const blob = new Blob(audioChunks, { type: actualMime });
+          micLabel.textContent = "转写中…";
+          micBtn.disabled = true;
+          try {
+            const b64 = await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onloadend = () => resolve(String(reader.result || ""));
+              reader.onerror = reject;
+              reader.readAsDataURL(blob);
+            });
+            const trUrl = applyWsParam(new URL("/api/voice/transcribe", window.location.origin));
+            const resp = await fetch(trUrl.toString(), {
+              method: "POST",
+              headers: authHeaders({ "Content-Type": "application/json" }),
+              body: JSON.stringify({
+                audio_base64: b64,
+                mime_type: actualMime,
+                language: state.voiceLang || "zh-CN",
+              }),
+            });
+            const trData = await resp.json();
+            if (resp.ok && trData.ok && trData.text) {
+              el("vgAskInput").value = trData.text;
+              askGateway(trData.text);
+            } else {
+              showToast(trData.error || "未听清语音，请重试或直接输入");
+            }
+          } catch (_err) {
+            showToast("云端语音转写网络异常，请重试");
+          } finally {
+            micBtn.disabled = false;
+            micLabel.textContent = "说话";
+          }
+        };
+        mediaRecorder.start();
+        autoStopTimer = setTimeout(stopCloudRecorder, 14000);
+      } catch (_permErr) {
+        state.recording = false;
+        micBtn.classList.remove("recording");
+        micLabel.textContent = "说话";
+        showToast("请允许浏览器麦克风权限，或使用键盘语音输入");
+      }
+    };
+
+    const rec = SR ? new SR() : null;
+    if (rec) {
+      rec.lang = "zh-CN";
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      let gotResult = false;
+
+      rec.onstart = () => {
+        gotResult = false;
+        state.recording = true;
+        micBtn.classList.add("recording");
+        micLabel.textContent = "聆听中";
+      };
+      rec.onend = () => {
+        state.recording = false;
+        micBtn.classList.remove("recording");
+        micLabel.textContent = "说话";
+      };
+      rec.onerror = (ev) => {
+        state.recording = false;
+        micBtn.classList.remove("recording");
+        micLabel.textContent = "说话";
+        const errType = String((ev && ev.error) || "").toLowerCase();
+        // Hybrid Fallback: if browser SpeechRecognition fails due to network/service block and cloud ASR is configured, seamlessly switch to gpt-4o-transcribe!
+        if (
+          state.asrConfigured &&
+          state.asrMode !== "browser" &&
+          (errType === "network" || errType === "service-not-allowed" || errType === "language-not-supported")
+        ) {
+          showToast(`本地听写受限，已自动切至云端 ${state.asrModelName || "gpt-4o-transcribe"}…`);
+          startCloudMediaRecorder();
+          return;
+        }
+        if (!gotResult) {
+          showToast("未听清语音，请重试或点切换云端听写");
+        }
+      };
+      rec.onresult = (ev) => {
+        const transcript =
+          ev.results && ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript : "";
+        if (transcript) {
+          gotResult = true;
+          el("vgAskInput").value = transcript;
+          askGateway(transcript);
+        }
+      };
+      state.recognition = rec;
+    }
 
     micBtn.addEventListener("click", () => {
       if (state.recording) {
-        rec.stop();
+        if (mediaRecorder && mediaRecorder.state !== "inactive") {
+          stopCloudRecorder();
+        } else if (rec) {
+          try {
+            rec.stop();
+          } catch (_e) {}
+        }
+        return;
+      }
+      const preferCloud = (state.asrMode === "cloud" && state.asrConfigured) || !rec;
+      if (preferCloud) {
+        startCloudMediaRecorder();
       } else {
         stopSpeaking();
-        rec.start();
+        try {
+          rec.lang = state.voiceLang === "en-US" ? "en-US" : state.voiceLang === "zh-HK" ? "yue-Hant-HK" : "zh-CN";
+          rec.start();
+        } catch (_e) {
+          if (state.asrConfigured) startCloudMediaRecorder();
+        }
       }
     });
   }
@@ -2686,11 +2872,42 @@
       }
       el("vgManualUnitRow").classList.add("hidden");
       state.unitId = val;
+      state.excludedGroups = [];
       localStorage.setItem(LS_UNIT, state.unitId);
       syncMobileLinks();
       syncShortcutBuilderUI();
       refreshBrief(true);
     });
+
+    const prefsBtn = el("vgPrefsToggleBtn");
+    const subRow = el("vgSubControlsRow");
+    if (prefsBtn && subRow) {
+      prefsBtn.addEventListener("click", () => {
+        const isClosed = subRow.classList.toggle("is-collapsed");
+        prefsBtn.classList.toggle("is-open", !isClosed);
+        prefsBtn.setAttribute("aria-expanded", !isClosed ? "true" : "false");
+      });
+    }
+
+    const rerouteBtn = el("vgRerouteFullBtn");
+    if (rerouteBtn) {
+      rerouteBtn.addEventListener("click", async () => {
+        const gc = rerouteBtn.dataset.groupCode || "";
+        if (!gc) return;
+        rerouteBtn.disabled = true;
+        const orig = rerouteBtn.textContent;
+        rerouteBtn.textContent = "⏳ 切换中…";
+        try {
+          if (!Array.isArray(state.excludedGroups)) state.excludedGroups = [];
+          if (!state.excludedGroups.includes(gc)) state.excludedGroups.push(gc);
+          await refreshBrief(true);
+          showToast("✅ 已为您切换备选推荐车位");
+        } finally {
+          rerouteBtn.disabled = false;
+          rerouteBtn.textContent = orig;
+        }
+      });
+    }
 
     const applyManualUnit = () => {
       const manualVal = el("vgManualUnitInput").value.trim();
@@ -3112,6 +3329,7 @@
 
   async function postVoiceAdEvent(campaignId, eventType, surface = "18791_web", extra = {}) {
     if (!campaignId) return null;
+    const adObj = vgAdState.byId[campaignId];
     try {
       const u = applyWsParam(new URL("/api/public/ad-event", window.location.origin));
       const res = await fetch(u.toString(), {
@@ -3119,6 +3337,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           campaign_id: campaignId,
+          ad_tok: (adObj && adObj.ad_tok) || "",
           event_type: eventType,
           surface,
           visitor_fp: vgAdState.visitorFp,
@@ -3188,8 +3407,9 @@
             let mediaHtml = "";
             if (it.layout === "video" && it.video_url) {
               mediaHtml = `<div class="vg-life-media"><video src="${escHtmlAd(it.video_url)}" muted playsinline webkit-playsinline preload="none" data-vg-vid="${escHtmlAd(it.campaign_id)}"></video></div>`;
-            } else if (it.image_data_url || it.hud_thumb_data_url) {
-              mediaHtml = `<div class="vg-life-media"><img src="${escHtmlAd(it.image_data_url || it.hud_thumb_data_url)}" alt="" /></div>`;
+            } else if (it.image_url || it.hud_thumb_url || it.image_data_url || it.hud_thumb_data_url) {
+              const imgSrc = it.image_url || it.hud_thumb_url || it.image_data_url || it.hud_thumb_data_url;
+              mediaHtml = `<div class="vg-life-media"><img src="${escHtmlAd(imgSrc)}" alt="" loading="lazy" /></div>`;
             }
             return `<article class="vg-life-item" data-vg-ad="${escHtmlAd(it.campaign_id)}">
               ${mediaHtml}
@@ -3412,7 +3632,7 @@
     }
     setInterval(() => {
       if (!document.hidden && el("vgAuthBar").classList.contains("hidden")) {
-        refreshBrief(false);
+        refreshBrief(false, true);
       }
     }, 12000);
   }

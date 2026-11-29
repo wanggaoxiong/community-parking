@@ -203,10 +203,10 @@ body {
 }
 
 .vg-page-tab.is-active {
-  background: #ffffff;
+  background: var(--cp-surface-elevated, var(--card));
   color: var(--text);
   font-weight: 700;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
 }
 
 /* Pages & Cards */
@@ -291,7 +291,7 @@ body {
 .vg-sub-select:focus,
 .vg-input:focus {
   border-color: var(--accent);
-  background: #ffffff;
+  background: var(--card);
 }
 
 .vg-speak-btn {
@@ -353,10 +353,10 @@ body {
 }
 
 .vg-seg-btn.is-active {
-  background: #ffffff;
+  background: var(--cp-surface-elevated, var(--card));
   color: var(--text);
   font-weight: 700;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
 }
 
 .vg-compact-select {
@@ -388,7 +388,7 @@ body {
   gap: 8px;
   padding: 8px 11px;
   border-radius: 12px;
-  background: #f8fafc;
+  background: var(--surface-sub);
   border: 1px solid var(--line);
   flex-wrap: wrap;
   flex-shrink: 0;
@@ -452,7 +452,7 @@ body {
   border-radius: 14px;
   overflow: hidden;
   border: 1px solid var(--line);
-  background: #ffffff;
+  background: var(--map-canvas);
   display: flex;
   flex-direction: column;
   touch-action: pan-y pinch-zoom;
@@ -498,11 +498,11 @@ body {
 }
 
 .vg-tool-btn {
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   border-radius: 10px;
-  border: 1px solid rgba(15, 23, 42, 0.12);
-  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--line-strong);
+  background: var(--cp-surface-glass, var(--card));
   color: var(--text);
   font-size: 17px;
   font-weight: 700;
@@ -553,11 +553,11 @@ body {
   flex-wrap: wrap;
   gap: 10px;
   padding: 6px 8px;
-  background: rgba(248, 250, 252, 0.96);
-  border-top: 1px solid rgba(15, 23, 42, 0.06);
+  background: var(--cp-surface-glass, var(--surface-sub));
+  border-top: 1px solid var(--line);
   font-size: 11px;
   font-weight: 600;
-  color: #475569;
+  color: var(--muted);
   flex-shrink: 0;
 }
 
@@ -575,15 +575,15 @@ body {
 }
 
 .vg-lg-free {
-  background: #24b83b;
+  background: var(--cp-stall-free, #10b981);
 }
 
 .vg-lg-occ {
-  background: #f03226;
+  background: var(--cp-stall-occupied, #64748b);
 }
 
 .vg-lg-blk {
-  background: #f58a00;
+  background: var(--cp-stall-blocked, #d97706);
 }
 
 .vg-lg-line {
@@ -692,8 +692,8 @@ body {
 
 .vg-chip-add {
   border-style: dashed;
-  border-color: rgba(0, 0, 0, 0.18);
-  background: #f8fafc;
+  border-color: var(--line-strong);
+  background: var(--surface-sub);
   color: var(--muted);
 }
 
@@ -708,7 +708,7 @@ body {
   gap: 6px;
   padding: 8px 10px;
   border-radius: 12px;
-  background: #f8fafc;
+  background: var(--surface-sub);
   border: 1px solid var(--line-strong);
 }
 
@@ -738,8 +738,8 @@ body {
 .vg-answer-bubble {
   padding: 13px 15px;
   border-radius: 15px;
-  background: #f5f9ff;
-  border: 1px solid rgba(0, 113, 227, 0.15);
+  background: var(--accent-soft);
+  border: 1px solid rgba(56, 189, 248, 0.22);
 }
 
 .vg-answer-meta {
@@ -784,7 +784,7 @@ body {
 }
 
 .vg-composer:focus-within {
-  background: #ffffff;
+  background: var(--card);
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.12);
 }
@@ -793,11 +793,11 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 35px;
+  height: 38px;
   padding: 0 11px;
   border-radius: 10px;
-  border: none;
-  background: #ffffff;
+  border: 0.5px solid var(--line);
+  background: var(--cp-surface-elevated, var(--card));
   color: var(--text);
   font-size: 12.5px;
   font-weight: 600;
@@ -807,7 +807,7 @@ body {
 }
 
 .vg-mic-pill.recording {
-  background: var(--red);
+  background: var(--cp-danger, #dc2626);
   color: #ffffff;
   animation: pulseMic 1.2s infinite;
 }
@@ -858,10 +858,10 @@ body {
 }
 
 .ios-group {
-  background: #f8fafc;
+  background: var(--surface-sub);
   border: 1px solid var(--line);
   border-radius: 14px;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .ios-row {
@@ -870,7 +870,7 @@ body {
   justify-content: space-between;
   gap: 12px;
   padding: 11px 13px;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.055);
+  border-bottom: 1px solid var(--line);
 }
 
 .ios-row:last-child {
@@ -903,11 +903,11 @@ body {
 
 .ios-row-input {
   width: 158px;
-  height: 33px;
+  height: 36px;
   padding: 0 10px;
   border-radius: 9px;
   border: 1px solid var(--line-strong);
-  background: #ffffff;
+  background: var(--card);
   color: var(--text);
   font-size: 13.5px;
   font-weight: 600;
@@ -917,11 +917,11 @@ body {
 
 .ios-row-select {
   width: 196px;
-  height: 33px;
+  height: 36px;
   padding: 0 9px;
   border-radius: 9px;
   border: 1px solid var(--line-strong);
-  background: #ffffff;
+  background: var(--card);
   color: var(--text);
   font-size: 12.5px;
   font-weight: 600;
@@ -975,8 +975,8 @@ body {
 
 .ios-sub-box {
   padding: 10px 13px 12px;
-  background: #f1f5f9;
-  border-top: 1px solid rgba(0, 0, 0, 0.05);
+  background: var(--cp-surface-sub, var(--surface-sub));
+  border-top: 1px solid var(--line);
   overflow: visible;
 }
 
@@ -1008,10 +1008,10 @@ body {
 }
 
 .vg-place-dropdown {
-  background: #ffffff;
+  background: var(--card);
   border: 1px solid var(--line-strong);
   border-radius: 12px;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
   max-height: 236px;
   overflow-y: auto;
   z-index: 30;
@@ -1097,13 +1097,14 @@ body {
 
 .vg-map-app-select {
   width: 118px;
-  height: 31px;
+  height: 34px;
   font-size: 12px;
-  background: #ffffff;
+  background: var(--card);
+  color: var(--text);
 }
 
 .vg-geo-guide {
-  background: #fffbeb;
+  background: rgba(245, 158, 11, 0.12);
   border: 1px solid rgba(245, 158, 11, 0.35);
   border-radius: 11px;
   padding: 9px 11px;
@@ -1114,7 +1115,7 @@ body {
 
 .vg-geo-guide-body {
   font-size: 12px;
-  color: #78350f;
+  color: var(--text);
   line-height: 1.5;
 }
 
@@ -1171,7 +1172,7 @@ body {
 }
 
 .android-item {
-  background: #f8fafc;
+  background: var(--surface-sub);
   border: 1px solid var(--line);
   border-radius: 14px;
   padding: 12px 13px;
@@ -1191,7 +1192,7 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  background: #ffffff;
+  background: var(--card);
   border: 1px solid var(--line-strong);
   border-radius: 10px;
   padding: 5px 7px 5px 10px;
@@ -1201,7 +1202,7 @@ body {
   flex: 1;
   min-width: 0;
   font-size: 11.5px;
-  color: #334155;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1215,11 +1216,11 @@ body {
 
 .vg-input {
   width: 100%;
-  height: 37px;
+  height: 38px;
   padding: 0 11px;
   border-radius: 10px;
   border: 1px solid var(--line-strong);
-  background: #ffffff;
+  background: var(--card);
   color: var(--text);
   font-size: 13.5px;
   outline: none;
@@ -1265,7 +1266,7 @@ body {
 }
 
 .vg-btn-soft {
-  background: #eef2f6;
+  background: var(--surface-sub);
   color: var(--text);
 }
 
@@ -1324,11 +1325,11 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 29px;
-  padding: 0 10px;
+  height: 32px;
+  padding: 0 11px;
   border-radius: 999px;
-  border: 1px solid rgba(15, 23, 42, 0.1);
-  background: #f8fafc;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-sub);
   color: var(--text);
   font-size: 12px;
   font-weight: 600;
@@ -1381,8 +1382,8 @@ body {
 .vg-live-ad-capsule {
   padding: 6px 11px;
   border-radius: 999px;
-  background: linear-gradient(90deg, rgba(0, 113, 227, 0.06), rgba(248, 250, 252, 0.96));
-  border: 1px solid rgba(0, 113, 227, 0.16);
+  background: var(--accent-soft);
+  border: 1px solid rgba(56, 189, 248, 0.24);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1425,8 +1426,8 @@ body {
   margin-top: 10px;
   padding: 10px 12px;
   border-radius: 12px;
-  background: #f8fafc;
-  border: 1px solid rgba(0, 113, 227, 0.2);
+  background: var(--surface-sub);
+  border: 1px solid rgba(56, 189, 248, 0.24);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1447,7 +1448,7 @@ body {
 }
 
 .vg-life-item {
-  background: #f8fafc;
+  background: var(--surface-sub);
   border: 1px solid var(--line);
   border-radius: 14px;
   padding: 11px 12px;
@@ -1459,8 +1460,8 @@ body {
 }
 
 .vg-life-item:hover {
-  background: #ffffff;
-  border-color: rgba(0, 113, 227, 0.32);
+  background: var(--card);
+  border-color: rgba(56, 189, 248, 0.36);
 }
 
 .vg-life-media {
@@ -1500,10 +1501,11 @@ body {
   position: relative;
   z-index: 1;
   width: min(100%, 480px);
-  background: #ffffff;
+  background: var(--card);
+  border: 1px solid var(--line-strong);
   border-radius: 20px;
   padding: 16px;
-  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.22);
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.32);
   display: flex;
   flex-direction: column;
   gap: 10px;

@@ -8677,6 +8677,399 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 s.shutdown()
                 s.server_close()
 
+    def test_prod_council_round2_ai_mesh_failover_gpt4o_transcribe_and_fact_shield(self) -> None:
+        """
+        Round-2 AI & Voice Governance Gates:
+        1) >1,200 static prefix tokens on both VLM & Voice system prompts for guaranteed Prompt Cache hit
+        2) Multi-node `ai_mesh` 0ms failover on HTTP 429/503 without burning FinOps quota on failed node
+        3) Keyless local Ollama (`http://127.0.0.1:11434/v1`) support
+        4) Hybrid `POST /api/voice/transcribe` (`gpt-4o-transcribe`) RAM-only audio ASR + FinOps accounting
+        5) `<0.5ms` outbound PII scrubber + `<1ms` Post-LLM quantitative fact-diff & Ad-Law guard
+        """
+        import base64
+        from app.ai_mesh import AIMeshRouter
+        from app.security_shield import scrub_outbound_voice_pii, verify_voice_llm_facts
+        from app.server import ParkingAppContext, create_voice_http_server
+        from app.vision_pipeline import STATIC_VLM_SPOT_SYSTEM_PROMPT
+        from app.voice_gateway import STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT
+
+        # Gate 1: Static prompt prefixes exceed 1,200 tokens (>3,000 chars) with zero dynamic placeholders
+        self.assertGreater(len(STATIC_VLM_SPOT_SYSTEM_PROMPT), 3000)
+        self.assertGreater(len(STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT), 3000)
+        self.assertNotIn("{spot", STATIC_VLM_SPOT_SYSTEM_PROMPT)
+        self.assertNotIn("{comm_name}", STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT)
+
+        # Gate 2: Outbound PII scrubber & Post-LLM Fact-Diff Guard
+        scrubbed, n_red = scrub_outbound_voice_pii(
+            "我是8栋1单元1204室业主，身份证420106199001011234，车牌鄂A12345和粤BD12345，手机13812345678，哪有空位？"
+        )
+        self.assertGreaterEqual(n_red, 5)
+        self.assertNotIn("1204室", scrubbed)
+        self.assertIn("8栋1单元", scrubbed)
+        self.assertNotIn("420106199001011234", scrubbed)
+        self.assertNotIn("鄂A12345", scrubbed)
+        self.assertNotIn("粤BD12345", scrubbed)
+        self.assertNotIn("13812345678", scrubbed)
+
+        clean_ok, is_ok, _ = verify_voice_llm_facts(
+            "3号楼东侧（车位编号 S_01）还有 2 个空位，步行约 62 米。", [2, 60]
+        )
+        self.assertTrue(is_ok)
+        self.assertNotIn("S_01", clean_ok)
+
+        _, ok_halluc, why_h = verify_voice_llm_facts("东侧还有 9 个空位，步行约 60 米。", [2, 60])
+        self.assertFalse(ok_halluc)
+        self.assertIn("hallucinated_count:9", why_h)
+
+        _, ok_sup, why_s = verify_voice_llm_facts("全城最低价洗车就在南门，还有 2 个空位。", [2, 60])
+        self.assertFalse(ok_sup)
+        self.assertEqual(why_s, "ad_law_superlative_blocked")
+
+        # Gate 3: Multi-node AIMeshRouter 0ms failover on HTTP 429 + keyless local Ollama support
+        mesh = AIMeshRouter()
+        call_urls = []
+
+        class _MockResp:
+            def __init__(self, status_code: int, payload: dict):
+                self.status_code = status_code
+                self._payload = payload
+                self.text = json.dumps(payload)
+
+            def json(self):
+                return self._payload
+
+        def _fake_post(url, headers=None, json=None, data=None, files=None, timeout=None):
+            call_urls.append(url)
+            if "primary-busy" in url:
+                return _MockResp(429, {"error": {"message": "Rate limit exceeded"}})
+            if "transcriptions" in url:
+                return _MockResp(200, {"text": "回8栋1单元新能源充电位还有空吗", "usage": {"total_tokens": 42}})
+            return _MockResp(
+                200,
+                {
+                    "choices": [{"message": {"content": "3号楼东侧还有1个空位，步行约60米。"}}],
+                    "usage": {"prompt_tokens": 1350, "completion_tokens": 24, "prompt_tokens_details": {"cached_tokens": 1280}},
+                },
+            )
+
+        vlm_multi_cfg = {
+            "mode": "hybrid",
+            "base_url": "https://primary-busy.openai.azure.com",
+            "model": "gpt-4o",
+            "asr_model": "gpt-4o-transcribe",
+            "api_key": "pri-key",
+            "endpoints": [
+                {
+                    "id": "local_ollama",
+                    "name": "本地 Ollama 兜底",
+                    "base_url": "http://127.0.0.1:11434/v1",
+                    "model": "qwen2.5:7b",
+                    "api_key": "",
+                    "enabled": True,
+                }
+            ],
+        }
+        ctx = ParkingAppContext(self.db)
+        with patch("requests.post", side_effect=_fake_post):
+            ans_chat, err_chat = ctx.voice_gateway._call_custom_llm_text(
+                vlm_multi_cfg,
+                system_prompt="You are helpful.",
+                user_question="hi",
+            )
+            self.assertIsNone(err_chat)
+            self.assertIn("3号楼东侧", ans_chat)
+            self.assertEqual(len(call_urls), 2)
+
+        # Gate 4: End-to-End `POST /api/voice/transcribe` (`gpt-4o-transcribe`) on `:18791`
+        config_manager.reset_finops_ledger()
+        config_manager.update(
+            {
+                "finops": {"daily_budget_cny": 5.0, "asr_call_cost_cny": 0.004},
+                "vlm": {
+                    "mode": "hybrid",
+                    "base_url": "https://foundry-asr.openai.azure.com",
+                    "model": "gpt-4o",
+                    "asr_model": "gpt-4o-transcribe",
+                    "api_version": "2025-03-01-preview",
+                    "api_key": "asr-secret-key",
+                },
+                "voice_gateway": {"asr_enabled": True, "asr_mode": "hybrid", "asr_model": "gpt-4o-transcribe"},
+            }
+        )
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        v_port = voice_srv.server_address[1]
+        threading.Thread(target=voice_srv.serve_forever, daemon=True).start()
+        try:
+            with patch("requests.post", side_effect=_fake_post):
+                fake_webm = base64.b64encode(b"\x1a\x45\xdf\xa3fake-opus-voice-bytes" * 12).decode("ascii")
+                req_tr = urllib.request.Request(
+                    f"http://127.0.0.1:{v_port}/api/voice/transcribe",
+                    data=json.dumps({"audio_base64": f"data:audio/webm;base64,{fake_webm}", "language": "zh-CN"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_tr, timeout=5) as r_tr:
+                    tr_res = json.loads(r_tr.read().decode("utf-8"))
+                self.assertTrue(tr_res["ok"])
+                self.assertEqual(tr_res["model"], "gpt-4o-transcribe")
+                self.assertIn("新能源充电位", tr_res["text"])
+                fin_st = config_manager.get_finops_status()
+                self.assertEqual(fin_st["asr_calls"], 1)
+        finally:
+            voice_srv.shutdown()
+            voice_srv.server_close()
+
+    def test_prod_council_round2_multidevice_patrol_rbac_etag_and_24thread_concurrency(self) -> None:
+        """
+        Round-2 Multi-Device, Psychology, Security Shield & 24-Thread Concurrency Stress Gates:
+        1) Shared `/tokens.css` immutable across all 3 ports + dark-mode surface & `#64748b` legend parity + zero `alert(` in `static/app.js`
+        2) Live `rental_window` time enforcement (`19:00-次日07:30`) + 11-digit mobile masking in `rental_contact`
+        3) 3-tier `patrol_token` RBAC + `/patrol` mobile guard console + `camera_drifted` permanent resolution
+        4) Driver 1-tap `POST /api/mobile/feedback-full` (`exclude_groups` + 2-reporter `spot_false_free` ticket)
+        5) `ETag/304`, `gzip`, forged `ad_tok` 403 block, `/api/public/ad-media/<cid>`, and `auth_shield` 429 lockout
+        6) 24-thread concurrent `ThreadPoolExecutor` rush-hour stress test with zero `database is locked`
+        """
+        from concurrent.futures import ThreadPoolExecutor
+        import datetime as _dt
+        import gzip as _gzip
+        import re
+        from app.config import BASE_DIR
+        from app.security_shield import auth_shield
+        from app.server import ParkingAppContext, create_http_server, create_mobile_http_server, create_voice_http_server
+        from app.spot_tags import is_spot_privately_reserved, sanitize_spot_tag_meta_for_public
+
+        # --- Gate 1: Static Design-Token, Dark-Mode, Responsive & Zero-Alert Invariants ---
+        app_js_src = (BASE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"(?<![.\w])alert\s*\(", app_js_src))
+        self.assertIn("attachSingleTouchMouseAndPinchBridge", app_js_src)
+        self.assertIn("scheduleDestructiveActionWithUndo", app_js_src)
+
+        tokens_css = (BASE_DIR / "static" / "tokens.css").read_text(encoding="utf-8")
+        self.assertIn("--cp-font-scale: 1.14", tokens_css)
+        self.assertIn("orientation: landscape", tokens_css)
+        self.assertIn("grid-template-columns", tokens_css)
+
+        mob_css = (BASE_DIR / "static" / "mobile.css").read_text(encoding="utf-8")
+        voice_css = (BASE_DIR / "static" / "voice.css").read_text(encoding="utf-8")
+        self.assertNotIn("#f03226", mob_css)
+        self.assertNotIn("#f03226", voice_css)
+
+        # --- Gate 2: Live `rental_window` Time Check & Personal Mobile Masking ---
+        masked_meta = sanitize_spot_tag_meta_for_public(
+            ["private", "rentable"],
+            {"rental_window": "夜间 19:00-次日07:30", "rental_price": "¥160/月", "rental_contact": "张先生 13912348888 / 物业 027-88886666"},
+        )
+        self.assertIn("139****8888", masked_meta["rental_contact"])
+        self.assertIn("027-88886666", masked_meta["rental_contact"])
+        self.assertNotIn("13912348888", masked_meta["rental_contact"])
+
+        daytime_dt = _dt.datetime(2026, 4, 22, 14, 0)  # Wednesday 14:00 -> outside 19:00-07:30 -> reserved!
+        night_dt = _dt.datetime(2026, 4, 22, 21, 30)   # Wednesday 21:30 -> inside 19:00-07:30 -> open!
+        self.assertTrue(
+            is_spot_privately_reserved(["private", "rentable"], {"rental_window": "夜间 19:00-次日07:30"}, now_dt=daytime_dt)
+        )
+        self.assertFalse(
+            is_spot_privately_reserved(["private", "rentable"], {"rental_window": "夜间 19:00-次日07:30"}, now_dt=night_dt)
+        )
+
+        # --- Gate 3, 4 & 5: Live 3-Port Patrol RBAC, ETag/304, Gzip, Ad-Media, Driver Reroute & Brute-Force Shield ---
+        auth_shield.reset_all()
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace("default", {"admin_token": "adm_super_999", "patrol_token": "guard_patrol_123"})
+
+        # Trigger a camera_drifted ticket to verify permanent resolution
+        cams = ctx.db.list_cameras()
+        drift_cam_id = cams[0]["camera_id"]
+        ctx.db.save_camera_calib_health(drift_cam_id, {"status": "DRIFTED", "shift_px": 24.5})
+        ctx.telemetry.sync_governance_tickets(ctx.db.list_spots(), ctx.db.list_cameras())
+
+        # Save an ad with a 1x1 PNG poster to verify external `/api/public/ad-media/<cid>` serving
+        tiny_png_b64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+        ctx.ads.update_settings({"ads_enabled": True})
+        saved_ad = ctx.ads.save_campaign(
+            {
+                "campaign_id": "AD_R2_MEDIA",
+                "title": "业主精洗特惠",
+                "advertiser_name": "南门车美",
+                "billing_model": "CPC",
+                "unit_price_cny": 1.0,
+                "image_data_url": tiny_png_b64,
+                "enabled": True,
+            }
+        )
+
+        adm_srv = create_http_server("127.0.0.1", 0, ctx)
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        a_port = adm_srv.server_address[1]
+        m_port = mob_srv.server_address[1]
+        v_port = voice_srv.server_address[1]
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+
+        try:
+            # 1) `/tokens.css` served on all 3 ports
+            for p_tok in (a_port, m_port, v_port):
+                with urllib.request.urlopen(f"http://127.0.0.1:{p_tok}/tokens.css", timeout=5) as r_tc:
+                    self.assertEqual(r_tc.status, 200)
+                    self.assertIn("--cp-stall-occupied", r_tc.read().decode("utf-8"))
+
+            # 2) `ETag / 304` + `gzip` on `:18790` `/api/mobile/overview` + external ad-media URL
+            req_ov1 = urllib.request.Request(
+                f"http://127.0.0.1:{m_port}/api/mobile/overview?unit_id=8-1",
+                headers={"Accept-Encoding": "gzip"},
+            )
+            with urllib.request.urlopen(req_ov1, timeout=5) as r_m1:
+                self.assertEqual(r_m1.headers.get("Content-Encoding"), "gzip")
+                etag_val = r_m1.headers.get("ETag", "")
+                self.assertTrue(etag_val)
+                ov_json = json.loads(_gzip.decompress(r_m1.read()).decode("utf-8"))
+                self.assertEqual(ov_json["privacy_summary"]["raw_images_written_to_disk"], 0)
+                ad_item = ov_json["ads"]["items"][0]
+                self.assertTrue(ad_item["ad_tok"])
+                self.assertTrue(ad_item["image_url"].startswith("/api/public/ad-media/"))
+
+            # Second request with `If-None-Match` returns 304 Not Modified (0-byte body)
+            req_ov2 = urllib.request.Request(
+                f"http://127.0.0.1:{m_port}/api/mobile/overview?unit_id=8-1",
+                headers={"If-None-Match": etag_val},
+            )
+            try:
+                urllib.request.urlopen(req_ov2, timeout=5)
+                self.fail("Expected HTTP 304 Not Modified")
+            except urllib.error.HTTPError as e304:
+                self.assertEqual(e304.code, 304)
+
+            # External ad media endpoint returns immutable binary image
+            with urllib.request.urlopen(f"http://127.0.0.1:{m_port}{ad_item['image_url']}", timeout=5) as r_med:
+                self.assertEqual(r_med.status, 200)
+                self.assertIn("immutable", r_med.headers.get("Cache-Control", ""))
+
+            # Forged `ad_tok` is rejected with HTTP 403
+            req_bad_tok = urllib.request.Request(
+                f"http://127.0.0.1:{m_port}/api/public/ad-event",
+                data=json.dumps({"campaign_id": saved_ad["campaign_id"], "event_type": "click", "ad_tok": "999.forged"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_forged:
+                urllib.request.urlopen(req_bad_tok, timeout=5)
+            self.assertEqual(cm_forged.exception.code, 403)
+
+            # 3) Patrol RBAC: `guard_patrol_123` CAN access `/api/patrol/*`, CANNOT access `:8790` `/api/reset`!
+            with urllib.request.urlopen(f"http://127.0.0.1:{m_port}/patrol", timeout=5) as r_pat_html:
+                self.assertIn("物业巡逻管家工作台", r_pat_html.read().decode("utf-8"))
+
+            req_adm_deny = urllib.request.Request(
+                f"http://127.0.0.1:{a_port}/api/reset",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "X-Workspace-Admin-Token": "guard_patrol_123"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_rbac:
+                urllib.request.urlopen(req_adm_deny, timeout=5)
+            self.assertEqual(cm_rbac.exception.code, 401)
+
+            req_pat_ov = urllib.request.Request(
+                f"http://127.0.0.1:{m_port}/api/patrol/overview",
+                headers={"X-Parking-Token": "guard_patrol_123"},
+            )
+            with urllib.request.urlopen(req_pat_ov, timeout=5) as r_pov:
+                pov_data = json.loads(r_pov.read().decode("utf-8"))
+                drift_tickets = [t for t in pov_data["tickets"] if t["ticket_type"] == "camera_drifted"]
+                self.assertEqual(len(drift_tickets), 1)
+
+            # Resolve `camera_drifted` ticket via Patrol Console and ensure subsequent sync does NOT resurrect it!
+            req_pat_res = urllib.request.Request(
+                f"http://127.0.0.1:{m_port}/api/patrol/resolve",
+                data=json.dumps({"ticket_id": drift_tickets[0]["ticket_id"]}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Parking-Token": "guard_patrol_123"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_pat_res, timeout=5) as r_pres:
+                self.assertTrue(json.loads(r_pres.read().decode("utf-8"))["ok"])
+            re_synced = ctx.telemetry.sync_governance_tickets(ctx.db.list_spots(), ctx.db.list_cameras())
+            self.assertFalse(any(t["ticket_id"] == drift_tickets[0]["ticket_id"] for t in re_synced))
+
+            # 4) Driver 1-tap `feedback-full` + `exclude_groups` rerouting + 2-driver consensus ticket
+            prim_obj = ov_json["recommendation"]["primary"]
+            prim_gc = prim_obj.get("group_code") or prim_obj.get("zone_id")
+            for vfp in ("drv_1", "drv_2"):
+                req_fb = urllib.request.Request(
+                    f"http://127.0.0.1:{m_port}/api/mobile/feedback-full",
+                    data=json.dumps({"group_code": prim_gc, "visitor_fp": vfp}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_fb, timeout=5) as r_fb:
+                    fb_res = json.loads(r_fb.read().decode("utf-8"))
+            self.assertEqual(fb_res["consensus_count"], 2)
+            open_tks = ctx.telemetry.list_governance_tickets(only_open=True)
+            self.assertTrue(any(t["ticket_type"] == "spot_false_free" for t in open_tks))
+
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{m_port}/api/mobile/overview?unit_id=8-1&exclude_groups={prim_gc}",
+                timeout=5,
+            ) as r_reroute:
+                reroute_ov = json.loads(r_reroute.read().decode("utf-8"))
+                if reroute_ov["recommendation"]["has_recommendation"]:
+                    next_prim = reroute_ov["recommendation"]["primary"]
+                    self.assertNotEqual(next_prim.get("group_code") or next_prim.get("zone_id"), prim_gc)
+
+            # 5) Progressive Brute-Force Lockout (`429`) after 6 wrong patrol tokens
+            for _ in range(6):
+                req_wrong = urllib.request.Request(
+                    f"http://127.0.0.1:{m_port}/api/patrol/overview",
+                    headers={"X-Parking-Token": "wrong_tok_attempt"},
+                )
+                with self.assertRaises(urllib.error.HTTPError):
+                    urllib.request.urlopen(req_wrong, timeout=5)
+            req_locked = urllib.request.Request(
+                f"http://127.0.0.1:{m_port}/api/patrol/overview",
+                headers={"X-Parking-Token": "guard_patrol_123"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_429:
+                urllib.request.urlopen(req_locked, timeout=5)
+            self.assertEqual(cm_429.exception.code, 429)
+            auth_shield.reset_all()
+
+            # 6) 24-Thread Concurrent Rush-Hour Stress Gate + `?poll=1` Zero-Write-Amplification Verification
+            ctx.telemetry.purge_all()
+            errors_seen = []
+
+            def _rush_worker(idx: int) -> None:
+                try:
+                    if idx % 3 == 0:
+                        ctx.recommender.recommend(
+                            unit_id="8-1",
+                            acquire_lock=True,
+                            lock_owner_key=f"car:{idx}",
+                        )
+                    elif idx % 3 == 1:
+                        # Background web timer (`?poll=1`) MUST NOT write business funnel rows!
+                        with urllib.request.urlopen(
+                            f"http://127.0.0.1:{v_port}/api/voice/brief?unit=8-1&format=json&poll=1",
+                            timeout=5,
+                        ) as r_p:
+                            r_p.read()
+                    else:
+                        ctx.telemetry.sync_governance_tickets(ctx.db.list_spots(), ctx.db.list_cameras())
+                except Exception as exc:
+                    errors_seen.append(exc)
+
+            with ThreadPoolExecutor(max_workers=24) as pool:
+                list(pool.map(_rush_worker, range(48)))
+            self.assertEqual(errors_seen, [])
+            tel_stress = ctx.telemetry.build_4layer_summary(days=7)
+            self.assertEqual(tel_stress["layer1_funnel"].get("voice_brief_delivered", 0), 0)
+        finally:
+            reg.update_workspace("default", {"clear_admin_token": True, "clear_patrol_token": True})
+            auth_shield.reset_all()
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

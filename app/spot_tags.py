@@ -10,6 +10,7 @@ Provides a single source of truth for:
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 
@@ -235,11 +236,42 @@ def normalize_spot_tag_meta(
     return out
 
 
+def _mask_personal_mobile_in_contact(raw_contact: str) -> str:
+    """Mask 11-digit personal mobile numbers (`138****8000`) while keeping public property landlines intact."""
+    s = str(raw_contact or "").strip()
+    if not s:
+        return ""
+    return re.sub(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)", r"\1****\2", s)
+
+
+def _is_within_rental_window(window_str: str, now_dt: Optional[Any] = None) -> bool:
+    """Evaluate `HH:MM-HH:MM` (including overnight `19:00-07:30` & weekday hints); returns True if no time window specified."""
+    s = str(window_str or "").strip()
+    if not s:
+        return True
+    import datetime as _dt
+
+    dt = now_dt if now_dt is not None else _dt.datetime.now()
+    if "工作日" in s and dt.weekday() >= 5:
+        return False
+    if ("周末" in s or "节假日" in s) and dt.weekday() < 5:
+        return False
+    m = re.search(r"(\d{1,2}):(\d{2})\s*[-~至到]\s*(?:次日\s*)?(\d{1,2}):(\d{2})", s)
+    if not m:
+        return True
+    st_min = int(m.group(1)) * 60 + int(m.group(2))
+    ed_min = int(m.group(3)) * 60 + int(m.group(4))
+    cur_min = dt.hour * 60 + dt.minute
+    if st_min <= ed_min:
+        return st_min <= cur_min <= ed_min
+    return cur_min >= st_min or cur_min <= ed_min
+
+
 def sanitize_spot_tag_meta_for_public(
     tags: List[str],
     tag_meta: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """Return only resident-safe public fields for :18790 and :18791."""
+    """Return only resident-safe public fields for :18790 and :18791 (masking private mobile numbers)."""
     if not isinstance(tag_meta, dict) or not tag_meta:
         return {}
     tag_set = set(tags or [])
@@ -247,22 +279,27 @@ def sanitize_spot_tag_meta_for_public(
     if "ev_charging" in tag_set and tag_meta.get("charger_power"):
         pub["charger_power"] = str(tag_meta["charger_power"])
     if "rentable" in tag_set:
-        for k in ("rental_window", "rental_price", "rental_contact"):
-            if tag_meta.get(k):
-                pub[k] = str(tag_meta[k])
+        if tag_meta.get("rental_window"):
+            pub["rental_window"] = str(tag_meta["rental_window"])
+        if tag_meta.get("rental_price"):
+            pub["rental_price"] = str(tag_meta["rental_price"])
+        if tag_meta.get("rental_contact"):
+            pub["rental_contact"] = _mask_personal_mobile_in_contact(str(tag_meta["rental_contact"]))
     return pub
 
 
 def is_spot_privately_reserved(
     tags: Iterable[str],
     tag_meta: Optional[Dict[str, Any]] = None,
+    now_dt: Optional[Any] = None,
 ) -> bool:
-    """True when a spot is marked private/fixed AND not currently open for rent/sharing."""
+    """True when a spot is marked private/fixed AND not currently within its open sharing window."""
     tag_set = set(tags or [])
     if "private" not in tag_set:
         return False
     if "rentable" in tag_set:
-        return False
+        win = str((tag_meta or {}).get("rental_window") or "").strip() if isinstance(tag_meta, dict) else ""
+        return not _is_within_rental_window(win, now_dt=now_dt)
     if isinstance(tag_meta, dict) and bool(tag_meta.get("shared_open")):
         return False
     return True

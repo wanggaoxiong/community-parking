@@ -809,35 +809,46 @@ function bindModelModal() {
     }
   });
 
-  document.getElementById("btnSaveConfig").addEventListener("click", async () => {
-    const firstFrameEl = document.getElementById("cfgFirstFrameVlmAnchor");
-    const dynRoiEl = document.getElementById("cfgDynamicRoiEnabled");
-    const hybridPctEl = document.getElementById("cfgHybridConfPct");
-    const rawPct = Number(hybridPctEl?.value || 85);
-    const clampedThr = Math.max(0.5, Math.min(0.99, (Number.isFinite(rawPct) ? rawPct : 85) / 100));
-    const payload = {
-      debounce_seconds: Number(document.getElementById("cfgDebounceSec").value || 3),
-      soft_lock_ttl_seconds: Number(document.getElementById("cfgSoftLockSec").value || 40),
-      hybrid_vlm_confidence_threshold: Number(clampedThr.toFixed(2)),
-      first_frame_vlm_anchor: firstFrameEl ? Boolean(firstFrameEl.checked) : false,
-      dynamic_roi_enabled: dynRoiEl ? Boolean(dynRoiEl.checked) : true,
-      vlm: collectVlmFormValues(),
-      voice_gateway: collectVoiceGatewayFormValues(),
-    };
-    const updated = await api("/api/config", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-    document.getElementById("vlmApiKey").value = "";
-    const vgTokEl = document.getElementById("vgCfgAccessToken");
-    if (vgTokEl) vgTokEl.value = "";
-    const vgClrEl = document.getElementById("vgCfgClearAccessToken");
-    if (vgClrEl) vgClrEl.checked = false;
-    populateConfigUI(updated);
-    document.getElementById("cfgSaveMsg").textContent = "设置已保存并立即生效";
-    setTimeout(() => {
-      closeModelModal();
-    }, 650);
+  document.getElementById("btnSaveConfig").addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    const origTxt = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "⏳ 保存中…";
+    try {
+      const firstFrameEl = document.getElementById("cfgFirstFrameVlmAnchor");
+      const dynRoiEl = document.getElementById("cfgDynamicRoiEnabled");
+      const hybridPctEl = document.getElementById("cfgHybridConfPct");
+      const rawPct = Number(hybridPctEl?.value || 85);
+      const clampedThr = Math.max(0.5, Math.min(0.99, (Number.isFinite(rawPct) ? rawPct : 85) / 100));
+      const payload = {
+        debounce_seconds: Number(document.getElementById("cfgDebounceSec").value || 3),
+        soft_lock_ttl_seconds: Number(document.getElementById("cfgSoftLockSec").value || 40),
+        hybrid_vlm_confidence_threshold: Number(clampedThr.toFixed(2)),
+        first_frame_vlm_anchor: firstFrameEl ? Boolean(firstFrameEl.checked) : false,
+        dynamic_roi_enabled: dynRoiEl ? Boolean(dynRoiEl.checked) : true,
+        vlm: collectVlmFormValues(),
+        voice_gateway: collectVoiceGatewayFormValues(),
+      };
+      const updated = await api("/api/config", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      document.getElementById("vlmApiKey").value = "";
+      const vgTokEl = document.getElementById("vgCfgAccessToken");
+      if (vgTokEl) vgTokEl.value = "";
+      const vgClrEl = document.getElementById("vgCfgClearAccessToken");
+      if (vgClrEl) vgClrEl.checked = false;
+      populateConfigUI(updated);
+      document.getElementById("cfgSaveMsg").textContent = "✅ 设置已保存并立即生效";
+      setTimeout(() => {
+        closeModelModal();
+      }, 650);
+    } catch (err) {
+      document.getElementById("cfgSaveMsg").textContent = `❌ 保存失败：${err.message}`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origTxt;
+    }
   });
 }
 
@@ -852,19 +863,28 @@ function collectVoiceGatewayFormValues() {
     arrival_place: document.getElementById("vgCfgArrivalPlace")?.value?.trim() || "",
     icloud_shortcut_url: document.getElementById("vgCfgIcloudShortcutUrl")?.value?.trim() || "",
     llm_qa_enabled: Boolean(document.getElementById("vgCfgLlmQaEnabled")?.checked),
+    asr_mode: document.getElementById("vgCfgAsrMode")?.value || "hybrid",
+    asr_model: document.getElementById("vgCfgAsrModel")?.value?.trim() || "gpt-4o-transcribe",
   };
 }
 
 function collectVlmFormValues() {
-  return {
+  const backupUrl = document.getElementById("vlmBackupEndpointUrl")?.value?.trim() || "";
+  const asrModelVal = document.getElementById("vgCfgAsrModel")?.value?.trim() || "gpt-4o-transcribe";
+  const out = {
     mode: document.getElementById("vlmModeSelect").value,
     preset: document.getElementById("vlmPresetSelect").value,
     base_url: document.getElementById("vlmBaseUrl").value.trim(),
     model: document.getElementById("vlmModel").value.trim(),
+    asr_model: asrModelVal,
     api_version: document.getElementById("vlmApiVersion").value.trim(),
     auth_mode: document.getElementById("vlmAuthMode").value,
     api_key: document.getElementById("vlmApiKey").value.trim(),
+    endpoints: backupUrl
+      ? [{ id: "backup_1", name: "备用节点", base_url: backupUrl, model: document.getElementById("vlmModel").value.trim() || "gpt-4o", asr_model: asrModelVal, enabled: true }]
+      : [],
   };
+  return out;
 }
 
 function populateConfigUI(cfg) {
@@ -913,6 +933,15 @@ function populateConfigUI(cfg) {
   if (vgIcloudUrl) vgIcloudUrl.value = vg.icloud_shortcut_url || "";
   const vgLlmChk = document.getElementById("vgCfgLlmQaEnabled");
   if (vgLlmChk) vgLlmChk.checked = vg.llm_qa_enabled !== false;
+  const vgAsrModeEl = document.getElementById("vgCfgAsrMode");
+  if (vgAsrModeEl) vgAsrModeEl.value = vg.asr_mode || "hybrid";
+  const vgAsrModelEl = document.getElementById("vgCfgAsrModel");
+  if (vgAsrModelEl) vgAsrModelEl.value = vg.asr_model || v.asr_model || "gpt-4o-transcribe";
+  const bkUrlEl = document.getElementById("vlmBackupEndpointUrl");
+  if (bkUrlEl) {
+    const eps = Array.isArray(v.endpoints) ? v.endpoints : [];
+    bkUrlEl.value = eps[0]?.base_url || "";
+  }
   const vgOpenLink = document.getElementById("vgOpenPortalLink");
   if (vgOpenLink) {
     const voicePort = cfg.voice_http_port || 18791;
@@ -3480,7 +3509,7 @@ function bindSpatialGovernanceAndModals() {
       try {
         await unbindSpotGroupCamera(unbindBtn.dataset.groupCode);
       } catch (err) {
-        alert(`解绑失败：${err.message}`);
+        showAppleToast(`解绑失败：${err.message}`, "error");
       } finally {
         unbindBtn.disabled = false;
       }
@@ -3494,18 +3523,18 @@ function bindSpatialGovernanceAndModals() {
     const delGrpBtn = e.target.closest(".js-delete-spot-group");
     if (delGrpBtn) {
       const gCode = delGrpBtn.dataset.groupCode;
-      delGrpBtn.disabled = true;
-      try {
-        await api("/api/sitemap/delete-group", {
-          method: "POST",
-          body: JSON.stringify({ group_code: gCode, camera_action: "keep" }),
-        });
-        await refreshOverview();
-      } catch (err) {
-        alert(`删除车位组失败：${err.message}`);
-      } finally {
-        delGrpBtn.disabled = false;
-      }
+      const cardEl = delGrpBtn.closest(".bento-card, .group-row-item") || delGrpBtn;
+      scheduleDestructiveActionWithUndo(
+        `已暂移车位组「${gCode}」`,
+        cardEl,
+        async () => {
+          await api("/api/sitemap/delete-group", {
+            method: "POST",
+            body: JSON.stringify({ group_code: gCode, camera_action: "keep" }),
+          });
+          await refreshOverview();
+        }
+      );
       return;
     }
     const addUnitBtn = e.target.closest(".js-bldg-add-unit");
@@ -3545,7 +3574,7 @@ function bindSpatialGovernanceAndModals() {
       });
       await refreshOverview();
     } catch (err) {
-      alert(`调整所属片区失败：${err.message}`);
+      showAppleToast(`调整所属片区失败：${err.message}`, "error");
       await refreshOverview();
     } finally {
       zSel.disabled = false;
@@ -3594,7 +3623,7 @@ function bindSpatialGovernanceAndModals() {
       try {
         await unbindSpotGroupCamera(unbindBtn.dataset.groupCode);
       } catch (err) {
-        alert(`解绑失败：${err.message}`);
+        showAppleToast(`解绑失败：${err.message}`, "error");
       } finally {
         unbindBtn.disabled = false;
       }
@@ -3621,15 +3650,15 @@ function bindSpatialGovernanceAndModals() {
     const delBtn = e.target.closest(".js-zone-card-delete");
     if (delBtn) {
       const zid = delBtn.dataset.zoneId;
-      delBtn.disabled = true;
-      try {
-        await api(`/api/zones/${encodeURIComponent(zid)}`, { method: "DELETE" });
-        await refreshOverview();
-      } catch (err) {
-        alert(`删除片区失败：${err.message}`);
-      } finally {
-        delBtn.disabled = false;
-      }
+      const cardEl = delBtn.closest(".bento-card, .zone-bento-card") || delBtn;
+      scheduleDestructiveActionWithUndo(
+        `已暂移片区「${zid}」`,
+        cardEl,
+        async () => {
+          await api(`/api/zones/${encodeURIComponent(zid)}`, { method: "DELETE" });
+          await refreshOverview();
+        }
+      );
     }
   });
 }
@@ -3893,14 +3922,22 @@ function populateWorkspaceModalFields(mode) {
     document.getElementById("wsAdminTokPill").textContent = curWs.has_admin_token
       ? `已设 (${curWs.admin_token_masked})`
       : "未设置";
+    const ptPill = document.getElementById("wsPatrolTokPill");
+    if (ptPill) {
+      ptPill.textContent = curWs.has_patrol_token ? `已设 (${curWs.patrol_token_masked})` : "同管理口令";
+    }
     const urls = buildWorkspaceExclusiveUrls(wsId);
     document.getElementById("wsLink18790").textContent = urls.url18790;
     document.getElementById("wsLink18791").textContent = urls.url18791;
   }
   document.getElementById("wsAccessTokenInput").value = "";
   document.getElementById("wsAdminTokenInput").value = "";
+  const ptInp = document.getElementById("wsPatrolTokenInput");
+  if (ptInp) ptInp.value = "";
   document.getElementById("wsClearAccessTokenChk").checked = false;
   document.getElementById("wsClearAdminTokenChk").checked = false;
+  const ptClr = document.getElementById("wsClearPatrolTokenChk");
+  if (ptClr) ptClr.checked = false;
   document.getElementById("wsModalFeedback").textContent = "";
   updateWorkspaceLiveBroadcastPreview();
 }
@@ -4002,7 +4039,11 @@ function bindWorkspaceModal() {
     showAppleToast("已复制本场所专属 :18791 快捷指令链接");
   });
 
-  document.getElementById("btnSaveWorkspaceModal")?.addEventListener("click", async () => {
+  document.getElementById("btnSaveWorkspaceModal")?.addEventListener("click", async (ev) => {
+    const saveBtn = ev.currentTarget;
+    const origSaveTxt = saveBtn.textContent;
+    saveBtn.disabled = true;
+    saveBtn.textContent = "⏳ 保存中…";
     const fb = document.getElementById("wsModalFeedback");
     fb.textContent = "";
     const payload = {
@@ -4015,8 +4056,10 @@ function bindWorkspaceModal() {
       full_template: document.getElementById("wsFullTplInput").value.trim(),
       arrival_place: document.getElementById("wsArrivalPlaceInput").value.trim(),
       access_token: document.getElementById("wsAccessTokenInput").value.trim(),
+      patrol_token: document.getElementById("wsPatrolTokenInput")?.value?.trim() || "",
       admin_token: document.getElementById("wsAdminTokenInput").value.trim(),
       clear_access_token: document.getElementById("wsClearAccessTokenChk").checked,
+      clear_patrol_token: Boolean(document.getElementById("wsClearPatrolTokenChk")?.checked),
       clear_admin_token: document.getElementById("wsClearAdminTokenChk").checked,
     };
     try {
@@ -4047,7 +4090,10 @@ function bindWorkspaceModal() {
         showAppleToast("工作空间设置与自定义播报语已生效");
       }
     } catch (err) {
-      fb.textContent = err.message || "保存失败";
+      fb.textContent = `❌ ${err.message || "保存失败"}`;
+    } finally {
+      saveBtn.disabled = false;
+      saveBtn.textContent = origSaveTxt;
     }
   });
 
@@ -7804,7 +7850,7 @@ function bindSiteMapControls() {
       await refreshOverview();
       showAppleToast("✅ 已保存 2F 态势路网与平面微调（步行测距矩阵已自动重算）");
     } catch (err) {
-      alert(`保存平面图微调失败：${err.message}`);
+      showAppleToast(`保存平面图微调失败：${err.message}`, "error");
     } finally {
       btnSave.disabled = false;
     }
@@ -9268,7 +9314,7 @@ async function uploadAndGenerateSiteMap(dataUrl) {
       enterSiteMapEditMode();
     }
   } catch (err) {
-    alert(`平面图生成失败：${err.message}`);
+    showAppleToast(`平面图生成失败：${err.message}`, "error");
   } finally {
     loading.classList.add("hidden");
     btnUpload.disabled = false;
@@ -11827,7 +11873,7 @@ function openCameraCrudForm(mode = "create") {
   if (mode === "edit") {
     const camId = state.calib.cameraId || document.getElementById("calibCameraSelect")?.value;
     const cam = (state.overview?.cameras || []).find((c) => c.camera_id === camId);
-    if (!cam) return alert("当前没有可编辑的机位");
+    if (!cam) return showAppleToast("当前没有可编辑的机位", "error");
     state.calib.editingOriginalCamId = cam.camera_id;
     titleEl.textContent = `编辑摄像头机位（${cam.camera_id}）`;
     grpInput.value = cam.group_code || "";
@@ -12132,7 +12178,7 @@ async function openCropRoiEditor() {
     const ff = await api(`/api/cameras/${encodeURIComponent(camId)}/full-frame`);
     const b64 = ff.full_frame_jpeg_b64 || state.calib.groundBgDataUrl;
     if (!b64) {
-      alert("当前机位尚无参考底图，请先点击「载入底图」或「上传参考图 AI 自动标定」后再裁剪车位区域。");
+      showAppleToast("当前机位尚无参考底图，请先点击「载入底图」或「上传参考图 AI 自动标定」后再裁剪车位区域。", "error");
       return;
     }
     await new Promise((resolve) => {
@@ -12179,7 +12225,7 @@ async function openCropRoiEditor() {
       saveMsg.textContent = "✂️ 已展开全画幅原图：拖动青色选框上下/左右边缘框住车位带，点击「应用固定裁剪」即可锁定同机位裁剪参数";
     }
   } catch (err) {
-    alert(`打开车位区裁剪失败：${err.message}`);
+    showAppleToast(`打开车位区裁剪失败：${err.message}`, "error");
   }
 }
 
@@ -12204,7 +12250,7 @@ async function applyCropRoiToServer(enabled) {
         : `↩ 已恢复全画幅原图（${res.image_width}×${res.image_height}）并无损还原车位坐标`;
     }
   } catch (err) {
-    alert(`更新机位裁剪区域失败：${err.message}`);
+    showAppleToast(`更新机位裁剪区域失败：${err.message}`, "error");
   }
 }
 
@@ -12287,7 +12333,7 @@ async function resetAutoAnchorPoints() {
       saveMsg.textContent = `✅ 已按当前车位排四角重新生成并保存 ${state.calib.anchorPoints.length} 个地面定位锚点`;
     }
   } catch (err) {
-    alert(`重置自动锚点失败：${err.message}`);
+    showAppleToast(`重置自动锚点失败：${err.message}`, "error");
   }
 }
 
@@ -12309,7 +12355,7 @@ async function saveAnchorPointsToServer() {
       saveMsg.textContent = `✅ 已保存 ${state.calib.anchorPoints.length} 个机位固定定位锚点，后续位移/倾斜/变焦抓拍将自动执行单应性透视对齐`;
     }
   } catch (err) {
-    alert(`保存固定定位锚点失败：${err.message}`);
+    showAppleToast(`保存固定定位锚点失败：${err.message}`, "error");
   }
 }
 
@@ -12714,7 +12760,7 @@ function bindCalibrationConsole() {
           saveMsg.textContent = `✅ 已保存「车辆停入参考底图」（与无车地面模板完全独立隔离），现在可直接拖拽框定车辆轮廓`;
         }
       } catch (err) {
-        alert(`上传有车停入参考图失败：${err.message}`);
+        showAppleToast(`上传有车停入参考图失败：${err.message}`, "error");
       }
     };
     reader.readAsDataURL(file);
@@ -12851,7 +12897,7 @@ function bindCalibrationConsole() {
         renderCalibCanvas();
       }
     } catch (err) {
-      alert(`智能框选车位带失败：${err.message}`);
+      showAppleToast(`智能框选车位带失败：${err.message}`, "error");
     }
   });
 
@@ -12893,7 +12939,7 @@ function bindCalibrationConsole() {
       }
       await refreshOverview();
     } catch (err) {
-      alert(`保存自动核对计划失败：${err.message}`);
+      showAppleToast(`保存自动核对计划失败：${err.message}`, "error");
     }
   });
 
@@ -12929,7 +12975,7 @@ function bindCalibrationConsole() {
         saveMsg.textContent = `🔍 标定核对结果：${res.message || res.status}`;
       }
     } catch (err) {
-      alert(`执行标定核对失败：${err.message}`);
+      showAppleToast(`执行标定核对失败：${err.message}`, "error");
     } finally {
       if (btnVer) {
         btnVer.disabled = false;
@@ -13146,7 +13192,7 @@ function bindCalibrationConsole() {
     if (!name && parsed?.valid) name = parsed.suggested_name;
     if (!camera_id && parsed?.valid) camera_id = parsed.suggested_camera_id;
     if (!camera_id || !name) {
-      return alert("请填写车位组编码（如 5LV7 或 10BV7+10BH2）或直接填写机位名称与代号");
+      return showAppleToast("请填写车位组编码（如 5LV7 或 10BV7+10BH2）或直接填写机位名称与代号", "error");
     }
 
     const saveMsg = document.getElementById("calibSaveMsg");
@@ -13201,7 +13247,7 @@ function bindCalibrationConsole() {
         }
       }
     } catch (err) {
-      alert(`保存机位失败：${err.message}`);
+      showAppleToast(`保存机位失败：${err.message}`, "error");
     }
   });
 
@@ -13668,7 +13714,7 @@ function bindCalibrationConsole() {
     }
 
     const [mx, my] = getCanvasCoords(evt);
-    const hitRadius = Math.max(12, (canvas.width * 0.0115) / Math.sqrt(state.calib.zoom));
+    const hitRadius = Math.max(evt._isCoarseTouch ? 24 : 12, (canvas.width * 0.0115) / Math.sqrt(state.calib.zoom));
 
     // Mode 0: Fixed Camera ROI Crop Editor (`crop_roi`)
     if (state.calib.mode === "crop_roi") {
@@ -14176,7 +14222,7 @@ async function runDualLayerBenchmarkUI() {
   const titleEl = document.getElementById("dualBenchTitle");
   const saveMsg = document.getElementById("calibSaveMsg");
   if (!state.calib.spots.length) {
-    alert("当前机位尚无标定车位，请先完成标定后再执行实测对比。");
+    showAppleToast("当前机位尚无标定车位，请先完成标定后再执行实测对比。", "error");
     return;
   }
 
@@ -14279,7 +14325,7 @@ async function runDualLayerBenchmarkUI() {
       saveMsg.textContent = `⚡ 双层实测完成：每车位仅增 +${c.extra_ms_per_spot}ms，已停 ${s.dual_occupied} / 空闲 ${s.dual_free}`;
     }
   } catch (err) {
-    alert(`双层实测对比失败：${err.message}`);
+    showAppleToast(`双层实测对比失败：${err.message}`, "error");
   } finally {
     if (btn) {
       btn.disabled = false;
@@ -19421,6 +19467,294 @@ document.addEventListener("DOMContentLoaded", () => {
       btn.textContent = "✅ 已清障恢复";
     }
   });
+
+  initTouchPointerBridges();
+  initMultiDeviceSimulatorAndShareModals();
+  initSetupStepperObserver();
 });
+
+/* ==================== WAVE 5 & 6: UNIFIED TOUCH/PENCIL BRIDGE, UNDO TOAST, SIMULATOR & SHARE CARD ==================== */
+
+function scheduleDestructiveActionWithUndo(summaryText, optimisticEl, commitAsyncFn) {
+  let cancelled = false;
+  if (optimisticEl && optimisticEl.style) {
+    optimisticEl.style.opacity = "0.38";
+    optimisticEl.style.pointerEvents = "none";
+  }
+  const existing = document.querySelector(".cp-undo-toast");
+  if (existing) existing.remove();
+
+  const toast = document.createElement("div");
+  toast.className = "cp-undo-toast";
+  toast.innerHTML = `<span>🗑️ ${escapeHtml(summaryText)}</span><button type="button">↩ 撤回 (3s)</button>`;
+  document.body.appendChild(toast);
+
+  const restoreUI = () => {
+    if (optimisticEl && optimisticEl.style) {
+      optimisticEl.style.opacity = "";
+      optimisticEl.style.pointerEvents = "";
+    }
+    toast.remove();
+  };
+
+  const timer = setTimeout(async () => {
+    if (cancelled) return;
+    toast.remove();
+    try {
+      await commitAsyncFn();
+    } catch (err) {
+      restoreUI();
+      showAppleToast(`执行失败：${err.message}`, "error");
+    }
+  }, 3500);
+
+  toast.querySelector("button")?.addEventListener("click", () => {
+    cancelled = true;
+    clearTimeout(timer);
+    restoreUI();
+    showAppleToast("↩ 已撤回删除操作");
+  });
+}
+
+function attachSingleTouchMouseAndPinchBridge(targetEl, onPinchScale) {
+  if (!targetEl || targetEl.dataset.cpTouchBridged === "1") return;
+  targetEl.dataset.cpTouchBridged = "1";
+
+  let pinchDist0 = 0;
+  let activeSingleTouch = false;
+
+  const dispatchMouse = (type, touch, targetNode) => {
+    const evt = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: touch.clientX,
+      clientY: touch.clientY,
+      screenX: touch.screenX,
+      screenY: touch.screenY,
+      button: 0,
+      buttons: type === "mouseup" ? 0 : 1,
+    });
+    evt._isCoarseTouch = true;
+    (targetNode || targetEl).dispatchEvent(evt);
+  };
+
+  targetEl.addEventListener(
+    "touchstart",
+    (ev) => {
+      if (ev.touches.length === 2) {
+        if (activeSingleTouch) {
+          activeSingleTouch = false;
+          dispatchMouse("mouseup", ev.touches[0], targetEl);
+        }
+        pinchDist0 = Math.hypot(
+          ev.touches[1].clientX - ev.touches[0].clientX,
+          ev.touches[1].clientY - ev.touches[0].clientY
+        );
+        ev.preventDefault();
+      } else if (ev.touches.length === 1) {
+        activeSingleTouch = true;
+        const t0 = ev.touches[0];
+        const hitNode = document.elementFromPoint(t0.clientX, t0.clientY) || ev.target || targetEl;
+        ev.preventDefault();
+        dispatchMouse("mousedown", t0, hitNode);
+      }
+    },
+    { passive: false }
+  );
+
+  targetEl.addEventListener(
+    "touchmove",
+    (ev) => {
+      if (ev.touches.length === 2 && pinchDist0 > 12) {
+        ev.preventDefault();
+        const dist = Math.hypot(
+          ev.touches[1].clientX - ev.touches[0].clientX,
+          ev.touches[1].clientY - ev.touches[0].clientY
+        );
+        if (onPinchScale && dist > 8) {
+          onPinchScale(dist / pinchDist0, (ev.touches[0].clientX + ev.touches[1].clientX) / 2, (ev.touches[0].clientY + ev.touches[1].clientY) / 2);
+        }
+        pinchDist0 = dist;
+        return;
+      }
+      if (ev.touches.length === 1 && activeSingleTouch) {
+        ev.preventDefault();
+        dispatchMouse("mousemove", ev.touches[0], targetEl);
+      }
+    },
+    { passive: false }
+  );
+
+  const endTouch = (ev) => {
+    if (ev.touches.length === 0) {
+      pinchDist0 = 0;
+      if (activeSingleTouch && ev.changedTouches[0]) {
+        activeSingleTouch = false;
+        const tEnd = ev.changedTouches[0];
+        const hitNode = document.elementFromPoint(tEnd.clientX, tEnd.clientY) || targetEl;
+        dispatchMouse("mouseup", tEnd, hitNode);
+        dispatchMouse("click", tEnd, hitNode);
+      }
+    }
+  };
+  targetEl.addEventListener("touchend", endTouch, { passive: true });
+  targetEl.addEventListener("touchcancel", endTouch, { passive: true });
+}
+
+function initTouchPointerBridges() {
+  const calibCanvas = document.getElementById("calibCanvas");
+  if (calibCanvas) {
+    attachSingleTouchMouseAndPinchBridge(calibCanvas, (ratio) => {
+      if (state.calib) {
+        state.calib.zoom = Math.max(0.5, Math.min(4.0, (state.calib.zoom || 1) * ratio));
+        if (typeof applyCalibCanvasZoom === "function") applyCalibCanvasZoom();
+      }
+    });
+  }
+  ["communitySvg", "communityRefSvg"].forEach((id) => {
+    const svgEl = document.getElementById(id);
+    if (svgEl) {
+      attachSingleTouchMouseAndPinchBridge(svgEl, (ratio) => {
+        if (state.siteMap) {
+          state.siteMap.zoom = Math.max(1.0, Math.min(5.0, (state.siteMap.zoom || 1) * ratio));
+          if (state.overview) renderAbstractSvgMap(state.overview);
+        }
+      });
+    }
+  });
+}
+
+function syncSetupStepperBanner() {
+  const banner = document.getElementById("cpSetupStepperBanner");
+  const pillsBox = document.getElementById("cpStepperPills");
+  const ov = state.overview;
+  if (!banner || !pillsBox || !ov) return;
+
+  const hasBackdrop = Boolean(ov.site_map?.has_backdrop);
+  const unitCnt = (ov.units || []).length;
+  const realCams = (ov.cameras || []).filter((c) => c.camera_id && c.camera_id !== "UNASSIGNED");
+  const placedSpots = getAllPlacedOverviewSpots(ov);
+  const calSpotCnt = realCams.reduce((acc, c) => acc + Number(c.calibrated_spot_count || c.spots_count || 0), 0);
+
+  // Show onboarding stepper automatically when a workspace has <=2 cameras or 0 calibrated/placed spots
+  const needsGuide = realCams.length === 0 || placedSpots.length === 0 || calSpotCnt === 0;
+  banner.classList.toggle("hidden", !needsGuide);
+  if (!needsGuide) return;
+
+  const steps = [
+    { label: "① 上传平面底图", done: hasBackdrop, tab: "driver" },
+    { label: `② 标注单元门 (${unitCnt})`, done: unitCnt > 0, tab: "driver" },
+    { label: `③ 接入摄像头 (${realCams.length})`, done: realCams.length > 0, tab: "cameras" },
+    { label: `④ 空间标定画框 (${calSpotCnt})`, done: calSpotCnt > 0, tab: "calibrate" },
+    { label: "⑤ 发业主微信群分享卡", done: false, action: "share" },
+  ];
+  pillsBox.innerHTML = steps
+    .map(
+      (s, idx) =>
+        `<button type="button" class="cp-step-pill ${s.done ? "is-done" : ""}" data-step-idx="${idx}">${s.done ? "✅ " : ""}${escapeHtml(s.label)}</button>`
+    )
+    .join("");
+  pillsBox.onclick = (ev) => {
+    const b = ev.target.closest("[data-step-idx]");
+    if (!b) return;
+    const st = steps[Number(b.dataset.stepIdx)];
+    if (!st) return;
+    if (st.action === "share") document.getElementById("btnOpenShareCard")?.click();
+    else if (st.tab) switchMainTab(st.tab);
+  };
+}
+
+function initSetupStepperObserver() {
+  setInterval(() => {
+    if (!document.hidden && state.overview) syncSetupStepperBanner();
+  }, 2500);
+}
+
+function initMultiDeviceSimulatorAndShareModals() {
+  const simModal = document.getElementById("multiDeviceSimModal");
+  const shareModal = document.getElementById("residentShareModal");
+  let activeSurface = "18790";
+
+  const resolveSimUrl = (surface) => {
+    const wsId = state.workspaceId || "default";
+    const urls = buildWorkspaceExclusiveUrls(wsId);
+    if (surface === "18791") return urls.url18791;
+    if (surface === "patrol") {
+      try {
+        const u = new URL(urls.url18790);
+        u.pathname = wsId !== "default" ? `/w/${encodeURIComponent(wsId)}/patrol` : "/patrol";
+        return u.toString();
+      } catch (_) {
+        return "/patrol";
+      }
+    }
+    return urls.url18790;
+  };
+
+  const refreshSimIframe = () => {
+    const ifr = document.getElementById("simPreviewIframe");
+    if (ifr) ifr.src = resolveSimUrl(activeSurface);
+  };
+
+  document.getElementById("btnOpenMultiDeviceSim")?.addEventListener("click", () => {
+    simModal?.classList.remove("hidden");
+    refreshSimIframe();
+  });
+  const closeSim = () => {
+    simModal?.classList.add("hidden");
+    const ifr = document.getElementById("simPreviewIframe");
+    if (ifr) ifr.src = "about:blank";
+  };
+  document.getElementById("btnCloseMultiDeviceSim")?.addEventListener("click", closeSim);
+  document.getElementById("multiDeviceSimBackdrop")?.addEventListener("click", closeSim);
+
+  document.getElementById("simSurfaceTabs")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-sim-surface]");
+    if (!btn) return;
+    document.querySelectorAll("#simSurfaceTabs .tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    activeSurface = btn.dataset.simSurface || "18790";
+    refreshSimIframe();
+  });
+
+  document.getElementById("simDeviceTabs")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-w]");
+    if (!btn) return;
+    document.querySelectorAll("#simDeviceTabs .tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    const bezel = document.getElementById("simDeviceBezel");
+    if (bezel) {
+      bezel.style.width = `${btn.dataset.w}px`;
+      bezel.style.height = `${btn.dataset.h}px`;
+    }
+  });
+
+  document.getElementById("btnOpenShareCard")?.addEventListener("click", () => {
+    const wsId = state.workspaceId || "default";
+    const urls = buildWorkspaceExclusiveUrls(wsId);
+    const comm = state.overview?.community_name || "本小区";
+    const patrolUrl = resolveSimUrl("patrol");
+    const copyTxt = [
+      `【${comm} · 实时公益空车位与免手语音导引】`,
+      `各位邻居好！回家前点开即可查看院内实时空车位与最近单元步行路线（所有画面内存瞬时销毁、零原图落盘）：`,
+      `🗺️ 实时平面图寻位：${urls.url18790}`,
+      `🎙️ 车载语音与 Siri 快捷指令：${urls.url18791}`,
+      `💡 提示：支持切换大字适老模式[Aa]、新能源充电位筛选及错峰共享车位查询。`,
+    ].join("\n");
+    const ta = document.getElementById("shareGroupCopyText");
+    if (ta) ta.value = copyTxt;
+    const pLink = document.getElementById("shareOpenPatrolLink");
+    if (pLink) pLink.href = patrolUrl;
+    shareModal?.classList.remove("hidden");
+  });
+
+  const closeShare = () => shareModal?.classList.add("hidden");
+  document.getElementById("btnCloseShareCard")?.addEventListener("click", closeShare);
+  document.getElementById("residentShareBackdrop")?.addEventListener("click", closeShare);
+  document.getElementById("btnCopyShareNotice")?.addEventListener("click", async () => {
+    const txt = document.getElementById("shareGroupCopyText")?.value || "";
+    await navigator.clipboard?.writeText(txt).catch(() => {});
+    showAppleToast("✅ 已复制业主群公告文案，可直接粘贴至微信群");
+  });
+}
 
 

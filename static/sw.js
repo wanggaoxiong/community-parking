@@ -2,9 +2,9 @@
  * - Stale-While-Revalidate for shell static assets
  * - Network-First + Last-Known-Snapshot fallback for read-only live status APIs
  */
-const SHELL_CACHE = "cp-shell-v1";
-const DATA_SNAPSHOT_CACHE = "cp-snapshot-v1";
-const SHELL_URLS = ["/", "/manifest.webmanifest", "/icon-192.png"];
+const SHELL_CACHE = "cp-shell-v2";
+const DATA_SNAPSHOT_CACHE = "cp-snapshot-v2";
+const SHELL_URLS = ["/", "/tokens.css", "/manifest.webmanifest", "/icon-192.png"];
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();

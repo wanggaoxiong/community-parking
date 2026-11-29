@@ -580,8 +580,9 @@ class AdOperationsManager:
         if action_type not in ("coupon", "call", "copy", "lead_form", "url", "map_nav"):
             action_type = "coupon"
 
-        if "image_data_url" in raw_cr:
-            img_url = _compress_ad_image_data_url(str(raw_cr.get("image_data_url") or ""))
+        if "image_data_url" in raw_cr or "image_data_url" in payload:
+            raw_img_in = raw_cr.get("image_data_url") if "image_data_url" in raw_cr else payload.get("image_data_url")
+            img_url = _compress_ad_image_data_url(str(raw_img_in or ""))
         else:
             img_url = str(prev_cr.get("image_data_url") or "")
         hud_thumb = _make_hud_micro_thumb(img_url) if img_url.startswith("data:image/") else ""
@@ -855,13 +856,24 @@ class AdOperationsManager:
 
         return True, bonus
 
-    @staticmethod
     def to_public_ad(
-        campaign: Dict[str, Any],
-        surface: str,
+        self_or_camp: Any,
+        campaign_or_surf: Any = None,
+        surface: str = "18790_mobile",
         include_full_image: bool = True,
     ) -> Dict[str, Any]:
         """Sanitize campaign into resident-safe payload (never exposes unit_price or partner_token)."""
+        # Support both `self.to_public_ad(camp, surface=...)` and `AdOperationsManager.to_public_ad(camp, surface)`
+        if isinstance(self_or_camp, AdOperationsManager):
+            ws_id = self_or_camp._ws_id()
+            campaign = campaign_or_surf
+        else:
+            ws_id = "default"
+            campaign = self_or_camp
+            if isinstance(campaign_or_surf, str):
+                surface = campaign_or_surf
+        from app.security_shield import mint_ad_event_token
+
         cr = campaign.get("creative") or {}
         pl = campaign.get("placements") or {}
         cat_code = str(campaign.get("category") or "car_wash")
@@ -872,8 +884,12 @@ class AdOperationsManager:
             if surface.startswith("18790")
             else pl.get("p18791_layout", "portal_card")
         )
+        raw_img = str(cr.get("image_data_url") or "")
+        raw_thumb = str(cr.get("hud_thumb_data_url") or "")
+        media_fp = hashlib.sha1((raw_img[:128] + str(campaign.get("updated_at") or "")).encode("utf-8")).hexdigest()[:10]
         return {
             "campaign_id": cid,
+            "ad_tok": mint_ad_event_token(ws_id, cid),
             "title": campaign["title"],
             "subtitle": campaign.get("subtitle", ""),
             "advertiser_name": campaign.get("advertiser_name", ""),
@@ -883,11 +899,13 @@ class AdOperationsManager:
             "is_public_notice": campaign.get("billing_model") == "PUBLIC",
             "priority_tier": int(campaign.get("priority_tier") or 2),
             "layout": layout,
-            "badge_text": cr.get("badge_text") or "业主礼遇",
+            "badge_text": cr.get("badge_text") or ("物业通知" if campaign.get("billing_model") == "PUBLIC" else "广告 · 业主礼遇"),
             "accent_color": cr.get("accent_color") or cat_meta["accent"],
             "icon": cr.get("icon") or cat_meta["icon"],
-            "image_data_url": (cr.get("image_data_url") or "") if include_full_image else "",
-            "hud_thumb_data_url": cr.get("hud_thumb_data_url") or "",
+            "image_url": f"/api/public/ad-media/{cid}?size=full&v={media_fp}" if raw_img else "",
+            "thumb_url": f"/api/public/ad-media/{cid}?size=thumb&v={media_fp}" if (raw_thumb or raw_img) else "",
+            "image_data_url": raw_img if include_full_image else "",
+            "hud_thumb_data_url": raw_thumb,
             "video_url": cr.get("video_url") or "",
             "cta_text": cr.get("cta_text") or "查看详情",
             "action_type": cr.get("action_type") or "coupon",
@@ -950,8 +968,9 @@ class AdOperationsManager:
             # Contextual overflow/tag match promotes urgency ahead of generic tier-2 ads
             eff_tier = 0 if bonus >= 90.0 else tier
             w = max(1, int(camp.get("weight") or 5))
-            # Smooth weighted jitter so multiple equal-tier advertisers share impressions fairly proportional to weight
-            jitter = random.random() * float(w) * 4.0
+            # Deterministic 60s time-bucket rotation so ETag stays stable during 4s polls when 0 cars move!
+            rot_seed = int(hashlib.sha1(f"{camp['campaign_id']}:{int(time.time() // 60)}".encode("utf-8")).hexdigest()[:6], 16)
+            jitter = (rot_seed % 1000) / 1000.0 * float(w) * 4.0
             scored.append((eff_tier, -(bonus + w * 6.0 + jitter), camp))
 
         if not scored:
@@ -991,12 +1010,33 @@ class AdOperationsManager:
         )
         if not matched:
             return {"enabled": bool(settings.get("ads_enabled", True)), "items": [], "primary": None}
-        pub_items = [self.to_public_ad(c, surface="18790_mobile", include_full_image=True) for c in matched]
+        pub_items = [self.to_public_ad(c, surface="18790_mobile", include_full_image=False) for c in matched]
+        # Keep primary compatible while avoiding duplicating multi-KB image blobs twice
         return {
             "enabled": True,
             "primary": pub_items[0],
             "items": pub_items,
         }
+
+    def get_campaign_media_bytes(self, campaign_id: str, size: str = "full") -> Optional[Tuple[bytes, str]]:
+        """Decode stored campaign poster or HUD thumbnail into raw binary JPEG bytes for `immutable` HTTP caching."""
+        camp = self.db.get_ad_campaign(campaign_id)
+        if not camp:
+            return None
+        cr = camp.get("creative") or {}
+        data_url = str(cr.get("hud_thumb_data_url") if size == "thumb" else (cr.get("image_data_url") or cr.get("hud_thumb_data_url")) or "").strip()
+        if not data_url:
+            return None
+        mime = "image/jpeg"
+        if data_url.startswith("data:") and ";base64," in data_url:
+            hdr, payload = data_url.split(";base64,", 1)
+            mime = hdr[5:] or "image/jpeg"
+        else:
+            payload = data_url
+        try:
+            return base64.b64decode(payload), mime
+        except Exception:
+            return None
 
     def select_for_voice_18791(
         self,
@@ -1168,7 +1208,10 @@ class AdOperationsManager:
         stat_date = datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
         plat = detect_client_platform(user_agent, explicit_hint=platform)
         surf = _clean_text(surface, 32) or "18790_mobile"
-        fp = self._client_fingerprint(client_ip, user_agent, external_uid)
+        clean_ip = str(client_ip or "").strip()
+        # Prevent curl loops from bypassing dedup by randomizing `visitor_fp`: anchor on `client_ip` when present!
+        ip_anchor = clean_ip if (clean_ip and clean_ip not in ("local", "127.0.0.1")) else ""
+        fp = self._client_fingerprint(clean_ip, user_agent, "" if ip_anchor else external_uid)
 
         dedup_skipped = False
         is_new_uv = False

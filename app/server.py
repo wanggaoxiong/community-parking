@@ -1,4 +1,6 @@
 import base64
+from concurrent.futures import ThreadPoolExecutor
+import gzip
 import hashlib
 import hmac
 import ipaddress
@@ -46,7 +48,9 @@ from app.homography import (
     subdivide_curved_row,
     subdivide_perspective_row,
 )
+from app.ai_mesh import MAX_AUDIO_TRANSCRIBE_BYTES, ai_mesh
 from app.recommender import ParkingRecommender
+from app.security_shield import auth_shield, verify_ad_event_token
 from app.sitemap_generator import SiteMapGenerator
 from app.spot_guard import SpotEvictionMonitor, render_pwa_icon_png
 from app.spot_tags import SPOT_TAG_CATALOG, sanitize_spot_tag_meta_for_public
@@ -67,7 +71,7 @@ MAX_HTTP_BODY_BYTES = 16 * 1024 * 1024  # 16 MB hard memory-safety limit
 
 def _compute_frontend_version() -> str:
     h = hashlib.sha1()
-    for name in ("index.html", "app.js", "styles.css"):
+    for name in ("index.html", "app.js", "styles.css", "tokens.css"):
         fp = STATIC_DIR / name
         if fp.is_file():
             st = fp.stat()
@@ -77,7 +81,7 @@ def _compute_frontend_version() -> str:
 
 def _compute_mobile_version() -> str:
     h = hashlib.sha1()
-    for name in ("mobile.html", "mobile.js", "mobile.css", "manifest.webmanifest"):
+    for name in ("mobile.html", "mobile.js", "mobile.css", "tokens.css", "manifest.webmanifest"):
         fp = STATIC_DIR / name
         if fp.is_file():
             st = fp.stat()
@@ -91,6 +95,7 @@ def _build_mobile_overview_payload(
     vehicle_type: str = "sedan",
     entry_gate_id: Optional[str] = None,
     tag_filter: Optional[str] = None,
+    exclude_groups: Optional[list[str]] = None,
 ) -> Dict[str, Any]:
     """
     Build a lightweight, privacy-sanitized read-only payload exclusively for the mobile owner viewer (:18790).
@@ -201,7 +206,8 @@ def _build_mobile_overview_payload(
             "occupied": g["occupied"],
             "blocked": g["blocked"],
             "unknown": g["unknown"],
-            "pending": g.get("pending", 0),
+            "pending": g.get("pending_confirming", g.get("pending", 0)),
+            "freshest_seen_age_sec": g.get("freshest_seen_age_sec"),
             "selected_door_walk": g.get("selected_door_walk"),
         }
         for g in (spatial_gov.get("spot_groups") or [])
@@ -223,6 +229,7 @@ def _build_mobile_overview_payload(
         acquire_lock=False,
         entry_gate_id=entry_gate_id or None,
         tag_filter=tag_filter,
+        exclude_groups=exclude_groups,
     )
     sanitized_rec = {
         "has_recommendation": bool(rec_raw.get("has_recommendation")),
@@ -254,6 +261,7 @@ def _build_mobile_overview_payload(
         total_effective_free=total_free,
     )
 
+    priv_st = ctx.vision.get_privacy_stats()
     return {
         "workspace_id": ctx.workspace_id,
         "workspace": ws_pub,
@@ -267,6 +275,10 @@ def _build_mobile_overview_payload(
         "total_ev_spots": total_ev,
         "total_ev_free": total_ev_free,
         "total_rentable_spots": total_rentable,
+        "privacy_summary": {
+            "raw_images_written_to_disk": int(priv_st.get("raw_images_written_to_disk", 0)),
+            "frames_destroyed_in_ram": int(priv_st.get("frames_destroyed_in_ram", 0)),
+        },
         "spot_tag_catalog": SPOT_TAG_CATALOG,
         "tag_availability": spatial_gov.get("tag_availability", []),
         "units": units_list,
@@ -349,6 +361,75 @@ class ParkingAppContext:
         self.ads = AdOperationsManager(self.db, workspace_id_getter=lambda: self.workspace_id)
         self.voice_gateway = VoiceGatewayService(self)
         self.spot_guard = SpotEvictionMonitor(on_preempt=self._handle_spot_preempt)
+        self._feedback_lock = threading.Lock()
+        self._strip_full_reports: Dict[str, Dict[str, float]] = {}
+
+    def verify_patrol_token(self, provided_token: str) -> bool:
+        if self.workspace_registry is not None:
+            return self.workspace_registry.verify_patrol_token(self.workspace_id, provided_token)
+        return self.verify_admin_token(provided_token)
+
+    def record_driver_strip_full_feedback(self, group_code: str, client_key: str) -> Dict[str, Any]:
+        """
+        Self-interested 1-tap driver feedback (`这排已满·换备选`):
+        - 1st reporter: clears camera frame-diff cache + acquires 1 temporary 45s soft lock (no DB flip, blocks neighbor abuse).
+        - >=2 distinct reporters within 10 min: opens a non-confrontational `spot_false_free` review ticket in `telemetry.db`.
+        """
+        gc = str(group_code or "").strip()[:40]
+        ck = str(client_key or "anon").strip()[:64]
+        if not gc:
+            raise ValueError("请指定要切换的车位带编码")
+        now = time.time()
+        spots = [s for s in self.db.list_spots() if s.get("group_code") == gc or s.get("zone_id") == gc]
+        if not spots:
+            return {"ok": True, "group_code": gc, "consensus_count": 0}
+        cam_ids = {str(s.get("camera_id")) for s in spots if s.get("camera_id") and s.get("camera_id") != "UNASSIGNED"}
+        for cid in cam_ids:
+            self.vision.clear_frame_cache(cid)
+
+        with self._feedback_lock:
+            grp_map = self._strip_full_reports.setdefault(gc, {})
+            grp_map = {k: ts for k, ts in grp_map.items() if (now - ts) <= 600.0}
+            grp_map[ck] = now
+            self._strip_full_reports[gc] = grp_map
+            consensus_cnt = len(grp_map)
+
+        # Place 1 short-lived soft lock keyed to this driver so immediate followers also prefer backup
+        zid = str(spots[0].get("zone_id") or "")
+        with self.recommender._lock:
+            self.recommender._purge_expired(now)
+            self.recommender._soft_locks = [
+                lk for lk in self.recommender._soft_locks if lk.get("owner_key") != f"fb:{ck}"
+            ]
+            self.recommender._soft_locks.append(
+                {
+                    "lock_id": f"fb{int(now) % 100000}",
+                    "owner_key": f"fb:{ck}",
+                    "zone_id": zid,
+                    "group_code": gc,
+                    "zone_name": spots[0].get("group_name") or zid,
+                    "driver_tag": "车主现场反馈复核",
+                    "unit_id": "",
+                    "created_at": now,
+                    "expires_at": now + 45.0,
+                }
+            )
+
+        if consensus_cnt >= 2:
+            with self.telemetry._lock, self.telemetry._connect() as conn:
+                tid = f"GOV_FALSE_FREE_{gc}"
+                summary = f"车位带「{spots[0].get('group_name') or gc}」10分钟内获 {consensus_cnt} 位车主反馈现场已停满，建议巡检遮挡或微调3D框"
+                conn.execute(
+                    """
+                    INSERT INTO governance_tickets
+                    (ticket_id, workspace_id, ticket_type, target_id, zone_id, summary, status, first_detected_at, updated_at)
+                    VALUES (?, ?, 'spot_false_free', ?, ?, ?, 'open', ?, ?)
+                    ON CONFLICT(ticket_id) DO UPDATE SET
+                        summary = excluded.summary, status = 'open', updated_at = excluded.updated_at, resolved_at = NULL
+                    """,
+                    (tid, self.workspace_id, gc, zid, summary, now, now),
+                )
+        return {"ok": True, "group_code": gc, "consensus_count": consensus_cnt}
 
     @property
     def telemetry(self) -> SplitTelemetryStore:
@@ -579,7 +660,7 @@ def is_trusted_reverse_proxy_peer(peer_ip: str) -> bool:
         return True
     try:
         ip = ipaddress.ip_address(raw)
-        if ip.is_loopback or ip.is_private:
+        if ip.is_loopback:
             return True
         extra_cidrs = os.environ.get("TRUSTED_PROXY_CIDRS", "").strip()
         if extra_cidrs:
@@ -635,6 +716,28 @@ def try_handle_public_ad_get(
     qs: Dict[str, list[str]],
     default_surface: str = "18790_mobile",
 ) -> bool:
+    m_media = re.match(r"^/api/public/ad-media/([A-Za-z0-9_-]{2,48})$", path)
+    if m_media:
+        cid_m = m_media.group(1)
+        sz_m = (qs.get("size") or ["full"])[0].strip().lower()
+        media_pair = ctx.ads.get_campaign_media_bytes(cid_m, size="thumb" if sz_m == "thumb" else "full")
+        if not media_pair:
+            handler._send_json({"ok": False, "error": "广告素材不存在"}, 404)
+            return True
+        img_bytes, mime_str = media_pair
+        try:
+            handler.send_response(200)
+            handler.send_header("Content-Type", mime_str)
+            handler.send_header("Content-Length", str(len(img_bytes)))
+            handler.send_header("Cache-Control", "public, max-age=31536000, immutable")
+            handler.send_header("Access-Control-Allow-Origin", "*")
+            handler.send_header("Connection", "close")
+            handler.end_headers()
+            handler.wfile.write(img_bytes)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        return True
+
     m_redir = re.match(r"^/r/([A-Za-z0-9_-]{2,48})$", path)
     if m_redir:
         cid = m_redir.group(1)
@@ -719,6 +822,11 @@ def try_handle_public_ad_post(
         return True
 
     if path == "/api/public/ad-event":
+        cid_ev = str(body.get("campaign_id") or "")
+        provided_ad_tok = str(body.get("ad_tok") or "").strip()
+        if provided_ad_tok and not verify_ad_event_token(provided_ad_tok, ctx.workspace_id, cid_ev):
+            handler._send_json({"ok": False, "error": "曝光验证令牌已过期或签名无效"}, 403)
+            return True
         ua = str(handler.headers.get("User-Agent") or "")
         plat = str(body.get("platform") or "").strip() or detect_client_platform(ua)
         surf = str(body.get("surface") or "").strip() or default_surface
@@ -774,6 +882,7 @@ def try_handle_public_ad_post(
 def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
     class ParkingRequestHandler(BaseHTTPRequestHandler):
         server_version = "CommunityParking/1.0"
+        timeout = 8.0
 
         def log_message(self, fmt: str, *args: Any) -> None:
             return  # Keep console clean
@@ -805,9 +914,15 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
             extra_headers: Optional[Dict[str, str]] = None,
         ) -> None:
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            use_gzip = len(body) >= 1024 and "gzip" in str(self.headers.get("Accept-Encoding") or "").lower()
+            if use_gzip:
+                body = gzip.compress(body, compresslevel=5)
             try:
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
+                if use_gzip:
+                    self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Vary", "Accept-Encoding")
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
                 self.send_header("Pragma", "no-cache")
@@ -924,7 +1039,17 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
 
                 if path == "/api/workspaces":
                     reg = root_ctx.ensure_workspace_registry()
+                    adm_tok_ws = self._extract_admin_token(qs)
+                    cip_ws = extract_handler_client_ip(self)
                     scoped_ws = (qs.get("scoped_ws") or [""])[0].strip() or None
+                    if not reg.verify_global_admin_token(adm_tok_ws):
+                        # Non-superadmin callers can only see their own workspace if authorized!
+                        if not ctx.verify_admin_token(adm_tok_ws):
+                            if adm_tok_ws:
+                                auth_shield.record_outcome("8790_admin", ctx.workspace_id, cip_ws, False)
+                            self._send_json({"ok": False, "admin_auth_required": True, "error": "需要输入管理口令"}, 401)
+                            return
+                        scoped_ws = ctx.workspace_id
                     self._send_json(
                         {
                             "ok": True,
@@ -945,18 +1070,29 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     )
                     return
 
-                if path.startswith("/api/") and not ctx.verify_admin_token(self._extract_admin_token(qs)):
-                    self._send_json(
-                        {
-                            "ok": False,
-                            "admin_auth_required": True,
-                            "workspace_id": ctx.workspace_id,
-                            "workspace_name": ctx.community_name(),
-                            "error": "需要输入该工作空间的管理口令",
-                        },
-                        401,
-                    )
-                    return
+                if path.startswith("/api/"):
+                    cip_g = extract_handler_client_ip(self)
+                    locked_g, retry_g = auth_shield.check_locked("8790_admin", ctx.workspace_id, cip_g)
+                    if locked_g:
+                        self._send_json({"ok": False, "error": f"管理口令尝试过于频繁，请 {retry_g} 秒后再试"}, 429)
+                        return
+                    adm_t_g = self._extract_admin_token(qs)
+                    if not ctx.verify_admin_token(adm_t_g):
+                        if adm_t_g:
+                            auth_shield.record_outcome("8790_admin", ctx.workspace_id, cip_g, False)
+                        self._send_json(
+                            {
+                                "ok": False,
+                                "admin_auth_required": True,
+                                "workspace_id": ctx.workspace_id,
+                                "workspace_name": ctx.community_name(),
+                                "error": "需要输入该工作空间的管理口令",
+                            },
+                            401,
+                        )
+                        return
+                    if adm_t_g:
+                        auth_shield.record_outcome("8790_admin", ctx.workspace_id, cip_g, True)
 
                 if path == "/api/spot-tags/catalog":
                     self._send_json({"ok": True, "catalog": SPOT_TAG_CATALOG})
@@ -1382,9 +1518,19 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     self._send_json({"ok": True, "sample_voice_text": sample_ok, "sample_full_text": sample_full})
                     return
 
-                if not ctx.verify_admin_token(self._extract_admin_token(qs)):
+                cip_p = extract_handler_client_ip(self)
+                locked_p2, retry_p2 = auth_shield.check_locked("8790_admin", ctx.workspace_id, cip_p)
+                if locked_p2:
+                    self._send_json({"error": f"管理口令尝试过于频繁，请 {retry_p2} 秒后再试"}, 429)
+                    return
+                adm_t_p = self._extract_admin_token(qs)
+                if not ctx.verify_admin_token(adm_t_p):
+                    if adm_t_p:
+                        auth_shield.record_outcome("8790_admin", ctx.workspace_id, cip_p, False)
                     self._send_json({"error": "需要输入该工作空间的管理口令"}, 401)
                     return
+                if adm_t_p:
+                    auth_shield.record_outcome("8790_admin", ctx.workspace_id, cip_p, True)
 
                 if path == "/api/recommend":
                     body = self._read_json()
@@ -2488,6 +2634,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                         reg.update_workspace("default", ws_sync_patch)
                     if "vlm" in body:
                         ctx.vision.clear_vlm_cache()
+                        ai_mesh.reset_circuits()
                     if "voice_gateway" in body:
                         ctx.voice_gateway.weixin_bridge.sync_worker_state()
                     self._send_json(updated)
@@ -2611,9 +2758,10 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
 
                 if path in ("/api/dev/purge-identities", "/api/reset"):
                     ctx.db.reset_seed_data()
-                    if ctx._telemetry_store is not None:
-                        ctx._telemetry_store.purge_all()
+                    ctx.telemetry.purge_all()
                     config_manager.reset_finops_ledger()
+                    auth_shield.reset_all()
+                    ai_mesh.reset_circuits()
                     ctx.vision.clear_frame_cache()
                     ctx.recommender.clear_locks()
                     ctx.recent_events.clear()
@@ -2834,6 +2982,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
             if rel == "index.html":
                 fe_ver = _compute_frontend_version()
                 html_txt = content.decode("utf-8")
+                html_txt = re.sub(r'/tokens\.css(?:\?v=[^"]*)?', f"/tokens.css?v={fe_ver}", html_txt)
                 html_txt = re.sub(r'/styles\.css(?:\?v=[^"]*)?', f"/styles.css?v={fe_ver}", html_txt)
                 html_txt = re.sub(r'/app\.js(?:\?v=[^"]*)?', f"/app.js?v={fe_ver}", html_txt)
                 html_txt = re.sub(
@@ -2845,6 +2994,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
             elif rel == "mobile.html":
                 mob_ver = _compute_mobile_version()
                 html_txt = content.decode("utf-8")
+                html_txt = re.sub(r'/tokens\.css(?:\?v=[^"]*)?', f"/tokens.css?v={mob_ver}", html_txt)
                 html_txt = re.sub(r'/mobile\.css(?:\?v=[^"]*)?', f"/mobile.css?v={mob_ver}", html_txt)
                 html_txt = re.sub(r'/mobile\.js(?:\?v=[^"]*)?', f"/mobile.js?v={mob_ver}", html_txt)
                 html_txt = re.sub(
@@ -2855,7 +3005,12 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                 content = html_txt.encode("utf-8")
             req_v = (parse_qs(urlparse(self.path).query).get("v") or [""])[0].strip()
             expected_v = _compute_mobile_version() if rel.startswith("mobile.") else _compute_frontend_version()
-            is_immutable = (not rel.endswith(".html")) and rel != "sw.js" and bool(req_v) and req_v == expected_v
+            is_immutable = (
+                (not rel.endswith(".html"))
+                and rel != "sw.js"
+                and bool(req_v)
+                and req_v in {expected_v, _compute_frontend_version(), _compute_mobile_version()}
+            )
             try:
                 self.send_response(HTTPStatus.OK)
                 content_type = mime or "application/octet-stream"
@@ -2884,6 +3039,7 @@ MOBILE_ALLOWED_STATIC_FILES = frozenset(
         "mobile.html",
         "mobile.css",
         "mobile.js",
+        "tokens.css",
         "manifest.webmanifest",
         "sw.js",
     }
@@ -2899,15 +3055,37 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
 
     class MobileViewerRequestHandler(BaseHTTPRequestHandler):
         server_version = "CommunityParkingMobile/1.0"
+        timeout = 8.0
 
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
-        def _send_json(self, data: Any, status: int = 200) -> None:
+        def _send_json(self, data: Any, status: int = 200, etag: str = "") -> None:
+            if status == 200 and etag:
+                inm = str(self.headers.get("If-None-Match") or "").strip()
+                if inm and (inm == etag or inm == f'"{etag}"'):
+                    try:
+                        self.send_response(304)
+                        self.send_header("ETag", f'"{etag}"')
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    return
+
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            use_gzip = len(body) >= 1024 and "gzip" in str(self.headers.get("Accept-Encoding") or "").lower()
+            if use_gzip:
+                body = gzip.compress(body, compresslevel=5)
             try:
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
+                if use_gzip:
+                    self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Vary", "Accept-Encoding")
+                if etag:
+                    self.send_header("ETag", f'"{etag}"')
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
                 self.send_header("Pragma", "no-cache")
@@ -2942,6 +3120,74 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
             ctx = root_ctx.resolve_workspace_context(req_ws_id)
             if try_handle_public_ad_post(self, ctx, path, qs=qs, default_surface="18790_mobile"):
                 return
+
+            cip = extract_handler_client_ip(self)
+            tok = extract_request_token(qs, self.headers) or str(self.headers.get("X-Workspace-Admin-Token") or "").strip()
+
+            if path == "/api/mobile/feedback-full":
+                if not ctx.verify_viewer_token(tok):
+                    self._send_json({"ok": False, "error": "请先验证访问口令"}, 401)
+                    return
+                raw_len = int(self.headers.get("Content-Length") or "0")
+                if raw_len <= 0 or raw_len > 4096:
+                    self._send_json({"ok": False, "error": "请求载荷无效"}, 400)
+                    return
+                try:
+                    jb = json.loads(self.rfile.read(raw_len).decode("utf-8"))
+                    fp_k = str(jb.get("visitor_fp") or cip)[:48]
+                    res_fb = ctx.record_driver_strip_full_feedback(
+                        group_code=str(jb.get("group_code") or jb.get("zone_id") or ""),
+                        client_key=f"{cip}:{fp_k}",
+                    )
+                    self._send_json(res_fb)
+                except ValueError as ve:
+                    self._send_json({"ok": False, "error": str(ve)}, 400)
+                return
+
+            if path in ("/api/patrol/resolve", "/api/patrol/emergency-notice"):
+                locked, retry_s = auth_shield.check_locked("patrol", ctx.workspace_id, cip)
+                if locked:
+                    self._send_json({"ok": False, "error": f"尝试过多，请 {retry_s} 秒后再试"}, 429)
+                    return
+                if not ctx.verify_patrol_token(tok):
+                    if tok:
+                        auth_shield.record_outcome("patrol", ctx.workspace_id, cip, False)
+                    self._send_json({"ok": False, "error": "巡逻管家口令验证未通过"}, 401)
+                    return
+                auth_shield.record_outcome("patrol", ctx.workspace_id, cip, True)
+                raw_len = int(self.headers.get("Content-Length") or "0")
+                jb = json.loads(self.rfile.read(min(8192, max(0, raw_len))).decode("utf-8")) if raw_len > 0 else {}
+                if path == "/api/patrol/resolve":
+                    resolved = ctx.telemetry.resolve_governance_ticket(
+                        ticket_id=str(jb.get("ticket_id") or ""),
+                        note=str(jb.get("note") or "巡逻管家手机端现场处置恢复"),
+                        core_db=ctx.db,
+                    )
+                    if resolved and resolved.get("ticket_type") == "spot_blocked":
+                        for c_rec in ctx.db.list_cameras():
+                            ctx.vision.clear_frame_cache(c_rec["camera_id"])
+                    self._send_json({"ok": bool(resolved), "ticket": resolved}, 200 if resolved else 404)
+                    return
+                # /api/patrol/emergency-notice
+                ttl = str(jb.get("title") or "").strip()[:64]
+                if not ttl:
+                    self._send_json({"ok": False, "error": "请输入公益通知标题"}, 400)
+                    return
+                saved_pub = ctx.ads.save_campaign(
+                    {
+                        "campaign_id": "AD_PATROL_EMERGENCY",
+                        "title": ttl,
+                        "subtitle": str(jb.get("subtitle") or "物业服务中心实时发布"),
+                        "advertiser_name": "物业服务中心",
+                        "category": "property_notice",
+                        "billing_model": "PUBLIC",
+                        "priority_tier": 1,
+                        "enabled": True,
+                    }
+                )
+                self._send_json({"ok": True, "campaign": saved_pub})
+                return
+
             self._reject_readonly()
 
         def do_PUT(self) -> None:
@@ -2984,9 +3230,49 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
                 if try_handle_public_ad_get(self, ctx, path, qs, default_surface="18790_mobile"):
                     return
 
+                cip = extract_handler_client_ip(self)
+                if path in ("/patrol", "/patrol/"):
+                    from app.patrol_console import render_patrol_guard_html
+
+                    send_handler_html(self, render_patrol_guard_html(ctx.community_name(), ctx.workspace_id), 200)
+                    return
+
+                if path == "/api/patrol/overview":
+                    ptok = tok or str(self.headers.get("X-Workspace-Admin-Token") or "").strip()
+                    locked_p, retry_p = auth_shield.check_locked("patrol", ctx.workspace_id, cip)
+                    if locked_p:
+                        self._send_json({"ok": False, "error": f"尝试过于频繁，请 {retry_p} 秒后再试"}, 429)
+                        return
+                    if not ctx.verify_patrol_token(ptok):
+                        if ptok:
+                            auth_shield.record_outcome("patrol", ctx.workspace_id, cip, False)
+                        self._send_json({"ok": False, "error": "需要巡逻管家口令"}, 401)
+                        return
+                    auth_shield.record_outcome("patrol", ctx.workspace_id, cip, True)
+                    ctx.telemetry.sync_governance_tickets(ctx.db.list_spots(), ctx.db.list_cameras())
+                    zones_p = ctx.recommender.get_zone_summaries()
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "community_name": ctx.community_name(),
+                            "tickets": ctx.telemetry.list_governance_tickets(only_open=True),
+                            "zones": [
+                                {"zone_id": z["zone_id"], "name": z["name"], "effective_free": z["effective_free"], "total_capacity": z["total_capacity"]}
+                                for z in zones_p
+                            ],
+                        }
+                    )
+                    return
+
                 if path == "/api/mobile/workspace-auth":
+                    locked_a, retry_a = auth_shield.check_locked("18790_mobile", ctx.workspace_id, cip)
+                    if locked_a:
+                        self._send_json({"ok": False, "error": f"口令尝试过于频繁，请 {retry_a} 秒后再试"}, 429)
+                        return
                     ws_pub = ctx.get_public_workspace_profile(include_templates=False)
                     is_auth = ctx.verify_viewer_token(tok)
+                    if ws_pub.get("has_access_token") and tok:
+                        auth_shield.record_outcome("18790_mobile", ctx.workspace_id, cip, bool(is_auth))
                     self._send_json(
                         {
                             "ok": True,
@@ -2998,34 +3284,64 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     )
                     return
 
-                if path.startswith("/api/mobile/") and not ctx.verify_viewer_token(tok):
-                    ws_pub = ctx.get_public_workspace_profile(include_templates=False)
-                    self._send_json(
-                        {
-                            "ok": False,
-                            "auth_required": True,
-                            "workspace_id": ctx.workspace_id,
-                            "workspace_name": ws_pub.get("name") or ctx.community_name(),
-                            "error": "该场所已开启身份验证，请输入专属访问口令",
-                        },
-                        401,
-                    )
-                    return
+                if path.startswith("/api/mobile/"):
+                    locked_m, retry_m = auth_shield.check_locked("18790_mobile", ctx.workspace_id, cip)
+                    if locked_m:
+                        self._send_json({"ok": False, "error": f"口令尝试过于频繁，请 {retry_m} 秒后再试"}, 429)
+                        return
+                    if not ctx.verify_viewer_token(tok):
+                        if tok:
+                            auth_shield.record_outcome("18790_mobile", ctx.workspace_id, cip, False)
+                        ws_pub = ctx.get_public_workspace_profile(include_templates=False)
+                        self._send_json(
+                            {
+                                "ok": False,
+                                "auth_required": True,
+                                "workspace_id": ctx.workspace_id,
+                                "workspace_name": ws_pub.get("name") or ctx.community_name(),
+                                "error": "该场所已开启身份验证，请输入专属访问口令",
+                            },
+                            401,
+                        )
+                        return
+                    if tok:
+                        auth_shield.record_outcome("18790_mobile", ctx.workspace_id, cip, True)
 
                 if path == "/api/mobile/overview":
                     vtype = (qs.get("vehicle_type") or ["sedan"])[0]
                     sel_uid = (qs.get("unit_id") or qs.get("unit") or [""])[0] or None
                     gate_id = (qs.get("entry_gate_id") or qs.get("gate_id") or [""])[0] or None
                     tag_flt = (qs.get("tag") or qs.get("tag_filter") or [""])[0] or None
-                    self._send_json(
-                        _build_mobile_overview_payload(
-                            ctx,
-                            unit_id=sel_uid,
-                            vehicle_type=vtype,
-                            entry_gate_id=gate_id,
-                            tag_filter=tag_flt,
-                        )
+                    excl_raw = (qs.get("exclude_groups") or [""])[0].strip()
+                    excl_list = [x.strip() for x in excl_raw.split(",") if x.strip()] if excl_raw else None
+                    payload_ov = _build_mobile_overview_payload(
+                        ctx,
+                        unit_id=sel_uid,
+                        vehicle_type=vtype,
+                        entry_gate_id=gate_id,
+                        tag_filter=tag_flt,
+                        exclude_groups=excl_list,
                     )
+                    # Compute deterministic state ETag (excluding `ts` & freshest_seen_age_sec jitter)
+                    etag_src = json.dumps(
+                        {
+                            "v": payload_ov["mobile_version"],
+                            "u": payload_ov["selected_unit_id"],
+                            "vt": payload_ov["vehicle_type"],
+                            "tf": payload_ov["tag_filter"],
+                            "sm": (payload_ov.get("site_map") or {}).get("updated_at"),
+                            "sp": [
+                                (z["zone_id"], [(s["spot_id"], s["effective_status"], s["free_units"], s.get("tags")) for s in z.get("spots", [])])
+                                for z in payload_ov.get("zones", [])
+                            ],
+                            "lk": len(payload_ov.get("active_locks") or []),
+                            "ad": [i["campaign_id"] for i in (payload_ov.get("ads") or {}).get("items", [])],
+                            "ex": excl_list or [],
+                        },
+                        ensure_ascii=False,
+                    )
+                    ov_etag = hashlib.sha1(etag_src.encode("utf-8")).hexdigest()[:14]
+                    self._send_json(payload_ov, etag=ov_etag)
                     return
 
                 if path == "/api/mobile/backdrop":
@@ -3130,6 +3446,7 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
             if rel == "mobile.html":
                 mob_ver = _compute_mobile_version()
                 html_txt = content.decode("utf-8")
+                html_txt = re.sub(r'/tokens\.css(?:\?v=[^"]*)?', f"/tokens.css?v={mob_ver}", html_txt)
                 html_txt = re.sub(r'/mobile\.css(?:\?v=[^"]*)?', f"/mobile.css?v={mob_ver}", html_txt)
                 html_txt = re.sub(r'/mobile\.js(?:\?v=[^"]*)?', f"/mobile.js?v={mob_ver}", html_txt)
                 html_txt = re.sub(
@@ -3173,6 +3490,20 @@ class MobileThreadingHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 128
 
+    def __init__(self, server_address, RequestHandlerClass):
+        self._worker_pool = ThreadPoolExecutor(max_workers=64, thread_name_prefix="mob-http")
+        super().__init__(server_address, RequestHandlerClass)
+
+    def process_request(self, request, client_address) -> None:
+        self._worker_pool.submit(self.process_request_thread, request, client_address)
+
+    def server_close(self) -> None:
+        try:
+            self._worker_pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+        super().server_close()
+
 
 def create_mobile_http_server(
     host: str = "0.0.0.0", port: int = 18790, ctx: ParkingAppContext = app_ctx
@@ -3188,7 +3519,11 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
 
     def __init__(self, server_address, RequestHandlerClass, ctx_ref: Optional[ParkingAppContext] = None):
         self._ctx_ref = ctx_ref
+        self._worker_pool = ThreadPoolExecutor(max_workers=64, thread_name_prefix="adm-http")
         super().__init__(server_address, RequestHandlerClass)
+
+    def process_request(self, request, client_address) -> None:
+        self._worker_pool.submit(self.process_request_thread, request, client_address)
 
     def shutdown(self) -> None:
         if self._ctx_ref is not None:
@@ -3215,6 +3550,10 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
                 self._ctx_ref.db.close()
             except Exception:
                 pass
+        try:
+            self._worker_pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
         super().server_close()
 
 
@@ -3223,7 +3562,9 @@ def create_http_server(
 ) -> ThreadingHTTPServer:
     handler_cls = make_http_handler(ctx)
     srv = ReusableThreadingHTTPServer((host, port), handler_cls, ctx_ref=ctx)
-    ctx.start_calib_scheduler()
-    ctx.start_camera_ingestor()
-    ctx.spot_guard.start_if_enabled()
+    proc_role = os.environ.get("PARKING_PROCESS_ROLE", "all").strip().lower()
+    if proc_role in ("all", "worker", ""):
+        ctx.start_calib_scheduler()
+        ctx.start_camera_ingestor()
+        ctx.spot_guard.start_if_enabled()
     return srv

@@ -248,7 +248,7 @@ body {
   padding: 0 12px;
   border-radius: 11px;
   border: 1px solid var(--line-strong);
-  background: #ffffff;
+  background: var(--surface-solid);
   font-size: 14px;
   color: var(--text);
   outline: none;
@@ -326,7 +326,7 @@ body.is-embed .m-map-stage {
 }
 
 .m-select-wrap:focus-within {
-  background: #ffffff;
+  background: var(--surface-solid);
   box-shadow: inset 0 0 0 1.5px var(--accent), 0 2px 8px rgba(0, 113, 227, 0.1);
 }
 
@@ -521,7 +521,7 @@ body.is-embed .m-map-stage {
 }
 
 .m-seg-btn.is-active {
-  background: #ffffff;
+  background: var(--surface-solid);
   color: var(--text);
   font-weight: 700;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
@@ -540,7 +540,7 @@ body.is-embed .m-map-stage {
 }
 
 .m-voice-select-wrap:focus-within {
-  background: #ffffff;
+  background: var(--surface-solid);
   box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 
@@ -688,7 +688,7 @@ body.is-embed .m-map-stage {
 
 /* 3. Integrated Recommendation Strip */
 .m-guidance-strip {
-  background: rgba(248, 250, 252, 0.72);
+  background: var(--cp-surface-sub, rgba(118, 118, 128, 0.07));
   border-top: 0.5px solid var(--line);
   padding: 8.5px 12px 9px;
   display: flex;
@@ -698,8 +698,8 @@ body.is-embed .m-map-stage {
 }
 
 .m-guidance-strip.is-full {
-  background: rgba(255, 245, 245, 0.85);
-  border-top-color: rgba(255, 59, 48, 0.16);
+  background: rgba(217, 119, 6, 0.12);
+  border-top-color: rgba(217, 119, 6, 0.25);
 }
 
 .m-guide-main {
@@ -808,7 +808,7 @@ body.is-embed .m-map-stage {
   position: relative;
   flex: 1;
   min-height: 230px;
-  background: #f8fafc;
+  background: var(--map-canvas);
   border: 0.5px solid var(--line-strong);
   border-radius: 20px;
   box-shadow: var(--shadow-card);
@@ -864,8 +864,8 @@ body.is-embed .m-map-stage {
 .m-zoom-stepper {
   display: flex;
   flex-direction: column;
-  background: rgba(255, 255, 255, 0.86);
-  border: 0.5px solid rgba(15, 23, 42, 0.12);
+  background: var(--surface);
+  border: 0.5px solid var(--line-strong);
   border-radius: 11px;
   box-shadow: var(--shadow-float);
   overflow: hidden;
@@ -881,15 +881,15 @@ body.is-embed .m-map-stage {
 }
 
 .m-zoom-stepper .m-tool-btn + .m-tool-btn {
-  border-top: 0.5px solid rgba(15, 23, 42, 0.1);
+  border-top: 0.5px solid var(--line);
 }
 
 .m-tool-btn {
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   border-radius: 11px;
-  border: 0.5px solid rgba(15, 23, 42, 0.12);
-  background: rgba(255, 255, 255, 0.86);
+  border: 0.5px solid var(--line-strong);
+  background: var(--surface);
   color: var(--text);
   font-size: 12px;
   font-weight: 600;
@@ -960,8 +960,8 @@ body.is-embed .m-map-stage {
   padding: 5px 12px;
   max-width: calc(100% - 16px);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.88);
-  border: 0.5px solid rgba(15, 23, 42, 0.1);
+  background: var(--surface);
+  border: 0.5px solid var(--line-strong);
   box-shadow: 0 2px 10px rgba(15, 23, 42, 0.07);
   font-size: 11px;
   font-weight: 600;
@@ -982,7 +982,7 @@ body.is-embed .m-map-stage {
 .lg-sep {
   width: 1px;
   height: 10px;
-  background: rgba(15, 23, 42, 0.12);
+  background: var(--line-strong);
 }
 
 .lg-dot {
@@ -993,15 +993,15 @@ body.is-embed .m-map-stage {
 }
 
 .lg-free {
-  background: #24b83b;
+  background: var(--cp-stall-free, #10b981);
 }
 
 .lg-occ {
-  background: #f03226;
+  background: var(--cp-stall-occupied, #64748b);
 }
 
 .lg-blk {
-  background: #f58a00;
+  background: var(--cp-stall-blocked, #d97706);
 }
 
 .lg-rent {

@@ -81,7 +81,24 @@ VISITOR_PASS_KINDS: Dict[str, Dict[str, Any]] = {
 _CN_PROVINCES = "京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼使领"
 _RE_STRICT_PLATE = re.compile(rf"^([{_CN_PROVINCES}][A-Z][A-HJ-NP-Z0-9]{{5,6}})$")
 _RE_EXTRACT_PLATE = re.compile(rf"([{_CN_PROVINCES}]\s*[A-Za-z]\s*[·•\- ]?[A-Za-z0-9]{{5,6}})")
-_CN_DIGIT_MAP = str.maketrans("零〇一幺二两三四五六七八九", "0011223456789")
+_CN_DIGIT_MAP = str.maketrans("零〇洞欧一幺壹二两贰三叁四肆五伍六陆七拐柒八捌九勾玖", "00001112223344556677788999")
+_HOMOPHONE_LETTER_PAIRS = (
+    ("滴", "D"), ("弟", "D"), ("地", "D"),
+    ("爱", "A"), ("艾", "A"),
+    ("比", "B"), ("币", "B"), ("必", "B"),
+    ("西", "C"), ("希", "C"),
+    ("伊", "E"), ("衣", "E"),
+    ("福", "F"), ("夫", "F"),
+    ("吉", "J"), ("杰", "J"),
+    ("凯", "K"), ("开", "K"),
+    ("乐", "L"), ("艾尔", "L"),
+    ("姆", "M"), ("恩", "N"),
+    ("皮", "P"), ("秋", "Q"), ("阿", "R"),
+    ("丝", "S"), ("思", "S"),
+    ("替", "T"), ("提", "T"),
+    ("优", "U"), ("维", "V"), ("微", "V"),
+    ("达", "W"), ("克斯", "X"), ("歪", "Y"), ("贼", "Z"),
+)
 _OCR_CONFUSION_GROUPS = (
     frozenset({"0", "O", "D", "Q"}),
     frozenset({"8", "B"}),
@@ -92,9 +109,21 @@ _OCR_CONFUSION_GROUPS = (
 )
 
 
+def _calibrate_spoken_alnum(raw: str) -> str:
+    """Calibrate Chinese spoken digits/homophones (e.g. `幺洞拐八 -> 1078`, `鄂A八八九九洞 -> 鄂A88990`)."""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    for src, dst in _HOMOPHONE_LETTER_PAIRS:
+        # Only replace homophone letters when adjacent to a province char or inside plate context
+        s = re.sub(rf"(?<=[{_CN_PROVINCES}A-Za-z0-9]){src}", dst, s)
+    return s.translate(_CN_DIGIT_MAP)
+
+
 def normalize_cn_plate(raw: str) -> str:
-    """Normalize Chinese 7-char / 8-char NEV license plate (e.g. `鄂a·88990` -> `鄂A88990`)."""
-    s = re.sub(r"[\s·•\-_.,，。]+", "", str(raw or "").strip()).upper()
+    """Normalize Chinese 7-char / 8-char NEV license plate (including spoken homophone calibration)."""
+    calibrated = _calibrate_spoken_alnum(raw)
+    s = re.sub(r"[\s·•\-_.,，。]+", "", calibrated).upper()
     if not s:
         return ""
     m = _RE_EXTRACT_PLATE.search(s)
@@ -134,7 +163,7 @@ def extract_code_or_plate_from_speech(raw_query: str) -> Tuple[str, str]:
     plate = normalize_cn_plate(raw)
     if plate:
         return "", plate
-    norm_digits = raw.translate(_CN_DIGIT_MAP)
+    norm_digits = _calibrate_spoken_alnum(raw)
     compact = re.sub(r"\s+", "", norm_digits)
     m4 = re.search(r"(?<!\d)(\d{4})(?!\d)", compact)
     if m4:
@@ -144,6 +173,176 @@ def extract_code_or_plate_from_speech(raw_query: str) -> Tuple[str, str]:
     if m_tail:
         return "", m_tail.group(1)
     return "", ""
+
+
+def parse_spoken_visitor_invite(raw_speech: str, units: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Deterministic `<0.5ms` `¥0` parser for host resident 1-sentence voice invitation:
+    e.g. `'明天下午鄂A88990来5栋1单元探亲住7天'` or `'爸妈粤BD12345来3号楼常住一个月'`
+    """
+    raw = str(raw_speech or "").strip()
+    cal = _calibrate_spoken_alnum(raw)
+    plate = normalize_cn_plate(raw)
+
+    # Remove the extracted plate digits before matching building/unit numbers!
+    text_no_plate = cal
+    if plate:
+        for ch in (raw, cal):
+            text_no_plate = re.sub(re.escape(plate[-4:]), " ", text_no_plate, flags=re.IGNORECASE)
+
+    matched_unit_id = ""
+    m_bu = re.search(r"([A-Za-z0-9]{1,3})\s*(?:号楼|栋|幢|座)\s*(?:(\d{1,2})\s*单元)?", text_no_plate)
+    if not m_bu:
+        m_bu = re.search(r"(?<!\d)(\d{1,2})\s*[-—]\s*(\d{1,2})(?!\d)", text_no_plate)
+    if m_bu:
+        bldg = str(m_bu.group(1)).upper()
+        uno = str(m_bu.group(2) or "1")
+        cand_exact = f"{bldg}-{uno}"
+        for u in units or []:
+            uid = str(u.get("unit_id") or "")
+            if uid.upper() == cand_exact or uid.upper() == bldg:
+                matched_unit_id = uid
+                break
+        if not matched_unit_id:
+            for u in units or []:
+                uid = str(u.get("unit_id") or "")
+                if uid.upper().startswith(f"{bldg}-"):
+                    matched_unit_id = uid
+                    break
+
+    # Infer scenario & duration
+    pass_kind = "short_visit"
+    duration_key = "today"
+    note = ""
+    if any(k in raw for k in ("三个月", "90天", "一季度", "季度")):
+        pass_kind, duration_key, note = "family_long", "90d", "家人季度常住"
+    elif any(k in raw for k in ("一个月", "30天", "月度", "常住", "长住")):
+        pass_kind, duration_key, note = "family_long", "30d", "家人月度探亲"
+    elif any(k in raw for k in ("7天", "七天", "一周", "一星期", "爸妈", "父母", "岳父", "岳母", "老人", "探亲")):
+        pass_kind, duration_key, note = "family_long", "7d", "家人探亲"
+    elif any(k in raw for k in ("装修", "搬家", "送货", "拉货", "维修", "安装", "保洁", "家政", "师傅")):
+        pass_kind = "service"
+        duration_key = "4h" if ("4小时" in cal or "四小时" in raw or "半天" in raw) else "daytime"
+        note = "装修/搬家/服务"
+    elif any(k in raw for k in ("周末", "三天", "3天", "小住")):
+        pass_kind, duration_key, note = "overnight", "72h", "亲友周末小住"
+    elif any(k in raw for k in ("过夜", "住一晚", "明早", "24小时")):
+        pass_kind, duration_key, note = "overnight", "24h", "亲友过夜"
+    elif any(k in raw for k in ("4小时", "四小时", "吃个饭", "聚餐", "喝茶", "坐坐", "接人", "送人")):
+        pass_kind = "short_visit"
+        duration_key = "4h" if ("4小时" in cal or "四小时" in raw) else "today"
+        note = "亲友聚餐探访" if "聚餐" in raw or "吃" in raw else "亲友短时来访"
+
+    return {
+        "ok": True,
+        "raw_speech": raw,
+        "unit_id": matched_unit_id,
+        "plate_number": plate,
+        "pass_kind": pass_kind,
+        "duration_key": duration_key,
+        "note": note,
+    }
+
+
+def build_auto_inspection_board(ctx: Any) -> Dict[str, Any]:
+    """
+    Build real-time Automatic Camera Yard Inspection Board:
+    - Total capacity, net free, occupied, camera-covered count
+    - 3-Light Anomaly Summary:
+      * Red (`no_parking_violation`): `🚫 禁停区/消防道违停`
+      * Yellow (`multi_stall_straddle`): `⚠️ 停车不规范（一车占多位）`
+      * Orange (`ebike_or_blocked`): `🛵 电瓶车/锥桶/杂物霸位`
+    - Connected entrance/yard cameras for 1-click camera frame verification.
+    """
+    spots = ctx.db.list_spots()
+    cams = ctx.db.list_cameras()
+    tickets = ctx.telemetry.sync_governance_tickets(spots, cams)
+    zones = ctx.recommender.get_zone_summaries()
+
+    red_items = [t for t in tickets if t.get("ticket_type") == "no_parking_violation"]
+    yellow_items = [t for t in tickets if t.get("ticket_type") == "multi_stall_straddle"]
+    orange_items = [
+        t for t in tickets if t.get("ticket_type") in ("spot_blocked", "ebike_occupying_stall", "spot_false_free")
+    ]
+
+    # Live instant anomaly counts per zone (including active visual anomalies)
+    zone_anomalies: Dict[str, Dict[str, int]] = {}
+    for sp in spots:
+        zid = str(sp.get("zone_id") or "")
+        za = zone_anomalies.setdefault(zid, {"red": 0, "yellow": 0, "orange": 0})
+        st = str(sp.get("status") or "").upper()
+        sp_type = str(sp.get("spot_type") or "standard")
+        blob = f"{sp.get('last_reason') or ''} {sp.get('action_hint') or ''}".lower()
+        if sp_type == "no_parking_zone" and st in ("OCCUPIED", "BLOCKED"):
+            za["red"] += 1
+        elif st == "OCCUPIED" and ("跨线" in blob or "占多位" in blob or "cross_line" in blob):
+            za["yellow"] += 1
+        elif st == "BLOCKED" or any(k in blob for k in ("电瓶车", "电动车", "ebike", "三轮", "锥桶", "地锁")):
+            za["orange"] += 1
+
+    zone_cards = []
+    for z in zones:
+        zid = z["zone_id"]
+        za = zone_anomalies.get(zid) or {"red": 0, "yellow": 0, "orange": 0}
+        zone_cards.append(
+            {
+                "zone_id": zid,
+                "name": z["name"],
+                "effective_free": int(z["effective_free"]),
+                "total_capacity": int(z["total_capacity"]),
+                "occupied": int(z.get("occupied") or 0),
+                "camera_covered": bool(z.get("is_calibrated") or z.get("cameras")),
+                "red_no_parking": za["red"],
+                "yellow_straddle": za["yellow"],
+                "orange_ebike_blocked": za["orange"],
+            }
+        )
+
+    gate_cams = [
+        {
+            "camera_id": c["camera_id"],
+            "name": c.get("name") or c["camera_id"],
+            "has_frame": bool(c.get("has_template") or c.get("last_seen_at")),
+        }
+        for c in cams
+        if c.get("camera_id") and c["camera_id"] != "UNASSIGNED"
+    ]
+
+    tot_cap = sum(z["total_capacity"] for z in zone_cards)
+    tot_free = sum(z["effective_free"] for z in zone_cards)
+    return {
+        "total_capacity": tot_cap,
+        "total_effective_free": tot_free,
+        "total_occupied": max(0, tot_cap - tot_free),
+        "monitored_cameras_count": len(gate_cams),
+        "lights": {
+            "red_no_parking_count": max(len(red_items), sum(z["red_no_parking"] for z in zone_cards)),
+            "yellow_straddle_count": max(len(yellow_items), sum(z["yellow_straddle"] for z in zone_cards)),
+            "orange_ebike_blocked_count": max(len(orange_items), sum(z["orange_ebike_blocked"] for z in zone_cards)),
+        },
+        "zones": zone_cards,
+        "gate_cameras": gate_cams,
+    }
+
+
+def _read_camera_frame_ram(ctx: Any, camera_id: str) -> bytes:
+    """Pull or read latest camera frame bytes in RAM (`0` disk writes) for 1-click gate/yard OCR."""
+    cid = str(camera_id or "").strip()
+    if not cid:
+        return b""
+    cam_blobs = ctx.db.get_camera(cid, include_blobs=True)
+    if not cam_blobs:
+        return b""
+    for k in ("latest_frame_jpeg_b64", "full_frame_jpeg_b64", "template_jpeg_b64"):
+        raw_b64 = str(cam_blobs.get(k) or "").strip()
+        if raw_b64:
+            if "," in raw_b64:
+                raw_b64 = raw_b64.split(",", 1)[1]
+            try:
+                return base64.b64decode(raw_b64)
+            except Exception:
+                continue
+    return b""
 
 
 def plates_fuzzy_equivalent(p1: str, p2: str) -> bool:
@@ -881,16 +1080,27 @@ def try_handle_visitor_and_inspection_http(
                 vehicle_type="sedan",
                 acquire_lock=False,
             )
+            comm_nm = ctx.community_name().split("·")[0].strip()
+            prim_z = rec_park.get("primary")
+            if prim_z:
+                welcome_txt = (
+                    f"尊敬的{rec['unit_name']}访客您好，欢迎光临{comm_nm}。"
+                    f"当前院内还有{rec_park.get('total_effective_free', 0)}个空车位，"
+                    f"优先推荐您停往{prim_z.get('zone_name')}，步行至{rec['unit_name']}约{round(float(prim_z.get('walk_meters') or prim_z.get('distance_m') or 35))}米。"
+                )
+            else:
+                welcome_txt = f"尊敬的{rec['unit_name']}访客您好，欢迎光临{comm_nm}。当前院内地面车位暂满，建议留意周边临停引导。"
             handler._send_json(
                 {
                     "ok": True,
                     "community_name": ctx.community_name(),
                     "arrival_place": ws_pub.get("arrival_place") or config_manager.get().get("voice_gateway", {}).get("arrival_place", ""),
                     "pass": rec,
+                    "visitor_welcome_text": welcome_txt,
                     "parking_recommendation": {
                         "total_effective_free": rec_park.get("total_effective_free", 0),
-                        "primary": rec_park.get("primary"),
-                        "voice_text": rec_park.get("voice_text", ""),
+                        "primary": prim_z,
+                        "voice_text": welcome_txt,
                     },
                 }
             )
@@ -918,6 +1128,7 @@ def try_handle_visitor_and_inspection_http(
 
     if path not in (
         "/api/visitor/create",
+        "/api/visitor/parse-speech",
         "/api/visitor/bind-plate",
         "/api/visitor/revoke",
         "/api/patrol/verify-visitor",
@@ -938,6 +1149,11 @@ def try_handle_visitor_and_inspection_http(
         return True
 
     tok = _extract_any_token(qs, handler.headers, body)
+
+    if path == "/api/visitor/parse-speech":
+        parsed_inv = parse_spoken_visitor_invite(str(body.get("text") or body.get("speech") or ""), ctx.db.list_units())
+        handler._send_json(parsed_inv)
+        return True
 
     # 1) Public Visitor Self-Service Plate Binding (secured by 16-char high-entropy `invite_token`)
     if path == "/api/visitor/bind-plate":
@@ -1006,7 +1222,11 @@ def try_handle_visitor_and_inspection_http(
     auth_shield.record_outcome("patrol", ws_id, client_ip, True)
 
     if path == "/api/patrol/ocr-plate":
-        img_bytes = _decode_b64_img_bytes(str(body.get("image_base64") or ""))
+        img_bytes = (
+            _read_camera_frame_ram(ctx, str(body.get("camera_id") or ""))
+            if body.get("camera_id")
+            else _decode_b64_img_bytes(str(body.get("image_base64") or ""))
+        )
         ocr_res = vp_mgr.recognize_plate_ram(img_bytes, telemetry_store=ctx.telemetry)
         del img_bytes
         if ocr_res.get("plate"):
@@ -1021,8 +1241,15 @@ def try_handle_visitor_and_inspection_http(
 
     if path == "/api/patrol/verify-visitor":
         snap_plate = str(body.get("bind_plate") or "").strip()
-        if not snap_plate and body.get("image_base64"):
-            img_b = _decode_b64_img_bytes(str(body.get("image_base64") or ""))
+        if not snap_plate and (body.get("image_base64") or body.get("camera_id")):
+            img_b = (
+                _read_camera_frame_ram(ctx, str(body.get("camera_id") or ""))
+                if body.get("camera_id")
+                else _decode_b64_img_bytes(str(body.get("image_base64") or ""))
+            )
+            if not img_b and body.get("camera_id"):
+                handler._send_json({"ok": False, "error": "所选入口摄像头暂无实时抓拍画面，请改用手机拍照或输码核验"}, 400)
+                return True
             ocr_r = vp_mgr.recognize_plate_ram(img_b, telemetry_store=ctx.telemetry)
             del img_b
             snap_plate = str(ocr_r.get("plate") or "")

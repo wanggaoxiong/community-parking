@@ -9433,6 +9433,206 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 s.shutdown()
                 s.server_close()
 
+    def test_prod_council_round4_auto_inspection_3lights_voice_invite_simulator_zoom_and_ops(self) -> None:
+        """Round-4 permanent regression gates covering all 10 HITL review points."""
+        import time
+        from app.visitor_pass import extract_code_or_plate_from_speech, normalize_cn_plate
+        from app.security_shield import auth_shield
+
+        # 1) Spoken homophone & military digit calibration
+        c4, p_none = extract_code_or_plate_from_speech("门岗请核验放行码幺洞拐八")
+        self.assertEqual(c4, "1078")
+        self.assertEqual(p_none, "")
+        self.assertEqual(normalize_cn_plate("鄂A八八九九洞"), "鄂A88990")
+        self.assertEqual(normalize_cn_plate("粤B滴一二三四五"), "粤BD12345")
+
+        auth_shield.reset_all()
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace("default", {"patrol_token": "guard_r4_888"})
+        config_manager.reset_finops_ledger()
+        config_manager.update(
+            {
+                "finops": {"daily_budget_cny": 5.0},
+                "vlm": {
+                    "mode": "hybrid",
+                    "base_url": "https://foundry-ocr.openai.azure.com",
+                    "model": "gpt-4o",
+                    "api_key": "ocr-test-key",
+                },
+            }
+        )
+
+        adm_srv = create_http_server("127.0.0.1", 0, ctx)
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        v_port = voice_srv.server_address[1]
+        m_port = mob_srv.server_address[1]
+
+        try:
+            # 2) Host 1-sentence voice invite parser (`POST /api/visitor/parse-speech`)
+            units = ctx.db.list_units()
+            target_uid = units[0]["unit_id"]
+            bldg_prefix = target_uid.split("-")[0]
+            req_parse = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/parse-speech",
+                data=json.dumps({"text": f"爸妈粤B滴一二三四五来{bldg_prefix}号楼探亲常住30天"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_parse, timeout=5) as rp:
+                parsed = json.loads(rp.read().decode("utf-8"))
+            self.assertTrue(parsed["ok"])
+            self.assertEqual(parsed["plate_number"], "粤BD12345")
+            self.assertEqual(parsed["pass_kind"], "family_long")
+            self.assertEqual(parsed["duration_key"], "30d")
+            self.assertTrue(parsed["unit_id"].startswith(bldg_prefix))
+
+            # 3) Dignified visitor welcome speech + WeChat OpenGraph `<meta property="og:title">` injection
+            vp = ctx.visitor_passes.create_pass(
+                unit_id=target_uid,
+                unit_name=units[0]["name"],
+                pass_kind="short_visit",
+                duration_key="today",
+                plate_number="鄂A88990",
+            )
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/visitor/invite?invite_token={vp['invite_token']}", timeout=5
+            ) as ri:
+                inv_json = json.loads(ri.read().decode("utf-8"))
+            self.assertIn("尊敬的", inv_json["visitor_welcome_text"])
+            self.assertIn("访客您好", inv_json["visitor_welcome_text"])
+
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/?visit={vp['invite_token']}", timeout=5
+            ) as r_html:
+                visit_html = r_html.read().decode("utf-8")
+            self.assertIn('property="og:title"', visit_html)
+            self.assertIn("贵宾来访通行证", visit_html)
+
+            # 4) In-transit soft-lock counter (`in_transit_ahead >= 1`)
+            ctx.recommender.recommend(unit_id=target_uid, vehicle_type="sedan", acquire_lock=True)
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/voice/brief?unit={target_uid}&format=json", timeout=5
+            ) as rb:
+                br_data = json.loads(rb.read().decode("utf-8"))
+            self.assertGreaterEqual(int(br_data.get("in_transit_ahead") or 0), 1)
+
+            # 5) 3-Light Automatic Yard Inspection Board (`red` no-parking + `yellow` straddle + `orange` e-bike)
+            now_t = time.time()
+            cam0 = ctx.db.list_cameras()[0]["camera_id"]
+            ctx.db.apply_sitemap_layout(
+                spots_payload=[
+                    {
+                        "spot_id": "NP_R4_FIRE",
+                        "camera_id": cam0,
+                        "zone_id": ctx.db.list_zones()[0]["zone_id"],
+                        "label": "消防通道红灯位",
+                        "spot_type": "no_parking_zone",
+                        "capacity": 0,
+                        "map_x": 36.0,
+                        "map_y": 50.0,
+                        "map_w": 5.0,
+                        "map_h": 2.0,
+                        "map_custom": 1,
+                    }
+                ]
+            )
+            ctx.db.update_spot_state(
+                "NP_R4_FIRE",
+                {"status": "OCCUPIED", "free_units": 0, "occupied_units": 1, "last_changed_at": now_t - 260, "last_seen_at": now_t},
+            )
+            regular_spots = [s for s in ctx.db.list_spots() if s.get("spot_type") != "no_parking_zone" and s["camera_id"] != "UNASSIGNED"]
+            ctx.db.update_spot_state(
+                regular_spots[0]["spot_id"],
+                {
+                    "status": "OCCUPIED",
+                    "free_units": 0,
+                    "occupied_units": 1,
+                    "action_hint": "一车占多位跨线停放",
+                    "last_reason": "parked_stationary",
+                    "last_changed_at": now_t - 260,
+                    "last_seen_at": now_t,
+                },
+            )
+            ctx.db.update_spot_state(
+                regular_spots[1]["spot_id"],
+                {
+                    "status": "BLOCKED",
+                    "free_units": 0,
+                    "occupied_units": 1,
+                    "action_hint": "电瓶车占机动车位",
+                    "last_reason": "ebike_parked",
+                    "last_changed_at": now_t - 700,
+                    "last_seen_at": now_t,
+                },
+            )
+            req_ov = urllib.request.Request(
+                f"http://127.0.0.1:{m_port}/api/patrol/overview",
+                headers={"X-Parking-Token": "guard_r4_888"},
+            )
+            with urllib.request.urlopen(req_ov, timeout=5) as rov:
+                pov = json.loads(rov.read().decode("utf-8"))
+            lights = pov["inspection_board"]["lights"]
+            self.assertGreaterEqual(lights["red_no_parking_count"], 1)
+            self.assertGreaterEqual(lights["yellow_straddle_count"], 1)
+            self.assertGreaterEqual(lights["orange_ebike_blocked_count"], 1)
+            tk_types_r4 = {t["ticket_type"] for t in pov["tickets"]}
+            self.assertIn("ebike_occupying_stall", tk_types_r4)
+
+            # 6) Connected Camera 1-Click Gate Verification (`camera_id` in RAM, 0 disk writes)
+            img_arr = np.full((100, 200, 3), 210, dtype=np.uint8)
+            _, jpg_buf = cv2.imencode(".jpg", img_arr)
+            tiny_jpeg = base64.b64encode(jpg_buf.tobytes()).decode("ascii")
+            ctx.db.save_camera_template(cam0, tiny_jpeg, "", {}, 200, 100)
+
+            class _MockCamPlateResp:
+                status_code = 200
+
+                def json(self_inner):
+                    return {
+                        "choices": [{"message": {"content": json.dumps({"plate": "鄂A88990", "violation_hint": "none"})}}],
+                        "usage": {"prompt_tokens": 180, "completion_tokens": 16},
+                    }
+
+            with patch("requests.post", return_value=_MockCamPlateResp()):
+                req_cam_v = urllib.request.Request(
+                    f"http://127.0.0.1:{v_port}/api/patrol/verify-visitor",
+                    data=json.dumps({"camera_id": cam0, "confirm_admit": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Parking-Token": "guard_r4_888"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_cam_v, timeout=5) as rcv:
+                    cv_res = json.loads(rcv.read().decode("utf-8"))
+            self.assertTrue(cv_res["ok"])
+            self.assertTrue(cv_res["admitted"])
+            self.assertEqual(cv_res["pass"]["plate_number"], "鄂A88990")
+
+            # 7) UI & DOM invariants across `:18791`, `:18790`, and `:8790`
+            root_dir = Path(__file__).resolve().parents[1]
+            v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+            m_html = (root_dir / "static" / "mobile.html").read_text(encoding="utf-8")
+            i_html = (root_dir / "static" / "index.html").read_text(encoding="utf-8")
+            a_js = (root_dir / "static" / "app.js").read_text(encoding="utf-8")
+
+            self.assertIn("推荐车位已满 · 换下一处", v_html)
+            self.assertIn("推荐车位已满 · 换下一处", m_html)
+            self.assertIn("🚘 语音伴航", m_html)
+            self.assertIn("🗺️ 全屏大图", v_html)
+            self.assertIn("vgAutoInspectBoard", v_html)
+            self.assertIn("vgGuardAlbumFileInput", v_html)
+            self.assertIn("simScaleBox", i_html)
+            self.assertIn("btnAdsPublicLedgerCopy", i_html)
+            self.assertIn("Math.max(0.5,", a_js)
+        finally:
+            reg.update_workspace("default", {"clear_patrol_token": True})
+            auth_shield.reset_all()
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -29,7 +29,7 @@
       </div>
       <div class="m-top-actions">
         <button type="button" id="btnMobFontScale" class="m-aa-btn" title="切换适老字号档位（标准 / 大字 / 特大）" aria-label="切换字号大小">Aa</button>
-        <a id="mobOpenVoicePortalLink" class="m-aa-btn m-siri-hop" href="#" title="前往车载语音与 Siri 快捷指令页">🎙️ Siri</a>
+        <a id="mobOpenVoicePortalLink" class="m-aa-btn m-siri-hop" href="#" title="前往车载免手语音伴航、智能问答与访客通行证">🚘 语音伴航</a>
         <div class="m-net-pill" id="totalFreePill">
           <span class="m-net-prefix">净余</span>
           <strong id="totalFreeNum">--</strong>
@@ -154,9 +154,10 @@
         </div>
         <div class="cp-trust-row">
           <span class="cp-fresh-pill is-fresh" id="mobFreshnessPill">🟢 实时视觉核验中</span>
+          <span class="cp-fresh-pill is-warn" id="mobInTransitPill" hidden title="近期正前往该排车位的邻里车辆数"></span>
           <div style="display:inline-flex;align-items:center;gap:6px;margin-left:auto;">
             <span class="cp-privacy-pill" id="mobPrivacyBadge" title="所有视频帧仅在内存提取车位状态后毫秒级销毁，零原图落盘">🛡️ 零原图落盘</span>
-            <button type="button" id="btnMobRerouteFull" class="cp-reroute-btn" hidden title="现场发现该排已停满？一键切换备选车位并触发自动复核">↪️ 这排已满·换备选</button>
+            <button type="button" id="btnMobRerouteFull" class="cp-reroute-btn" hidden title="现场该处已停满？一键排除并切换推荐下一处空位">🔄 推荐车位已满 · 换下一处</button>
           </div>
         </div>
       </div>

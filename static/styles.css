@@ -7310,16 +7310,39 @@ body.map-studio-fullscreen .map-edit-sidebar {
   }
 }
 
+.cp-sim-modal-sheet {
+  max-width: 1360px !important;
+  width: 96vw !important;
+  max-height: 92dvh !important;
+  display: flex;
+  flex-direction: column;
+}
+
+.cp-sim-sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden !important;
+}
+
 .cp-sim-frame-wrap {
   display: flex;
   justify-content: center;
   align-items: center;
-  padding: 14px;
+  padding: 12px;
   background: var(--surface-subtle);
   border-radius: 16px;
   border: 1px solid var(--hairline);
-  overflow: auto;
-  min-height: 460px;
+  overflow: hidden;
+  height: clamp(420px, 72dvh, 780px);
+  position: relative;
+}
+
+.cp-sim-scale-box {
+  position: relative;
+  flex-shrink: 0;
 }
 
 .cp-sim-device-bezel {
@@ -7328,7 +7351,7 @@ body.map-studio-fullscreen .map-edit-sidebar {
   background: var(--bg-canvas);
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
   overflow: hidden;
-  transition: width 0.22s ease, height 0.22s ease;
+  transform-origin: top left;
 }
 
 .cp-sim-device-bezel iframe {
@@ -7336,6 +7359,165 @@ body.map-studio-fullscreen .map-edit-sidebar {
   height: 100%;
   border: none;
   display: block;
+}
+
+/* ==================== Round-4 Visual HomeKit Camera Cards & Compact List Switcher ==================== */
+.cam-view-mode-btn {
+  border: none;
+  background: transparent;
+  padding: 5px 11px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.cam-view-mode-btn.active {
+  background: var(--surface-elevated, #fff);
+  color: var(--text-primary);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+}
+
+.cam-visual-stage {
+  position: relative;
+  width: 100%;
+  height: 146px;
+  border-radius: 13px;
+  overflow: hidden;
+  background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cam-visual-stage img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.cam-visual-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.cam-visual-top-overlay {
+  position: absolute;
+  top: 8px;
+  left: 9px;
+  right: 9px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.cam-visual-proto-tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(6px);
+  color: #e2e8f0;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.cam-visual-bottom-overlay {
+  position: absolute;
+  bottom: 8px;
+  left: 9px;
+  right: 9px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.cam-visual-free-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(5, 150, 105, 0.88);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 800;
+}
+
+.cam-visual-free-pill.is-zero {
+  background: rgba(217, 119, 6, 0.88);
+}
+
+.cam-clean-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cam-clean-bind-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.cam-more-drawer {
+  border-top: 1px dashed var(--hairline);
+  padding-top: 8px;
+}
+
+.cam-more-drawer summary {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.cam-more-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cam-hub-cards-grid.is-compact-list {
+  grid-template-columns: 1fr !important;
+  gap: 8px;
+}
+
+.cam-hub-cards-grid.is-compact-list .cam-mgmt-card {
+  flex-direction: row;
+  align-items: center;
+  padding: 10px 14px;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.cam-hub-cards-grid.is-compact-list .cam-visual-stage {
+  width: 112px;
+  height: 64px;
+  flex-shrink: 0;
+}
+
+.cam-hub-cards-grid.is-compact-list .cam-visual-top-overlay {
+  display: none;
+}
+
+.cam-hub-cards-grid.is-compact-list .cam-card-main-col {
+  flex: 1;
+  min-width: 220px;
+}
+
+.cam-hub-cards-grid.is-compact-list .cam-more-drawer {
+  border-top: none;
+  padding-top: 0;
 }
 
 

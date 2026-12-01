@@ -1,9 +1,9 @@
-"""Mobile-First Property Guard Patrol Console (`/patrol`).
+"""Mobile-First Property Guard Patrol & Auto-Inspection Console (`/patrol`).
 
-Designed for security guards and property stewards walking the yard with a phone or iPad:
-- Large `>=48px` touch targets, automatic light/dark mode, zero desktop complexity.
-- Scoped strictly to `patrol_token` (or `admin_token`): 1-tap clearance ticket resolution
-  and 10-second `PUBLIC` emergency notice publishing (never exposes `/api/reset` or DB deletion).
+Designed for security guards and property stewards walking the yard or sitting at the gatehouse:
+- Automatic Camera Yard Inspection Kanban with 3-Light Anomaly Detection (`🔴 禁停违停`, `🟡 一车占多位`, `🟠 电瓶车/杂物霸位`).
+- Gate Verification Triad (`4位码/车牌` + `🎤 语音智能校准` + `📷 手机拍照` / `🖼️ 相册选图` / `📹 调已接相机一键核验`).
+- Steward 1-Tap Community Share Card (`🔗 推广给业主/访客`).
 """
 
 from __future__ import annotations
@@ -27,105 +27,128 @@ def render_patrol_guard_html(community_name: str, workspace_id: str = "default")
 @media (prefers-color-scheme: dark){{:root{{--bg:#0b0f17;--card:#161b26;--sub:#1e293b;--text:#f8fafc;--muted:#94a3b8;--line:rgba(148,163,184,0.18);--green:#10b981;--amber:#f59e0b;--accent:#38bdf8}}}}
 *{{box-sizing:border-box;-webkit-tap-highlight-color:transparent}}
 body{{margin:0;padding:14px 14px 40px;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif}}
-.shell{{max-width:680px;margin:0 auto;display:flex;flex-direction:column;gap:12px}}
-.card{{background:var(--card);border:0.5px solid var(--line);border-radius:18px;padding:16px;box-shadow:0 4px 18px rgba(0,0,0,0.05)}}
-h1{{margin:2px 0 4px;font-size:19px}}
-h2{{margin:0 0 10px;font-size:15.5px}}
-.muted{{font-size:12.5px;color:var(--muted);margin:0}}
-.btn{{min-height:48px;padding:0 16px;border-radius:12px;border:none;background:var(--accent);color:#fff;font-size:14.5px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}}
+.shell{{max-width:720px;margin:0 auto;display:flex;flex-direction:column;gap:12px}}
+.card{{background:var(--card);border:0.5px solid var(--line);border-radius:18px;padding:15px;box-shadow:0 4px 18px rgba(0,0,0,0.05)}}
+h1{{margin:2px 0 4px;font-size:18.5px}}
+h2{{margin:0 0 8px;font-size:15px}}
+.muted{{font-size:12px;color:var(--muted);margin:0}}
+.btn{{min-height:44px;padding:0 14px;border-radius:11px;border:none;background:var(--accent);color:#fff;font-size:13.5px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;text-decoration:none}}
 .btn:disabled{{opacity:0.55;cursor:not-allowed}}
 .btn-green{{background:var(--green)}}
-.btn-ghost{{background:var(--sub);color:var(--text);border:0.5px solid var(--line);min-height:44px;font-size:13px}}
-.inp{{min-height:48px;width:100%;padding:0 14px;border-radius:12px;border:1px solid var(--line);background:var(--sub);color:var(--text);font-size:15px}}
-.row{{display:flex;gap:8px;align-items:center}}
-.ticket{{padding:12px;border-radius:14px;background:var(--sub);border:1px solid rgba(217,119,6,0.35);display:flex;flex-direction:column;gap:8px}}
-.preset-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-bottom:10px}}
-.zone-grid{{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}}
-.zone-box{{padding:10px 12px;border-radius:12px;background:var(--sub);border:0.5px solid var(--line)}}
+.btn-ghost{{background:var(--sub);color:var(--text);border:0.5px solid var(--line);min-height:40px;font-size:12.5px}}
+.inp{{min-height:44px;width:100%;padding:0 12px;border-radius:11px;border:1px solid var(--line);background:var(--sub);color:var(--text);font-size:14px}}
+.row{{display:flex;gap:8px;align-items:center;flex-wrap:wrap}}
+.lights{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}}
+.lbox{{padding:10px;border-radius:13px;background:var(--sub);border:1px solid var(--line);display:flex;align-items:center;gap:8px}}
+.ldot{{width:11px;height:11px;border-radius:50%;flex-shrink:0}}
+.l-red .ldot{{background:#ef4444;box-shadow:0 0 0 3px rgba(239,68,68,0.18)}}
+.l-yel .ldot{{background:#eab308;box-shadow:0 0 0 3px rgba(234,179,8,0.2)}}
+.l-org .ldot{{background:#f97316;box-shadow:0 0 0 3px rgba(249,115,22,0.2)}}
+.lbox strong{{font-size:19px;font-weight:800;display:block;line-height:1.1}}
+.lbox span{{font-size:11.5px;color:var(--muted)}}
+.ticket{{padding:11px 12px;border-radius:13px;background:var(--sub);border:1px solid rgba(217,119,6,0.35);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}}
+.preset-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:8px}}
+.zone-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:7px;margin-top:8px}}
+.zone-box{{padding:9px 11px;border-radius:11px;background:var(--sub);border:0.5px solid var(--line);display:flex;justify-content:space-between;align-items:center;font-size:12.5px}}
+@media (max-width:520px){{.lights{{grid-template-columns:1fr}}}}
 </style>
 </head>
 <body>
 <div class="shell">
   <header class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
       <div>
-        <div style="font-size:11.5px;font-weight:700;color:var(--green);">🛡️ 物业一线巡检 · 零复杂菜单</div>
+        <div style="font-size:11.5px;font-weight:700;color:var(--green);">🛡️ 物业管家工作台 · 相机 10~20s 自动巡检</div>
         <h1 id="pCommTitle">{esc(community_name)}</h1>
       </div>
-      <a href="/{f'w/{ws_js}/' if ws_js != 'default' else ''}" class="btn btn-ghost">🗺️ 车主图</a>
+      <div class="row">
+        <button id="pSharePortalBtn" type="button" class="btn btn-ghost">🔗 推广给业主</button>
+        <a href="/{f'w/{ws_js}/' if ws_js != 'default' else ''}" class="btn btn-ghost">🗺️ 车主大图</a>
+      </div>
     </div>
   </header>
 
   <section id="pAuthCard" class="card" hidden>
-    <h2>🔐 请输入巡逻/管理口令</h2>
-    <div class="row">
+    <h2>🔐 请输入物业巡检/门岗口令</h2>
+    <div class="row" style="flex-wrap:nowrap;">
       <input id="pTokInp" type="text" style="-webkit-text-security:disc;" autocomplete="off" class="inp" placeholder="输入物业巡检口令"/>
-      <button id="pSaveTokBtn" type="button" class="btn">进入</button>
+      <button id="pSaveTokBtn" type="button" class="btn">解锁</button>
     </div>
     <p id="pAuthErr" style="color:#dc2626;font-size:12.5px;margin:8px 0 0;"></p>
   </section>
 
   <section class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-      <h2 style="margin:0;">🎫 门岗访客极速核验 / 📷 拍车牌放行</h2>
-      <span style="font-size:11px;color:var(--green);font-weight:700;">内存识牌·零原图落盘</span>
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div>
+        <h2 style="margin:0;">📊 全区车位自动巡检三色看板</h2>
+        <p class="muted" id="pBoardSummary">正在同步全院总余位与自动巡检状态…</p>
+      </div>
+      <button id="pRefreshBtn" type="button" class="btn btn-ghost">↻ 刷新</button>
     </div>
-    <div class="row" style="margin-bottom:8px;">
-      <input id="pGateInp" type="text" class="inp" maxlength="20" placeholder="输 4 位通行码（如 8392）或车牌号"/>
+    <div class="lights">
+      <div class="lbox l-red"><span class="ldot"></span><div><strong id="pRedCnt">0</strong><span>🚫 禁停区违停</span></div></div>
+      <div class="lbox l-yel"><span class="ldot"></span><div><strong id="pYelCnt">0</strong><span>⚠️ 一车占多位</span></div></div>
+      <div class="lbox l-org"><span class="ldot"></span><div><strong id="pOrgCnt">0</strong><span>🛵 电瓶车/杂物霸位</span></div></div>
+    </div>
+    <div id="pTicketsBox" style="display:flex;flex-direction:column;gap:7px;"></div>
+    <div id="pZonesBox" class="zone-grid"></div>
+  </section>
+
+  <section class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <h2 style="margin:0;">🚧 门岗访客极速核验 &amp; 车牌补绑</h2>
+      <span style="font-size:11px;color:var(--green);font-weight:700;">🛡️ 内存识牌即焚</span>
+    </div>
+    <div class="row" style="flex-wrap:nowrap;margin-bottom:8px;">
+      <input id="pGateInp" type="text" class="inp" maxlength="24" placeholder="输4位码/车牌，或🎤报“幺洞拐八”"/>
+      <button id="pGateVoiceBtn" type="button" class="btn btn-ghost">🎤</button>
       <button id="pGateVerifyBtn" type="button" class="btn">核验</button>
     </div>
     <div class="row">
-      <button id="pGateSnapBtn" type="button" class="btn btn-green" style="flex:1;">📷 拍车牌自动核验 / 补绑放行</button>
+      <button id="pGateSnapBtn" type="button" class="btn btn-green">📷 手机拍照</button>
+      <button id="pGateAlbumBtn" type="button" class="btn btn-ghost">🖼️ 相册选图</button>
+      <select id="pGateLiveCamSel" class="inp" style="flex:1;min-width:125px;"></select>
+      <button id="pGateLiveCamBtn" type="button" class="btn btn-ghost">📹 调相机核验</button>
       <input id="pGateCamInp" type="file" accept="image/*" capture="environment" hidden/>
+      <input id="pGateAlbumInp" type="file" accept="image/*" hidden/>
       <input id="pBindSnapInp" type="file" accept="image/*" capture="environment" hidden/>
     </div>
     <div id="pGateResult" style="margin-top:8px;"></div>
   </section>
 
   <section class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-      <h2 style="margin:0;">🚧 待清障 / 违停 / 相机巡检工单</h2>
-      <button id="pRefreshBtn" type="button" class="btn btn-ghost">↻ 刷新</button>
-    </div>
-    <div id="pTicketsBox" style="display:flex;flex-direction:column;gap:8px;">加载中…</div>
-  </section>
-
-  <section class="card">
-    <h2>🚨 随手拍违停上报 &amp; 查访客挪车电话</h2>
+    <h2>🚨 巡逻异常随手拍 &amp; 查访客挪车</h2>
     <div class="row" style="margin-bottom:8px;">
-      <select id="pVioTypeSel" class="inp" style="flex:1;">
-        <option value="no_parking_violation">🚒 非停车区/消防通道违停</option>
-        <option value="multi_stall_straddle">🚗↔️🚗 一车跨占多车位</option>
+      <select id="pVioTypeSel" class="inp" style="flex:1;min-width:170px;">
+        <option value="no_parking_violation">🚫 禁停区/消防道违停</option>
+        <option value="multi_stall_straddle">⚠️ 停车不规范（一车占多位）</option>
+        <option value="ebike_occupying_stall">🛵 电瓶车/杂物占机动车位</option>
       </select>
-      <input id="pVioLocInp" type="text" class="inp" style="flex:1;" placeholder="位置（如 3栋南门消防道）"/>
+      <input id="pVioLocInp" type="text" class="inp" style="flex:1;min-width:140px;" placeholder="位置（如 3栋南侧）"/>
     </div>
     <div class="row">
-      <input id="pVioPlateInp" type="text" class="inp" style="flex:1;" placeholder="车牌号（或点右侧拍照识牌）"/>
-      <button id="pVioSnapBtn" type="button" class="btn btn-ghost">📷 拍违停</button>
+      <input id="pVioPlateInp" type="text" class="inp" style="flex:1;min-width:140px;" placeholder="车牌号（可拍照识别）"/>
+      <button id="pVioSnapBtn" type="button" class="btn btn-ghost">📷 拍照</button>
+      <button id="pVioAlbumBtn" type="button" class="btn btn-ghost">🖼️ 选图</button>
       <input id="pVioCamInp" type="file" accept="image/*" capture="environment" hidden/>
-      <button id="pVioSubmitBtn" type="button" class="btn" style="background:var(--amber);">上报通知物业</button>
+      <input id="pVioAlbumInp" type="file" accept="image/*" hidden/>
+      <button id="pVioSubmitBtn" type="button" class="btn" style="background:var(--amber);">上报待办</button>
     </div>
     <div id="pVioFeedback" class="muted" style="margin-top:8px;"></div>
   </section>
 
   <section class="card">
-    <h2>📢 10 秒发布院内应急公益通知</h2>
-    <p class="muted" style="margin-bottom:10px;">点选预设或输入通知，立即置顶展示在全体业主看图端（零商业打扰）：</p>
+    <h2>📢 10 秒发布院内便民急事置顶广播</h2>
     <div class="preset-grid">
       <button type="button" class="btn btn-ghost js-preset" data-ttl="🌀 台风强降雨防砸车提醒：请勿停高大乔木下">🌀 台风预警</button>
       <button type="button" class="btn btn-ghost js-preset" data-ttl="🌳 今日园林修剪树枝：请留意现场安全锥引导">🌳 树木修剪</button>
-      <button type="button" class="btn btn-ghost js-preset" data-ttl="🚒 消防通道临时清障演练：请保持主环路畅通">🚒 消防清障</button>
+      <button type="button" class="btn btn-ghost js-preset" data-ttl="🚒 消防通道清障提醒：请保持主环路畅通">🚒 消防畅通</button>
     </div>
-    <div class="row" style="flex-direction:column;align-items:stretch;">
-      <input id="pNoticeInp" type="text" class="inp" maxlength="60" placeholder="输入简短物业温馨提示（60字以内）"/>
-      <button id="pPubNoticeBtn" type="button" class="btn">📢 立即发布置顶公益通知</button>
+    <div class="row" style="flex-wrap:nowrap;">
+      <input id="pNoticeInp" type="text" class="inp" maxlength="60" placeholder="输入物业温馨提示（60字内）"/>
+      <button id="pPubNoticeBtn" type="button" class="btn">发布</button>
     </div>
-    <p id="pNoticeMsg" class="muted" style="margin-top:8px;"></p>
-  </section>
-
-  <section class="card">
-    <h2>📊 各片区实时空位巡览</h2>
-    <div id="pZonesBox" class="zone-grid"></div>
+    <p id="pNoticeMsg" class="muted" style="margin-top:6px;"></p>
   </section>
 </div>
 <script>
@@ -138,6 +161,14 @@ h2{{margin:0 0 10px;font-size:15.5px}}
   const hdrs = () => ({{ "Content-Type": "application/json", "X-Workspace-Admin-Token": tok, "X-Parking-Token": tok }});
   const esc = (s) => String(s || "").replace(/[&<>"']/g, (c) => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}}[c]));
 
+  document.getElementById("pSharePortalBtn").addEventListener("click", async () => {{
+    const comm = document.getElementById("pCommTitle").textContent || "本小区";
+    const u = new URL(WS !== "default" ? `/w/${{WS}}/` : "/", location.origin);
+    const txt = `【${{comm}} · 实时空位伴航与访客通行】\\n打开即播离单元门最近空车位，支持车载免唤醒播报与业主生成访客码：${{u.toString()}}`;
+    if (navigator.clipboard) await navigator.clipboard.writeText(txt).catch(() => {{}});
+    alert("✅ 已复制小区寻位推广卡片，可直接粘贴到业主微信群！");
+  }});
+
   async function loadPatrol() {{
     const r = await fetch("/api/patrol/overview" + qsWs, {{ headers: hdrs() }});
     if (r.status === 401 || r.status === 429) {{
@@ -148,21 +179,34 @@ h2{{margin:0 0 10px;font-size:15.5px}}
     }}
     document.getElementById("pAuthCard").hidden = true;
     const data = await r.json();
+    const bd = data.inspection_board || {{}};
+    const lg = bd.lights || {{}};
+    document.getElementById("pBoardSummary").textContent =
+      `全区共 ${{bd.total_capacity ?? 0}} 位 · 净余 ${{bd.total_effective_free ?? 0}} 位 · 在线巡检相机 ${{bd.monitored_cameras_count ?? 0}} 台`;
+    document.getElementById("pRedCnt").textContent = String(lg.red_no_parking_count ?? 0);
+    document.getElementById("pYelCnt").textContent = String(lg.yellow_straddle_count ?? 0);
+    document.getElementById("pOrgCnt").textContent = String(lg.orange_ebike_blocked_count ?? 0);
+
+    const camSel = document.getElementById("pGateLiveCamSel");
+    const cams = bd.gate_cameras || [];
+    camSel.innerHTML = cams.length
+      ? cams.map((c) => `<option value="${{esc(c.camera_id)}}">📹 ${{esc(c.name)}}</option>`).join("")
+      : `<option value="">暂无已接相机</option>`;
+
     const tBox = document.getElementById("pTicketsBox");
     const list = data.tickets || [];
     if (!list.length) {{
-      tBox.innerHTML = '<div style="padding:12px;border-radius:12px;background:rgba(5,150,105,0.1);color:var(--green);font-weight:700;">✅ 当前院内畅通，无占道或偏移待办工单</div>';
+      tBox.innerHTML = '<div style="padding:10px 12px;border-radius:11px;background:rgba(5,150,105,0.1);color:var(--green);font-weight:700;font-size:13px;">✅ 自动巡检全绿畅通，无违停、跨位或电瓶车霸位</div>';
     }} else {{
       tBox.innerHTML = list.map((t) => `<div class="ticket">
-        <strong>⚠️ ${{esc(t.summary)}}</strong>
-        <button type="button" class="btn btn-green" data-tid="${{esc(t.ticket_id)}}">${{t.ticket_type === "camera_drifted" ? "🔧 已扶正相机支架 · 恢复推荐" : "✅ 已移走占道物 · 恢复空闲车位"}}</button>
+        <strong style="font-size:13px;">${{esc(t.summary)}}</strong>
+        <button type="button" class="btn btn-green" style="min-height:36px;font-size:12.5px;" data-tid="${{esc(t.ticket_id)}}">✅ 已处置恢复</button>
       </div>`).join("");
     }}
     const zBox = document.getElementById("pZonesBox");
     zBox.innerHTML = (data.zones || []).map((z) => `<div class="zone-box">
-      <div style="font-size:12.5px;font-weight:700;">${{esc(z.name)}}</div>
-      <div style="font-size:18px;font-weight:800;color:var(--green);margin:2px 0 6px;">余 ${{z.effective_free}} / ${{z.total_capacity}}</div>
-      <button type="button" class="btn btn-ghost" style="width:100%;min-height:36px;font-size:12px;" data-audit-zid="${{esc(z.zone_id)}}" data-audit-cur="${{z.effective_free}}">📋 盘点校准余位</button>
+      <span>${{esc(z.name)}}</span>
+      <strong style="color:${{z.effective_free > 0 ? 'var(--green)' : 'var(--amber)'}};">余 ${{z.effective_free}}/${{z.total_capacity}}</strong>
     </div>`).join("");
   }}
 
@@ -205,7 +249,7 @@ h2{{margin:0 0 10px;font-size:15.5px}}
     const p = d.pass;
     const guideTxt = d.parking_guide?.primary ? `推荐停：${{d.parking_guide.primary.zone_name}}（余${{d.parking_guide.primary.effective_free}}位）` : "";
     if (d.admitted) {{
-      box.innerHTML = `<div style="padding:12px;border-radius:12px;background:rgba(5,150,105,0.12);color:var(--green);font-weight:700;">
+      box.innerHTML = `<div style="padding:11px;border-radius:11px;background:rgba(5,150,105,0.12);color:var(--green);font-weight:700;">
         ✅ 已核验放行：${{esc(p.pass_kind_label)}} · 访问 ${{esc(p.unit_name)}} ${{p.plate_number ? "· 车牌 " + esc(p.plate_number) : ""}}<br/>
         <span style="font-size:12px;">${{esc(guideTxt)}}</span>
       </div>`;
@@ -213,11 +257,10 @@ h2{{margin:0 0 10px;font-size:15.5px}}
     }}
     pendingBindQuery = p.pass_code;
     box.innerHTML = `<div class="ticket" style="border-color:var(--green);">
-      <div><strong>🎫 ${{esc(p.pass_kind_label)}} · 通行码 ${{esc(p.pass_code)}}</strong></div>
-      <div style="font-size:13px;">受访：<strong>${{esc(p.unit_name)}}</strong> · ${{p.plate_number ? "已绑车牌 <strong>" + esc(p.plate_number) + "</strong>" : "⚠️ 尚未绑车牌"}}</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        ${{!p.plate_number ? `<button type="button" class="btn" id="pSnapBindAdmitBtn" style="flex:1;">📷 顺手拍车牌补绑放行</button>` : ""}}
-        ${{!d.needs_plate_binding ? `<button type="button" class="btn btn-green" id="pDirectAdmitBtn" style="flex:1;">✅ 确认核验放行</button>` : ""}}
+      <div><strong>🎫 ${{esc(p.pass_kind_label)}} · 码 ${{esc(p.pass_code)}}</strong> · 受访 ${{esc(p.unit_name)}} ${{p.plate_number ? "(" + esc(p.plate_number) + ")" : "(未绑车牌)"}}</div>
+      <div class="row">
+        ${{!p.plate_number ? `<button type="button" class="btn" id="pSnapBindAdmitBtn">📷 拍车牌补绑放行</button>` : ""}}
+        ${{!d.needs_plate_binding ? `<button type="button" class="btn btn-green" id="pDirectAdmitBtn">✅ 确认放行</button>` : ""}}
       </div>
     </div>`;
     document.getElementById("pDirectAdmitBtn")?.addEventListener("click", async (ev) => {{
@@ -234,14 +277,37 @@ h2{{margin:0 0 10px;font-size:15.5px}}
     const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ query: q, confirm_admit: false }}) }});
     renderGateResult(await r.json());
   }});
-  document.getElementById("pGateSnapBtn").addEventListener("click", () => document.getElementById("pGateCamInp").click());
-  document.getElementById("pGateCamInp").addEventListener("change", async (e) => {{
+  document.getElementById("pGateVoiceBtn").addEventListener("click", () => {{
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {{ document.getElementById("pGateInp").focus(); return; }}
+    const sr = new SR(); sr.lang = "zh-CN";
+    sr.onresult = async (ev) => {{
+      const txt = ev.results?.[0]?.[0]?.transcript || "";
+      if (txt) {{
+        document.getElementById("pGateInp").value = txt;
+        const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ query: txt, confirm_admit: false }}) }});
+        renderGateResult(await r.json());
+      }}
+    }};
+    sr.start();
+  }});
+  const handleGateImgFile = async (e) => {{
     const f = e.target.files?.[0]; e.target.value = "";
     if (!f) return;
-    const box = document.getElementById("pGateResult");
-    box.textContent = "⏳ 正在内存识别车牌…";
+    document.getElementById("pGateResult").textContent = "⏳ 正在内存识别车牌…";
     const b64 = await compressImageToDataUrl(f);
     const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ image_base64: b64, confirm_admit: true, method: "plate_ocr" }}) }});
+    renderGateResult(await r.json());
+  }};
+  document.getElementById("pGateSnapBtn").addEventListener("click", () => document.getElementById("pGateCamInp").click());
+  document.getElementById("pGateAlbumBtn").addEventListener("click", () => document.getElementById("pGateAlbumInp").click());
+  document.getElementById("pGateCamInp").addEventListener("change", handleGateImgFile);
+  document.getElementById("pGateAlbumInp").addEventListener("change", handleGateImgFile);
+  document.getElementById("pGateLiveCamBtn").addEventListener("click", async () => {{
+    const cid = document.getElementById("pGateLiveCamSel").value;
+    if (!cid) return;
+    document.getElementById("pGateResult").textContent = "⏳ 正在调取入口摄像头画面核验…";
+    const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ camera_id: cid, confirm_admit: true, method: "plate_ocr" }}) }});
     renderGateResult(await r.json());
   }});
   document.getElementById("pBindSnapInp").addEventListener("change", async (e) => {{
@@ -252,12 +318,11 @@ h2{{margin:0 0 10px;font-size:15.5px}}
     renderGateResult(await r.json());
   }});
 
-  document.getElementById("pVioSnapBtn").addEventListener("click", () => document.getElementById("pVioCamInp").click());
-  document.getElementById("pVioCamInp").addEventListener("change", async (e) => {{
+  const handleVioImgFile = async (e) => {{
     const f = e.target.files?.[0]; e.target.value = "";
     if (!f) return;
     const fb = document.getElementById("pVioFeedback");
-    fb.textContent = "⏳ 正在识别违停车牌并上报…";
+    fb.textContent = "⏳ 正在识别车牌并上报…";
     const b64 = await compressImageToDataUrl(f);
     const r = await fetch("/api/patrol/report-violation" + qsWs, {{
       method: "POST", headers: hdrs(),
@@ -266,9 +331,13 @@ h2{{margin:0 0 10px;font-size:15.5px}}
     const d = await r.json();
     if (d.plate_number) document.getElementById("pVioPlateInp").value = d.plate_number;
     const callHtml = d.visitor_contact?.visitor_phone ? ` · <a href="tel:${{esc(d.visitor_contact.visitor_phone)}}" style="color:var(--accent);font-weight:700;">📞 拨打访客挪车(${{esc(d.visitor_contact.unit_name)}})</a>` : "";
-    fb.innerHTML = r.ok ? `✅ 已上报物业待办${{d.plate_number ? "（车牌 " + esc(d.plate_number) + "）" : ""}}${{callHtml}}` : `❌ ${{esc(d.error || "上报失败")}}`;
+    fb.innerHTML = r.ok ? `✅ 已上报待办${{d.plate_number ? "（" + esc(d.plate_number) + "）" : ""}}${{callHtml}}` : `❌ ${{esc(d.error || "上报失败")}}`;
     loadPatrol();
-  }});
+  }};
+  document.getElementById("pVioSnapBtn").addEventListener("click", () => document.getElementById("pVioCamInp").click());
+  document.getElementById("pVioAlbumBtn").addEventListener("click", () => document.getElementById("pVioAlbumInp").click());
+  document.getElementById("pVioCamInp").addEventListener("change", handleVioImgFile);
+  document.getElementById("pVioAlbumInp").addEventListener("change", handleVioImgFile);
   document.getElementById("pVioSubmitBtn").addEventListener("click", async () => {{
     const fb = document.getElementById("pVioFeedback");
     const r = await fetch("/api/patrol/report-violation" + qsWs, {{
@@ -277,17 +346,8 @@ h2{{margin:0 0 10px;font-size:15.5px}}
     }});
     const d = await r.json();
     const callHtml = d.visitor_contact?.visitor_phone ? ` · <a href="tel:${{esc(d.visitor_contact.visitor_phone)}}" style="color:var(--accent);font-weight:700;">📞 拨打访客挪车(${{esc(d.visitor_contact.unit_name)}})</a>` : "";
-    fb.innerHTML = r.ok ? `✅ 已上报物业并推送告警${{callHtml}}` : `❌ ${{esc(d.error || "上报失败")}}`;
+    fb.innerHTML = r.ok ? `✅ 已上报物业待办${{callHtml}}` : `❌ ${{esc(d.error || "上报失败")}}`;
     loadPatrol();
-  }});
-  document.getElementById("pZonesBox").addEventListener("click", async (e) => {{
-    const b = e.target.closest("[data-audit-zid]");
-    if (!b) return;
-    const raw = window.prompt("请输入现场实际空闲车位数：", b.dataset.auditCur || "0");
-    if (raw === null) return;
-    const cnt = Math.max(0, parseInt(raw, 10) || 0);
-    await fetch("/api/patrol/spot-audit" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ zone_id: b.dataset.auditZid, free_count: cnt }}) }});
-    await loadPatrol();
   }});
 
   document.getElementById("pSaveTokBtn").addEventListener("click", async (e) => {{
@@ -300,7 +360,7 @@ h2{{margin:0 0 10px;font-size:15.5px}}
   document.getElementById("pTicketsBox").addEventListener("click", async (e) => {{
     const btn = e.target.closest("[data-tid]");
     if (!btn) return;
-    btn.disabled = true; btn.textContent = "⏳ 正在核销恢复…";
+    btn.disabled = true; btn.textContent = "⏳ 恢复中…";
     try {{
       await fetch("/api/patrol/resolve" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ ticket_id: btn.dataset.tid }}) }});
       await loadPatrol();
@@ -314,14 +374,14 @@ h2{{margin:0 0 10px;font-size:15.5px}}
     const title = document.getElementById("pNoticeInp").value.trim();
     const msg = document.getElementById("pNoticeMsg");
     if (!title) {{ msg.textContent = "⚠️ 请先点选预设或输入提示内容"; return; }}
-    btn.disabled = true; btn.textContent = "⏳ 发布中…";
+    btn.disabled = true;
     try {{
       const r = await fetch("/api/patrol/emergency-notice" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ title }}) }});
       const d = await r.json();
       msg.style.color = r.ok ? "var(--green)" : "#dc2626";
-      msg.textContent = r.ok ? "✅ 已置顶同步至全体业主寻位端！" : ("❌ " + (d.error || "发布失败"));
+      msg.textContent = r.ok ? "✅ 已置顶同步至全体业主端！" : ("❌ " + (d.error || "发布失败"));
       if (r.ok) document.getElementById("pNoticeInp").value = "";
-    }} finally {{ btn.disabled = false; btn.textContent = "📢 立即发布置顶公益通知"; }}
+    }} finally {{ btn.disabled = false; }}
   }});
   loadPatrol();
 }})();

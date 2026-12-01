@@ -41,7 +41,7 @@
               </button>
             </div>
           </div>
-          <span class="brand-sub">多站点独立空间 · 自定义尊享播报语 · 原图零落盘寻位</span>
+          <span class="brand-sub">平台空间与工程总控台 · 物业日常门岗/巡检请直接用 /patrol 或 :18791</span>
         </div>
       </div>
 
@@ -255,18 +255,21 @@
               <div id="softLocksList" class="locks-container">暂无在途预占车辆，空位全部开放</div>
             </div>
 
-            <!-- 6. Siri 快捷指令与车载语音端入口 -->
+            <!-- 6. 车主端与物业管家端快捷直达（精简清爽，告别冗余接口代码展示） -->
             <div class="drv-module-box drv-shortcut-module">
-              <div class="drv-module-head">
-                <h3>Siri 与车载快捷指令</h3>
+              <div class="drv-module-head" style="margin-bottom:0;">
+                <h3>多角色轻量化直达入口</h3>
                 <div class="drv-module-links">
                   <a id="drvOpenVoicePortalLink" class="drv-portal-pill" href="http://127.0.0.1:18791" target="_blank" rel="noopener">
-                    打开 :18791 ↗
+                    🚘 语音伴航 :18791 ↗
                   </a>
-                  <button id="btnCopySiri" class="link-btn" type="button">复制链接</button>
+                  <a id="drvOpenPatrolPortalLink" class="drv-portal-pill" href="/patrol" target="_blank" rel="noopener">
+                    🛡️ 物业巡检台 ↗
+                  </a>
+                  <button id="btnCopySiri" class="link-btn hidden" type="button">复制</button>
                 </div>
               </div>
-              <code id="siriEndpointCode" class="drv-endpoint-code">GET /api/recommend/voice?unit_id=3-1&amp;vehicle_type=sedan</code>
+              <code id="siriEndpointCode" class="drv-endpoint-code hidden"></code>
             </div>
           </div>
         </div>
@@ -1514,21 +1517,21 @@
         <div class="bento-card cam-hub-hero-card">
           <div class="cam-hub-head">
             <div>
-              <span class="eyebrow">主流安防与家用 IPC 全协议接入 · 原图零落盘 · 平面图车位带一对一绑定</span>
-              <h2>摄像头接入管理与车位绑定中心</h2>
+              <span class="eyebrow">标准流媒体与低功耗推送协议 · 10~20s 俯拍自动巡检 · 原图零落盘</span>
+              <h2>摄像头接入与车位绑定</h2>
               <p class="muted-p cam-hub-sub">
-                原生兼容海康威视、大华、萤石、乐橙、TP-LINK 普联、宇视、华为好望、小米/米家网关、Reolink、海雀/乔安、天地伟业、Axis、博世、韩华、ONVIF 通用、4G 太阳能抓拍机与本机 USB 采集卡。所有拉流与抓拍均在内存中瞬时解码裁切并销毁。
+                凡支持标准 <code>RTSP / ONVIF / HTTP 抓拍</code> 或 <code>FTP / HTTP 定时推送</code> 协议的摄像机与 NVR 均可直接接入，内存瞬时识位即焚。
               </p>
             </div>
             <div class="cam-hub-cta">
               <button id="btnCamHubDiscoverToggle" class="btn-apple btn-apple-tinted btn-apple-sm" type="button">
-                📡 局域网扫描发现
+                📡 局域网扫描
               </button>
               <button id="btnCamHubPullAll" class="btn-apple btn-apple-secondary btn-apple-sm" type="button" title="立即对全部已启用主动拉流的摄像头执行一次抓拍与车位识别">
-                🔄 一键巡检拉帧
+                🔄 立即巡检拉帧
               </button>
               <button id="btnCamHubAddCamera" class="btn-apple btn-apple-primary btn-apple-sm" type="button">
-                ＋ 接入主流摄像头
+                ＋ 接入摄像头
               </button>
             </div>
           </div>
@@ -1536,33 +1539,29 @@
           <!-- 4 Apple Bento KPI Tiles -->
           <div class="cam-hub-kpi-grid">
             <button type="button" class="cam-hub-kpi is-active" data-cam-filter="all">
-              <span class="kpi-label">已登记摄像头总数</span>
+              <span class="kpi-label">已登记机位</span>
               <strong id="camKpiTotal">0</strong>
-              <span id="camKpiTotalSub" class="kpi-sub">覆盖主流安防与 IPC 协议</span>
+              <span id="camKpiTotalSub" class="kpi-sub">标准协议即插即用</span>
             </button>
             <button type="button" class="cam-hub-kpi" data-cam-filter="pull">
-              <span class="kpi-label">主动拉流在线 / 轮询中</span>
+              <span class="kpi-label">主动轮询在线</span>
               <strong id="camKpiPullOnline" class="accent-blue">0</strong>
-              <span id="camKpiPullSub" class="kpi-sub">RTSP · ONVIF · HTTP 抓拍 · HLS</span>
+              <span id="camKpiPullSub" class="kpi-sub">RTSP · ONVIF · HTTP</span>
             </button>
             <button type="button" class="cam-hub-kpi" data-cam-filter="bound">
-              <span class="kpi-label">已绑定平面图车位带</span>
+              <span class="kpi-label">已绑平面图车位带</span>
               <strong id="camKpiBound" class="accent-green">0</strong>
-              <span id="camKpiBoundSub" class="kpi-sub">实时驱动寻位播报与净余统计</span>
+              <span id="camKpiBoundSub" class="kpi-sub">实时驱动寻位与三色巡检</span>
             </button>
             <button type="button" class="cam-hub-kpi" data-cam-filter="unbound">
-              <span class="kpi-label">待绑定车位组 / 待接入</span>
+              <span class="kpi-label">待绑定车位带</span>
               <strong id="camKpiUnbound" class="accent-amber">0</strong>
-              <span id="camKpiUnboundSub" class="kpi-sub">点击卡片一键绑定平面图车位</span>
+              <span id="camKpiUnboundSub" class="kpi-sub">一键关联平面图车位</span>
             </button>
           </div>
 
-          <!-- Supported Mainstream Brands Quick-Create Ribbon -->
-          <div class="cam-brand-showcase">
-            <div class="cam-brand-showcase-head">
-              <span class="cam-brand-showcase-title">点选品牌一键带入标准 RTSP / ISAPI / CGI / ONVIF 接入模板：</span>
-              <span class="cam-brand-showcase-note">支持 NVR 多通道接入、Digest 摘要认证与 4G 太阳能低功耗定时 FTP/HTTP 推送</span>
-            </div>
+          <!-- Preserved hidden hook for preset quick-create compatibility (brand list kept inside modal only) -->
+          <div class="cam-brand-showcase hidden" aria-hidden="true">
             <div id="camHubVendorStrip" class="cam-vendor-strip"></div>
           </div>
 
@@ -1596,26 +1595,32 @@
           <!-- Unbound Floor-Plan Spot Groups Quick-Bind Strip -->
           <div id="camHubUnboundGroupsStrip" class="cam-unbound-groups-strip hidden"></div>
 
-          <!-- Toolbar: Segmented Filter + Search -->
+          <!-- Toolbar: Segmented Filter + View Mode Switcher + Search -->
           <div class="cam-hub-toolbar">
             <div class="gov-view-seg" role="tablist" aria-label="摄像头筛选">
-              <button type="button" class="cam-filter-btn active" data-cam-filter="all">全部机位</button>
-              <button type="button" class="cam-filter-btn" data-cam-filter="bound">已绑平面图</button>
-              <button type="button" class="cam-filter-btn" data-cam-filter="unbound">待绑车位组</button>
+              <button type="button" class="cam-filter-btn active" data-cam-filter="all">全部</button>
+              <button type="button" class="cam-filter-btn" data-cam-filter="bound">已绑车位</button>
+              <button type="button" class="cam-filter-btn" data-cam-filter="unbound">待绑定</button>
               <button type="button" class="cam-filter-btn" data-cam-filter="pull">主动拉流</button>
-              <button type="button" class="cam-filter-btn" data-cam-filter="push">被动推送 (FTP/HTTP)</button>
+              <button type="button" class="cam-filter-btn" data-cam-filter="push">被动推送</button>
             </div>
-            <div class="gov-search-box">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.5"/>
-                <path d="M10.7 10.7L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-              </svg>
-              <input
-                type="search"
-                id="camHubSearchInput"
-                placeholder="搜索品牌、机位名称、IP、协议、组编码(如 5LV7)…"
-                autocomplete="off"
-              />
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div class="gov-view-seg" id="camHubViewModeSeg" role="group" aria-label="卡片展示视图">
+                <button type="button" class="cam-view-mode-btn active" data-cam-view="visual">🖼️ 视觉卡片</button>
+                <button type="button" class="cam-view-mode-btn" data-cam-view="compact">☰ 清爽列表</button>
+              </div>
+              <div class="gov-search-box">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.5"/>
+                  <path d="M10.7 10.7L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                </svg>
+                <input
+                  type="search"
+                  id="camHubSearchInput"
+                  placeholder="搜索机位名称、协议、车位组…"
+                  autocomplete="off"
+                />
+              </div>
             </div>
           </div>
         </div>
@@ -1631,21 +1636,24 @@
         <div class="bento-card gov-hero-card ads-hero-card">
           <div class="gov-hero-top">
             <div>
-              <span class="eyebrow">双端差异化版面 · 4D 场景精准触发 · IAB 防刷去重 · 合作商透明对账单</span>
-              <h2>社区车主服务与广告运营中心</h2>
+              <span class="eyebrow">零弹窗克制触达 · 物业急事置顶 · 满位周边错峰救急 · 顺路商户阳光补贴</span>
+              <h2>社区车主服务与惠民运营中心</h2>
               <p class="gov-hero-sub">
-                统一编排 <code>:18790</code> 视觉寻位页、<code>:18791</code> 车主生活橱窗、Siri/小艺快捷指令执行后版面（含平面图 HUD、文字卡与首遍语音冠名），覆盖 CPT/CPM/CPC/CPA/CPS 全合作结算模式。
+                以车主真实场景心理为核心：平时<strong>物业便民广播免费置顶</strong>、晚高峰满位时<strong>周边临停错峰救急导引</strong>、顺路提供<strong>洗车/超充/保养业主专享核销礼遇</strong>，反哺社区智慧寻位算力运维。
               </p>
             </div>
             <div class="gov-hero-cta">
-              <button id="btnAdsSeedDemos" class="btn-apple btn-apple-secondary btn-apple-sm" type="button" title="一键载入洗车CPS券、新能源快充、满位周边地库、晚市生鲜4个典型样板">
-                ✨ 载入行业样板
+              <button id="btnAdsSeedDemos" class="btn-apple btn-apple-secondary btn-apple-sm" type="button" title="一键载入洗车业主价、新能源超充、满位周边地库救急、晚市生鲜4个社区惠民样板">
+                ✨ 载入社区惠民样板
+              </button>
+              <button id="btnAdsPublicLedgerCopy" class="btn-apple btn-apple-tinted btn-apple-sm" type="button" title="一键生成面向业主群的阳光补贴公示文案，提升邻里信任度">
+                📊 生成阳光补贴公示
               </button>
               <button id="btnAdsExportCsv" class="btn-apple btn-apple-secondary btn-apple-sm" type="button">
-                📥 导出对账 CSV
+                📥 导出对账单
               </button>
               <button id="btnAdsCreateCampaign" class="btn-apple btn-apple-primary btn-apple-sm" type="button">
-                ＋ 新建推广计划
+                ＋ 新建服务/惠民计划
               </button>
             </div>
           </div>
@@ -2903,26 +2911,26 @@
                   <select id="adFormCategory"></select>
                 </div>
                 <div class="field">
-                  <label for="adFormBilling">对账计费模式</label>
+                  <label for="adFormBilling">合作与补贴方式</label>
                   <select id="adFormBilling">
-                    <option value="CPS">🎟️ CPS 按到店核销分润</option>
-                    <option value="CPT">📅 CPT 按天/包月买断</option>
-                    <option value="CPM">👁️ CPM 按千次有效触达</option>
-                    <option value="CPC">👆 CPC 按去重有效点击</option>
-                    <option value="CPA">📞 CPA 按留资/拨号线索</option>
-                    <option value="PUBLIC">📢 物业免费公益通知</option>
+                    <option value="CPS">🎟️ 到店输码核销分成（零风险推荐）</option>
+                    <option value="CPT">📅 社区固定展位包月赞助</option>
+                    <option value="CPA">📞 车主预约留资/咨询补贴</option>
+                    <option value="CPC">🧭 顺路导航/有效点击补贴</option>
+                    <option value="CPM">👁️ 千次业主触达展示</option>
+                    <option value="PUBLIC">📢 物业便民急事通知（免费公益）</option>
                   </select>
                 </div>
                 <div class="field">
-                  <label for="adFormUnitPrice" id="adFormUnitPriceLabel">结算单价 (¥)</label>
+                  <label for="adFormUnitPrice" id="adFormUnitPriceLabel">单次补贴/包月价 (¥)</label>
                   <input type="number" id="adFormUnitPrice" value="5" min="0" step="0.1" />
                 </div>
                 <div class="field">
-                  <label for="adFormTier">瀑布流优先级</label>
+                  <label for="adFormTier">展示场景层级</label>
                   <select id="adFormTier">
-                    <option value="1">Tier 1 · 紧急/置顶优先</option>
-                    <option value="2" selected>Tier 2 · 周边合作直客</option>
-                    <option value="3">Tier 3 · 联盟余量兜底</option>
+                    <option value="1">置顶优先 · 物业急事 / 满位救急</option>
+                    <option value="2" selected>顺路精选 · 周边品质合作商户</option>
+                    <option value="3">闲时惠民 · 社区生活补充权益</option>
                   </select>
                 </div>
               </div>
@@ -3121,31 +3129,36 @@
   <!-- ==================== MULTI-DEVICE WYSIWYG SIMULATOR MODAL ==================== -->
   <div id="multiDeviceSimModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="multiSimTitle">
     <div id="multiDeviceSimBackdrop" class="modal-backdrop"></div>
-    <div class="modal-sheet" style="max-width:1320px;width:96vw;">
+    <div class="modal-sheet cp-sim-modal-sheet">
       <div class="sheet-header">
         <div>
-          <span class="eyebrow">所见即所得 · 多终端响应式与车载横屏真机验证</span>
-          <h2 id="multiSimTitle">多设备端实景模拟器（PC / iPad / 手机竖屏 / 车载横屏）</h2>
+          <span class="eyebrow">等比自适应完整同屏 · 多终端响应式与车载伴航真机验证</span>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <h2 id="multiSimTitle">多设备端完整预览器</h2>
+            <span id="simZoomInfoPill" class="badge-pill">390×844 · 自适应完整显示</span>
+          </div>
         </div>
         <button id="btnCloseMultiDeviceSim" class="icon-close-btn" type="button" aria-label="关闭">✕</button>
       </div>
-      <div class="sheet-body" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="sheet-body cp-sim-sheet-body">
         <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;">
           <div class="segmented-nav" id="simSurfaceTabs">
-            <button type="button" class="tab-btn active" data-sim-surface="18790">🗺️ :18790 车主平面图</button>
-            <button type="button" class="tab-btn" data-sim-surface="18791">🎙️ :18791 语音与快捷指令</button>
-            <button type="button" class="tab-btn" data-sim-surface="patrol">🛡️ /patrol 物业巡逻端</button>
+            <button type="button" class="tab-btn active" data-sim-surface="18790">🗺️ :18790 全屏大图</button>
+            <button type="button" class="tab-btn" data-sim-surface="18791">🚘 :18791 语音伴航与通行</button>
+            <button type="button" class="tab-btn" data-sim-surface="patrol">🛡️ /patrol 物业巡检台</button>
           </div>
           <div class="segmented-nav" id="simDeviceTabs">
-            <button type="button" class="tab-btn active" data-w="390" data-h="760">📱 手机竖屏</button>
+            <button type="button" class="tab-btn active" data-w="390" data-h="844">📱 手机竖屏</button>
             <button type="button" class="tab-btn" data-w="844" data-h="390">🚗 车载横屏</button>
-            <button type="button" class="tab-btn" data-w="860" data-h="640">📲 iPad 平板</button>
-            <button type="button" class="tab-btn" data-w="1200" data-h="680">💻 PC 宽屏</button>
+            <button type="button" class="tab-btn" data-w="820" data-h="1080">📲 iPad 平板</button>
+            <button type="button" class="tab-btn" data-w="1280" data-h="800">💻 PC 宽屏</button>
           </div>
         </div>
-        <div class="cp-sim-frame-wrap">
-          <div id="simDeviceBezel" class="cp-sim-device-bezel" style="width:390px;height:760px;">
-            <iframe id="simPreviewIframe" title="多终端实时预览" src="about:blank"></iframe>
+        <div class="cp-sim-frame-wrap" id="simViewportStage">
+          <div id="simScaleBox" class="cp-sim-scale-box">
+            <div id="simDeviceBezel" class="cp-sim-device-bezel" style="width:390px;height:844px;">
+              <iframe id="simPreviewIframe" title="多终端实时预览" src="about:blank"></iframe>
+            </div>
           </div>
         </div>
       </div>

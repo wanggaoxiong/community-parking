@@ -4311,7 +4311,7 @@ function getSiteMapMetrics(smap) {
 }
 
 function applySiteMapViewBox(svg, worldW, worldH) {
-  const zoom = Math.min(5.5, Math.max(1.0, Number(state.siteMap.zoom || 1.0)));
+  const zoom = Math.min(5.5, Math.max(0.5, Number(state.siteMap.zoom || 1.0)));
   const visW = worldW / zoom;
   const visH = worldH / zoom;
   let cx = state.siteMap.camCenterX;
@@ -4353,7 +4353,7 @@ function zoomSiteMapAt(factor, anchorWorld = null) {
   const svg = document.getElementById("communitySvg");
   const { worldW, worldH } = getSiteMapMetrics(state.overview.site_map);
   const oldZoom = state.siteMap.zoom || 1.0;
-  const newZoom = Math.min(5.5, Math.max(1.0, +(oldZoom * factor).toFixed(3)));
+  const newZoom = Math.min(5.5, Math.max(0.5, +(oldZoom * factor).toFixed(3)));
   if (Math.abs(newZoom - oldZoom) < 0.001) return;
 
   const oldCx = state.siteMap.camCenterX ?? worldW / 2;
@@ -4362,6 +4362,9 @@ function zoomSiteMapAt(factor, anchorWorld = null) {
     const [wx, wy] = anchorWorld;
     state.siteMap.camCenterX = wx - (wx - oldCx) * (oldZoom / newZoom);
     state.siteMap.camCenterY = wy - (wy - oldCy) * (oldZoom / newZoom);
+  } else if (newZoom <= 1.001) {
+    state.siteMap.camCenterX = worldW / 2;
+    state.siteMap.camCenterY = worldH / 2;
   }
   state.siteMap.zoom = newZoom;
   applySiteMapViewBox(svg, worldW, worldH);
@@ -16727,10 +16730,12 @@ function renderCameraManagementHub(data) {
     grid.innerHTML = `
       <div class="bento-card" style="grid-column:1/-1;text-align:center;padding:34px 20px;">
         <p class="muted-p" style="margin:0 0 12px;">当前筛选条件下暂无摄像头机位。</p>
-        <button type="button" class="btn-apple btn-apple-primary btn-apple-sm js-cam-empty-create">＋ 接入第一台主流摄像头</button>
+        <button type="button" class="btn-apple btn-apple-primary btn-apple-sm js-cam-empty-create">＋ 接入第一台摄像头</button>
       </div>`;
     return;
   }
+
+  grid.classList.toggle("is-compact-list", camHubState.viewMode === "compact");
 
   grid.innerHTML = filtered
     .map((cam) => {
@@ -16750,95 +16755,92 @@ function renderCameraManagementHub(data) {
         (s) => getEffectiveSpotStatusClient(s) === "FREE"
       ).length;
 
-      const vendorLabel = cfg.vendor_label || "4G 太阳能/FTP 相机";
       const protoShort = String(cfg.protocol || "ftp_push").toUpperCase();
       const isPull = Boolean(cfg.is_pull);
 
       let streamPillClass = "is-idle";
-      let streamPillText = "○ 手动拉帧模式";
+      let streamPillText = "○ 手动拉帧";
       if (!isPull) {
         streamPillClass = "is-push";
-        streamPillText =
-          cam.last_seen_at || st.last_ok_at
-            ? "● 被动推送就绪 · 已收帧"
-            : "● FTP/HTTP 待命接收";
+        streamPillText = cam.last_seen_at || st.last_ok_at ? "● 推送已收帧" : "● 待命接收";
       } else if (st.state === "online") {
         streamPillClass = "is-online";
-        streamPillText = `● 在线${st.last_latency_ms ? ` · ${Math.round(st.last_latency_ms)}ms` : ""}${
-          cfg.enabled ? ` (${cfg.poll_interval_sec || 10}s巡检)` : ""
-        }`;
+        streamPillText = `● 在线${cfg.enabled ? ` · ${cfg.poll_interval_sec || 10}s巡检` : ""}`;
       } else if (st.state === "error") {
         streamPillClass = "is-error";
-        streamPillText = "⚠ 拉流连接异常";
+        streamPillText = "⚠ 连接异常";
       } else if (cfg.enabled) {
         streamPillClass = "is-push";
-        streamPillText = `◐ 自动巡检 (${cfg.poll_interval_sec || 10}s)`;
+        streamPillText = `◐ ${cfg.poll_interval_sec || 10}s自动巡检`;
       }
 
       const endpointLine = isPull
-        ? cfg.resolved_preview_masked || (cfg.host ? `${cfg.protocol}://${cfg.host}` : "待填写相机 IP 或流地址")
+        ? cfg.resolved_preview_masked || (cfg.host ? `${cfg.protocol}://${cfg.host}` : "待填写流地址")
         : cfg.protocol === "http_push"
         ? `POST ${location.origin}/api/cameras/${cam.camera_id}/snapshot`
         : cfg.ftp_push_hint || `ftp://camera:***@${location.hostname || "127.0.0.1"}:2121/${cam.camera_id}/`;
 
       const lastTimeText = st.last_ok_at
-        ? `最近抓拍 ${st.last_ok_at} · 累计 ${st.frames_pulled || 0} 帧`
+        ? `最近抓拍 ${st.last_ok_at} · ${st.frames_pulled || 0} 帧`
         : cam.last_seen_at
         ? `最近活跃 ${cam.last_seen_at}`
-        : "尚无实时入站帧";
+        : "尚无入站帧";
 
       const errBanner =
         st.state === "error" && st.last_error
-          ? `<div style="font-size:11.5px;color:#B91C1C;background:rgba(220,38,38,0.07);padding:6px 9px;border-radius:8px;">⚠️ ${escapeHtml(
+          ? `<div style="font-size:11.5px;color:#B91C1C;background:rgba(220,38,38,0.07);padding:5px 8px;border-radius:8px;">⚠️ ${escapeHtml(
               st.last_error
             )}</div>`
           : "";
 
-      const boundHtml = boundGroups.length
-        ? `<div class="cam-bind-box">
-            <div style="font-size:12px;color:#065F46;">
-              <strong>🗺️ 已绑车位带：</strong>
-              ${boundGroups
-                .map(
-                  (g) =>
-                    `<span class="grp-code-pill">${escapeHtml(g.group_code)}</span> ${escapeHtml(
-                      g.group_name || ""
-                    )}`
-                )
-                .join(" + ")}
-              <span style="margin-left:6px;font-weight:700;color:#15803D;">净余 ${freeSpots}/${totalSpots} 位</span>
-            </div>
-            <div style="display:flex;gap:5px;align-items:center;">
-              <button type="button" class="apple-mini-pill-btn js-cam-hub-config" data-cam-id="${escapeHtml(
-                cam.camera_id
-              )}">换绑</button>
-              <button type="button" class="apple-mini-pill-btn js-cam-hub-unbind" data-cam-id="${escapeHtml(
-                cam.camera_id
-              )}">⛓️‍💥 解绑</button>
-            </div>
-          </div>`
-        : `<div class="cam-bind-box is-unbound">
-            <div style="font-size:12px;color:#92400E;">
-              <strong>⏳ 尚未绑定 2F 平面图车位组</strong>（已标 ${totalSpots} 位 · 归属 ${escapeHtml(
-            zoneObj?.name || cam.zone_id || "未设片区"
-          )}）
-            </div>
-            <div style="display:flex;gap:5px;align-items:center;">
-              <button type="button" class="apple-mini-pill-btn js-cam-hub-place-map" data-cam-id="${escapeHtml(
-                cam.camera_id
-              )}">🗺️ 去平面图摆位</button>
-              <button type="button" class="apple-mini-pill-btn js-cam-hub-config" data-cam-id="${escapeHtml(
-                cam.camera_id
-              )}">立即绑定车位组</button>
-            </div>
-          </div>`;
-
-      const snapUrl = camHubState.previewSnapshots[cam.camera_id] || "";
-      const snapHtml = snapUrl
-        ? `<div class="cam-card-snap-preview">
-            <img src="${snapUrl}" alt="${escapeHtml(cam.name)} 最新实时抓拍" />
-          </div>`
+      // Deduped concise bound group label (prevents `CAM_EAST_STRIP CAM_EAST_STRIP`)
+      const boundSummaryText = boundGroups.length
+        ? boundGroups
+            .map((g) => {
+              const gc = String(g.group_code || "").trim();
+              const gn = String(g.group_name || "").trim();
+              return gn && gn !== gc ? `${gn} (${gc})` : gc;
+            })
+            .join(" + ")
         : "";
+
+      // Stylized 16:9 visual preview (live snapshot or clean vector stall bays)
+      const snapUrl = camHubState.previewSnapshots[cam.camera_id] || "";
+      const previewBaysCount = Math.max(1, Math.min(8, totalSpots || 4));
+      let bayRects = "";
+      const bayW = Math.min(34, Math.floor(220 / previewBaysCount) - 6);
+      const startX = Math.round((280 - previewBaysCount * (bayW + 6)) / 2);
+      for (let bi = 0; bi < previewBaysCount; bi += 1) {
+        const spObj = allCamSpots[bi];
+        const effSt = spObj ? getEffectiveSpotStatusClient(spObj) : bi < freeSpots ? "FREE" : "OCCUPIED";
+        const fillCol = effSt === "FREE" ? "rgba(16,185,129,0.28)" : effSt === "BLOCKED" ? "rgba(249,115,22,0.32)" : "rgba(148,163,184,0.22)";
+        const strokeCol = effSt === "FREE" ? "#34d399" : effSt === "BLOCKED" ? "#fb923c" : "#64748b";
+        bayRects += `<rect x="${startX + bi * (bayW + 6)}" y="34" width="${bayW}" height="52" rx="4" fill="${fillCol}" stroke="${strokeCol}" stroke-width="1.5"/>`;
+      }
+      const visualStageHtml = `
+        <div class="cam-visual-stage">
+          ${
+            snapUrl
+              ? `<img src="${snapUrl}" alt="${escapeHtml(cam.name)} 实时画面" />`
+              : `<svg class="cam-visual-svg" viewBox="0 0 280 120" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+                  <line x1="16" y1="26" x2="264" y2="26" stroke="rgba(148,163,184,0.25)" stroke-width="1" stroke-dasharray="4,4"/>
+                  ${bayRects}
+                  <text x="140" y="106" text-anchor="middle" fill="rgba(226,232,240,0.62)" font-size="10.5" font-weight="600">${
+                    cam.has_template ? "★ 已设标定框 · 内存识位就绪" : "俯拍车位示意 · 待上传标定底图"
+                  }</text>
+                </svg>`
+          }
+          <div class="cam-visual-top-overlay">
+            <span class="cam-stream-pill ${streamPillClass}">${escapeHtml(streamPillText)}</span>
+            <span class="cam-visual-proto-tag">${escapeHtml(protoShort)}</span>
+          </div>
+          <div class="cam-visual-bottom-overlay">
+            <span style="font-size:11px;color:#e2e8f0;font-weight:600;text-shadow:0 1px 3px rgba(0,0,0,0.6);">${escapeHtml(
+              zoneObj?.name || cam.mount_address || cam.camera_id
+            )}</span>
+            <span class="cam-visual-free-pill ${freeSpots <= 0 ? "is-zero" : ""}">净余 ${freeSpots}/${totalSpots} 位</span>
+          </div>
+        </div>`;
 
       const standbyList = Array.isArray(cfg.standby_cameras) ? cfg.standby_cameras : [];
       const activeSlot = Number(st.active_slot ?? cfg.active_slot ?? 0);
@@ -16847,18 +16849,11 @@ function renderCameraManagementHub(data) {
             <div>
               <strong>${
                 activeSlot > 0
-                  ? `🟠 冷备接管中 · 当前采集 #${activeSlot} (${escapeHtml(
-                      standbyList[activeSlot - 1]?.label || `备用#${activeSlot}`
-                    )})`
-                  : `🛡️ 主备冷切就绪 (1主+${standbyList.length}备 · 备机零负载)`
+                  ? `🟠 备用机接管 #${activeSlot}`
+                  : `🛡️ 主备就绪 (1主+${standbyList.length}备)`
               }</strong>
-              ${
-                st.failover_switches
-                  ? `<span style="margin-left:6px;opacity:0.8;">累计切换 ${st.failover_switches} 次</span>`
-                  : ""
-              }
             </div>
-            <div class="cam-slot-pills" title="点击可手动切换活跃采集槽位（每路槽位独立记忆标定框）">
+            <div class="cam-slot-pills">
               <button type="button" class="cam-slot-switch-pill js-cam-switch-slot ${
                 activeSlot === 0 ? "is-active-slot" : ""
               }" data-cam-id="${escapeHtml(cam.camera_id)}" data-slot="0">#0 主机</button>
@@ -16880,62 +16875,80 @@ function renderCameraManagementHub(data) {
         <article class="cam-mgmt-card ${isBound ? "" : "is-unbound-card"}" data-cam-hub-id="${escapeHtml(
         cam.camera_id
       )}">
-          <div class="cam-mgmt-top">
-            <div class="cam-mgmt-title-wrap">
-              <div class="cam-mgmt-brand-row">
-                <span class="cam-brand-pill">${escapeHtml(vendorLabel)}</span>
-                <span class="cam-proto-pill">${escapeHtml(protoShort)}</span>
+          ${visualStageHtml}
+          <div class="cam-card-main-col" style="display:flex;flex-direction:column;gap:8px;">
+            <div class="cam-clean-head">
+              <h3 class="cam-mgmt-title" style="margin:0;">${escapeHtml(cam.name || cam.camera_id)}</h3>
+              <span style="font-size:11.5px;color:var(--text-secondary);">${
+                Number(cam.calibrated_spot_count || 0)
+              }/${totalSpots} 位对框</span>
+            </div>
+
+            <div class="cam-clean-bind-line">
+              ${
+                boundGroups.length
+                  ? `<span style="color:#065F46;font-weight:600;">🗺️ 已绑：${escapeHtml(boundSummaryText)}</span>`
+                  : `<span style="color:#92400E;font-weight:600;">⏳ 待绑定平面图车位带</span>`
+              }
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 ${
-                  zoneObj
-                    ? `<span class="badge-pill">${escapeHtml(zoneObj.name)}</span>`
+                  !boundGroups.length
+                    ? `<button type="button" class="btn-apple btn-apple-primary btn-apple-xs js-cam-hub-place-map" data-cam-id="${escapeHtml(
+                        cam.camera_id
+                      )}">🗺️ 去图上摆位</button>`
+                    : ""
+                }
+                <button type="button" class="btn-apple btn-apple-tinted btn-apple-xs js-cam-hub-calib" data-cam-id="${escapeHtml(
+                  cam.camera_id
+                )}">🎯 标定</button>
+                <button type="button" class="btn-apple btn-apple-secondary btn-apple-xs js-cam-hub-config" data-cam-id="${escapeHtml(
+                  cam.camera_id
+                )}">🔌 配置</button>
+                ${
+                  isPull
+                    ? `<button type="button" class="btn-apple btn-apple-secondary btn-apple-xs js-cam-hub-pull-now" data-cam-id="${escapeHtml(
+                        cam.camera_id
+                      )}">📸 抓拍</button>`
                     : ""
                 }
               </div>
-              <h3 class="cam-mgmt-title">${escapeHtml(cam.name || cam.camera_id)}</h3>
-              <span class="cam-mgmt-id">${escapeHtml(cam.camera_id)}${
-        cam.mount_address ? ` · 📍 ${escapeHtml(cam.mount_address)}` : ""
-      }</span>
             </div>
-            <span class="cam-stream-pill ${streamPillClass}">${escapeHtml(streamPillText)}</span>
-          </div>
 
-          <div class="cam-endpoint-strip">
-            <div class="cam-endpoint-url">${escapeHtml(endpointLine)}</div>
-            <div class="cam-endpoint-sub">
-              <span>${escapeHtml(lastTimeText)}</span>
-              <span>${
-                cam.has_template || cam.has_vehicle_template
-                  ? "★ 已建脱敏标定模板"
-                  : "待传标定模板"
-              } · ${Number(cam.calibrated_spot_count || 0)}/${totalSpots} 位已对框</span>
-            </div>
-          </div>
+            ${errBanner}
 
-          ${errBanner}
-          ${failoverStripHtml}
-          ${boundHtml}
-          ${snapHtml}
-
-          <div class="cam-mgmt-actions">
-            <div class="cam-mgmt-actions-left">
-              <button type="button" class="btn-apple btn-apple-primary btn-apple-xs js-cam-hub-config"
-                      data-cam-id="${escapeHtml(cam.camera_id)}">🔌 接入配置与绑定</button>
-              ${
-                isPull
-                  ? `<button type="button" class="btn-apple btn-apple-tinted btn-apple-xs js-cam-hub-pull-now"
-                             data-cam-id="${escapeHtml(cam.camera_id)}">📸 立即抓拍识别</button>`
-                  : ""
-              }
-              <button type="button" class="btn-apple btn-apple-secondary btn-apple-xs js-cam-hub-calib"
-                      data-cam-id="${escapeHtml(cam.camera_id)}">🎯 空间标定</button>
-              <button type="button" class="btn-apple btn-apple-secondary btn-apple-xs js-cam-hub-lab"
-                      data-cam-id="${escapeHtml(cam.camera_id)}">🧪 抓拍测试</button>
-            </div>
-            <div class="cam-mgmt-actions-right">
-              <button type="button" class="apple-mini-pill-btn is-danger js-cam-hub-delete"
-                      data-cam-id="${escapeHtml(cam.camera_id)}"
-                      data-group-code="${escapeHtml(boundGroups[0]?.group_code || "")}">🗑</button>
-            </div>
+            <details class="cam-more-drawer">
+              <summary>⋯ 协议地址、换绑与测试详情</summary>
+              <div class="cam-more-body">
+                <div class="cam-endpoint-strip">
+                  <div class="cam-endpoint-url">${escapeHtml(endpointLine)}</div>
+                  <div class="cam-endpoint-sub">
+                    <span>ID: ${escapeHtml(cam.camera_id)}</span>
+                    <span>${escapeHtml(lastTimeText)}</span>
+                  </div>
+                </div>
+                ${failoverStripHtml}
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                    <button type="button" class="apple-mini-pill-btn js-cam-hub-lab" data-cam-id="${escapeHtml(
+                      cam.camera_id
+                    )}">🧪 抓拍测试</button>
+                    <button type="button" class="apple-mini-pill-btn js-cam-hub-config" data-cam-id="${escapeHtml(
+                      cam.camera_id
+                    )}">换绑车位带</button>
+                    ${
+                      boundGroups.length
+                        ? `<button type="button" class="apple-mini-pill-btn js-cam-hub-unbind" data-cam-id="${escapeHtml(
+                            cam.camera_id
+                          )}">解绑</button>`
+                        : ""
+                    }
+                  </div>
+                  <button type="button" class="apple-mini-pill-btn is-danger js-cam-hub-delete"
+                          data-cam-id="${escapeHtml(cam.camera_id)}"
+                          data-group-code="${escapeHtml(boundGroups[0]?.group_code || "")}">🗑 删除机位</button>
+                </div>
+              </div>
+            </details>
           </div>
         </article>
       `;
@@ -18026,6 +18039,16 @@ function bindCameraManagementHub() {
     renderCameraManagementHub(state.overview);
   });
 
+  document.getElementById("camHubViewModeSeg")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cam-view]");
+    if (!btn) return;
+    camHubState.viewMode = btn.dataset.camView || "visual";
+    document.querySelectorAll("#camHubViewModeSeg .cam-view-mode-btn").forEach((b) => {
+      b.classList.toggle("active", b === btn);
+    });
+    renderCameraManagementHub(state.overview);
+  });
+
   // Brand quick-create chips
   document.getElementById("camHubVendorStrip")?.addEventListener("click", (e) => {
     const chip = e.target.closest(".js-vendor-quick-create");
@@ -18981,14 +19004,26 @@ function renderAdsCampaignCards(campaigns) {
       if ((tg.time_windows || []).length) tgChips.push(`⏰ ${tg.time_windows.join(",")}`);
       if ((tg.units || []).length) tgChips.push(`🏢 ${tg.units.join(",")}栋`);
 
+      const billingHumanMap = {
+        PUBLIC: "📢 物业便民通知",
+        CPS: "🎟️ 到店核销分成",
+        CPT: "📅 社区展位包月",
+        CPA: "📞 预约咨询补贴",
+        CPC: "🧭 顺路点击补贴",
+        CPM: "👁️ 千次触达",
+      };
+      const tierHumanMap = { 1: "置顶救急", 2: "顺路精选", 3: "闲时惠民" };
+      const humanBill = billingHumanMap[c.billing_model] || c.billing_model;
+      const humanTier = tierHumanMap[c.priority_tier || 2] || `T${c.priority_tier || 2}`;
+
       return `
       <article class="ad-camp-card ${c.enabled ? "" : "is-paused"}" data-cid="${escapeHtml(c.campaign_id)}">
         <div class="ad-camp-top">
           <div>
             <div class="ad-camp-badges">
-              <span class="ad-tier-pill">T${c.priority_tier || 2}</span>
-              <span class="ad-billing-pill">${escapeHtml(c.billing_model)} ${
-        c.billing_model === "PUBLIC" ? "公益免费" : `¥${c.unit_price}`
+              <span class="ad-tier-pill">${escapeHtml(humanTier)}</span>
+              <span class="ad-billing-pill">${escapeHtml(humanBill)} ${
+        c.billing_model === "PUBLIC" ? "免费" : `¥${c.unit_price}`
       }</span>
               <span class="grp-zone-tag">${escapeHtml(c.creative?.offer_value || c.creative?.badge_text || "车主礼遇")}</span>
             </div>
@@ -19380,6 +19415,29 @@ function bindAdsOperationsConsole() {
   document.getElementById("adsMasterSwitch")?.addEventListener("change", pushGlobalSettings);
   document.getElementById("adsVoiceTailSwitch")?.addEventListener("change", pushGlobalSettings);
   document.getElementById("adsQuietHoursInput")?.addEventListener("change", pushGlobalSettings);
+
+  document.getElementById("btnAdsPublicLedgerCopy")?.addEventListener("click", async () => {
+    const comm = state.overview?.community_name || "本小区";
+    const dash = state.ads?.dashboard || {};
+    const camps = (dash.campaigns || []).filter((c) => c.enabled && c.billing_model !== "PUBLIC");
+    const totalAmt = camps.reduce((acc, c) => acc + Number(c.stats?.estimated_amount || 0), 0);
+    const totalRedeem = camps.reduce((acc, c) => acc + Number(c.stats?.coupons_redeemed || 0), 0);
+    const totalUv = Number(dash.summary?.unique_visitors || 0);
+    const reportTxt = [
+      `【${comm} · 智慧寻位与周边惠民阳光补贴公示】`,
+      `各位邻居好！本阶段社区车载寻位与来访通行系统持续实行「原图零落盘、零开屏弹窗」公益准则：`,
+      `• 累计服务邻里车主免绕弯寻位：${totalUv} 人次`,
+      `• 周边合作商户业主专享礼遇核销：${totalRedeem} 单`,
+      `• 合作商户反哺本小区寻位算力与相机维护补贴：¥${totalAmt.toFixed(2)}（100% 专项用于社区智慧停车运维）`,
+      `感谢各位邻居支持，晚高峰满位时也可在寻位页一键查看周边错峰临停导引！`,
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(reportTxt);
+      showAppleToast("✅ 已复制《阳光补贴公示文案》，可直接粘贴至业主群！");
+    } catch (_) {
+      window.prompt("请复制以下阳光补贴公示文案：", reportTxt);
+    }
+  });
 
   document.querySelectorAll("[data-ads-pane]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -19814,6 +19872,8 @@ function initMultiDeviceSimulatorAndShareModals() {
   const simModal = document.getElementById("multiDeviceSimModal");
   const shareModal = document.getElementById("residentShareModal");
   let activeSurface = "18790";
+  let targetDeviceW = 390;
+  let targetDeviceH = 844;
 
   const resolveSimUrl = (surface) => {
     const wsId = state.workspaceId || "default";
@@ -19831,9 +19891,51 @@ function initMultiDeviceSimulatorAndShareModals() {
     return urls.url18790;
   };
 
+  // Sync left driver panel `/patrol` quick link
+  const syncQuickPatrolHref = () => {
+    const pLinkLeft = document.getElementById("drvOpenPatrolPortalLink");
+    if (pLinkLeft) pLinkLeft.href = resolveSimUrl("patrol");
+  };
+  syncQuickPatrolHref();
+
+  const fitSimDeviceViewport = () => {
+    const stage = document.getElementById("simViewportStage");
+    const scaleBox = document.getElementById("simScaleBox");
+    const bezel = document.getElementById("simDeviceBezel");
+    const infoPill = document.getElementById("simZoomInfoPill");
+    if (!stage || !scaleBox || !bezel) return;
+    const availW = Math.max(240, stage.clientWidth - 28);
+    const availH = Math.max(240, stage.clientHeight - 28);
+    const scale = Math.min(1, availW / targetDeviceW, availH / targetDeviceH);
+    bezel.style.width = `${targetDeviceW}px`;
+    bezel.style.height = `${targetDeviceH}px`;
+    bezel.style.transform = `scale(${scale.toFixed(4)})`;
+    scaleBox.style.width = `${Math.round(targetDeviceW * scale)}px`;
+    scaleBox.style.height = `${Math.round(targetDeviceH * scale)}px`;
+    if (infoPill) {
+      infoPill.textContent = `${targetDeviceW}×${targetDeviceH} · ${Math.round(scale * 100)}% 完整同屏`;
+    }
+  };
+
+  if (typeof ResizeObserver !== "undefined") {
+    const stageEl = document.getElementById("simViewportStage");
+    if (stageEl) {
+      const ro = new ResizeObserver(() => {
+        if (simModal && !simModal.classList.contains("hidden")) {
+          fitSimDeviceViewport();
+        }
+      });
+      ro.observe(stageEl);
+    }
+  }
+  window.addEventListener("resize", () => {
+    if (simModal && !simModal.classList.contains("hidden")) fitSimDeviceViewport();
+  });
+
   const refreshSimIframe = () => {
     const ifr = document.getElementById("simPreviewIframe");
     if (ifr) ifr.src = resolveSimUrl(activeSurface);
+    requestAnimationFrame(fitSimDeviceViewport);
   };
 
   document.getElementById("btnOpenMultiDeviceSim")?.addEventListener("click", () => {
@@ -19860,11 +19962,9 @@ function initMultiDeviceSimulatorAndShareModals() {
     const btn = ev.target.closest("[data-w]");
     if (!btn) return;
     document.querySelectorAll("#simDeviceTabs .tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
-    const bezel = document.getElementById("simDeviceBezel");
-    if (bezel) {
-      bezel.style.width = `${btn.dataset.w}px`;
-      bezel.style.height = `${btn.dataset.h}px`;
-    }
+    targetDeviceW = Number(btn.dataset.w || 390);
+    targetDeviceH = Number(btn.dataset.h || 844);
+    fitSimDeviceViewport();
   });
 
   document.getElementById("btnOpenShareCard")?.addEventListener("click", () => {
@@ -19873,11 +19973,11 @@ function initMultiDeviceSimulatorAndShareModals() {
     const comm = state.overview?.community_name || "本小区";
     const patrolUrl = resolveSimUrl("patrol");
     const copyTxt = [
-      `【${comm} · 实时公益空车位与免手语音导引】`,
-      `各位邻居好！回家前点开即可查看院内实时空车位与最近单元步行路线（所有画面内存瞬时销毁、零原图落盘）：`,
-      `🗺️ 实时平面图寻位：${urls.url18790}`,
-      `🎙️ 车载语音与 Siri 快捷指令：${urls.url18791}`,
-      `💡 提示：支持切换大字适老模式[Aa]、新能源充电位筛选及错峰共享车位查询。`,
+      `【${comm} · 车载语音寻位伴航与贵宾来访通行】`,
+      `各位邻居好！回家前打开即可播报离单元门最近空车位，还支持 3 秒生成访客 4 位通行码（所有画面内存瞬时识位、零原图落盘）：`,
+      `🚘 车载语音伴航 & 访客邀约：${urls.url18791}`,
+      `🗺️ 全屏手势实时平面大图：${urls.url18790}`,
+      `💡 提示：支持开启 Autopilot 进场自动播报、新能源寻桩及大字适老模式[Aa]；门岗日常巡检请直接进入 ${patrolUrl}。`,
     ].join("\n");
     const ta = document.getElementById("shareGroupCopyText");
     if (ta) ta.value = copyTxt;

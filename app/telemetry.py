@@ -439,9 +439,27 @@ class SplitTelemetryStore:
                     if tid_st not in existing_open:
                         newly_opened_alerts.append(("停车不规范巡检提醒", [summary_st]))
 
-                # 3) Sustained Cone / Lock Occupation (`BLOCKED >= 15 min`)
+                # 3) Sustained E-Bike / Non-Motorized or Cone/Lock Occupation (`ebike_occupying_stall` / `spot_blocked`)
+                is_ebike = any(k in reason_blob.lower() for k in ("电瓶车", "电动车", "ebike", "scooter", "三轮", "摩托"))
+                if is_ebike and dwell_sec >= min(600.0, blocked_threshold_sec):
+                    tid_eb = f"GOV_EBIKE_{sid}"
+                    active_ticket_ids.add(tid_eb)
+                    summary_eb = f"🛵 电瓶车/非机动车占机动车位：{loc_lbl} 滞留超 {max(1, int(dwell_sec // 60))} 分钟，请管家挪至非机动车区释放车位"
+                    conn.execute(
+                        """
+                        INSERT INTO governance_tickets
+                        (ticket_id, workspace_id, ticket_type, target_id, zone_id, summary, status, first_detected_at, updated_at)
+                        VALUES (?, ?, 'ebike_occupying_stall', ?, ?, ?, 'open', ?, ?)
+                        ON CONFLICT(ticket_id) DO UPDATE SET
+                            summary = excluded.summary, status = 'open', updated_at = excluded.updated_at, resolved_at = NULL
+                        """,
+                        (tid_eb, ws, sid, str(sp.get("zone_id") or ""), summary_eb, changed_at, now),
+                    )
+                    if tid_eb not in existing_open:
+                        newly_opened_alerts.append(("非机动车占车位提醒", [summary_eb]))
+
                 tid = f"GOV_BLOCKED_{sid}"
-                if st == "BLOCKED" and dwell_sec >= blocked_threshold_sec:
+                if st == "BLOCKED" and (not is_ebike) and dwell_sec >= blocked_threshold_sec:
                     active_ticket_ids.add(tid)
                     summary = f"车位 {loc_lbl} 疑似锥桶/地锁/异物占道超 {int(dwell_sec // 60)} 分钟，请管家顺路核查清理"
                     conn.execute(

@@ -6,6 +6,7 @@ import datetime
 import gzip
 import hashlib
 import hmac
+import html
 import importlib.util
 import io
 import json
@@ -2096,6 +2097,7 @@ class VoiceGatewayService:
             "speech_text": speech_text,
             "primary": raw_primary,
             "primary_zone": primary_zone,
+            "in_transit_ahead": int((raw_primary or {}).get("soft_locked") or 0),
             "backup": rec.get("backup"),
             "alternatives": alternatives,
             "public_mobile_url": str(vg_cfg.get("public_mobile_url") or ""),
@@ -6053,18 +6055,17 @@ def make_voice_http_handler(root_ctx: Any):
                         self._send_json({"ok": False, "error": "需要门岗/巡逻口令"}, 401)
                         return
                     auth_shield.record_outcome("patrol", ws_id_po, cip_po, True)
-                    ctx.telemetry.sync_governance_tickets(ctx.db.list_spots(), ctx.db.list_cameras())
-                    zones_pv = ctx.recommender.get_zone_summaries()
+                    from app.visitor_pass import build_auto_inspection_board
+
+                    board_pv = build_auto_inspection_board(ctx)
                     self._send_json(
                         {
                             "ok": True,
                             "community_name": ctx.community_name(),
                             "tickets": ctx.telemetry.list_governance_tickets(only_open=True),
                             "recent_passes": ctx.visitor_passes.list_recent_passes(include_patrol_pii=True, limit=20),
-                            "zones": [
-                                {"zone_id": z["zone_id"], "name": z["name"], "effective_free": z["effective_free"], "total_capacity": z["total_capacity"]}
-                                for z in zones_pv
-                            ],
+                            "inspection_board": board_pv,
+                            "zones": board_pv["zones"],
                         }
                     )
                     return
@@ -6388,11 +6389,28 @@ def make_voice_http_handler(root_ctx: Any):
                                     voice_lang=eff_t_lang,
                                 )
 
+                    tts_fp = hashlib.sha1(f"{eff_t_lang}|{tts_text}".encode("utf-8")).hexdigest()[:16]
+                    tts_etag = f'"tts-{tts_fp}"'
+                    if str(self.headers.get("If-None-Match") or "").strip() == tts_etag:
+                        self.send_response(HTTPStatus.NOT_MODIFIED)
+                        self.send_header("ETag", tts_etag)
+                        self.send_header("Cache-Control", "public, max-age=86400" if (direct_text or qs.get("fp")) else "private, max-age=15")
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        return
+
                     mp3_bytes = vg.synthesize_tts_mp3(tts_text, voice_lang=eff_t_lang)
                     if not mp3_bytes:
                         self._send_json({"ok": False, "error": "云端方言语音合成暂不可用"}, 503)
                         return
-                    self._send_bytes(mp3_bytes, content_type="audio/mpeg")
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "audio/mpeg")
+                    self.send_header("Content-Length", str(len(mp3_bytes)))
+                    self.send_header("ETag", tts_etag)
+                    self.send_header("Cache-Control", "public, max-age=86400" if (direct_text or qs.get("fp")) else "private, max-age=15")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(mp3_bytes)
                     return
 
                 if path == "/api/voice/ask":
@@ -7029,6 +7047,29 @@ code{{display:block;background:#0f172a;padding:10px;border-radius:8px;word-break
                 html_txt = re.sub(r'/tokens\.css(?:\?v=[^"]*)?', f"/tokens.css?v={ver}", html_txt)
                 html_txt = re.sub(r'/voice\.css(?:\?v=[^"]*)?', f"/voice.css?v={ver}", html_txt)
                 html_txt = re.sub(r'/voice\.js(?:\?v=[^"]*)?', f"/voice.js?v={ver}", html_txt)
+
+                # Dynamic WeChat / IM OpenGraph card injection for `?visit=<invite_token>` or community share
+                parsed_u = urlparse(self.path)
+                parsed_q = parse_qs(parsed_u.query)
+                visit_tok = (parsed_q.get("visit") or parsed_q.get("invite_token") or [""])[0].strip()
+                _resolved_p, ctx_curr = self._resolve_ws(parsed_u.path, parsed_q)
+                comm_short = ctx_curr.community_name().split("·")[0].strip()
+                og_title = f"{comm_short} · 实时寻位伴航与来访通行"
+                og_desc = "打开即播最近空车位 · 支持车载免唤醒伴航与访客数字通行证"
+                if visit_tok and hasattr(ctx_curr, "visitor_passes"):
+                    v_rec = ctx_curr.visitor_passes.get_by_invite_token(visit_tok)
+                    if v_rec:
+                        og_title = f"🎫 {comm_short} · {v_rec['unit_name']} 贵宾来访通行证"
+                        og_desc = f"{v_rec.get('kind_label') or '来访通行'}（放行码 {v_rec['pass_code']}）· 点击绑车牌享门岗快捷核验与院内空位语音导引"
+                esc_t = html_txt and html.escape(og_title, quote=True)
+                esc_d = html_txt and html.escape(og_desc, quote=True)
+                og_block = (
+                    f'\n  <meta property="og:type" content="website" />'
+                    f'\n  <meta property="og:title" content="{esc_t}" />'
+                    f'\n  <meta property="og:description" content="{esc_d}" />'
+                    f'\n  <meta property="og:image" content="/icon-512.png" />'
+                )
+                html_txt = re.sub(r"<title>.*?</title>", f"<title>{esc_t}</title>{og_block}", html_txt, count=1, flags=re.DOTALL)
                 content = html_txt.encode("utf-8")
                 content_type = "text/html; charset=utf-8"
             elif rel.endswith(".css"):

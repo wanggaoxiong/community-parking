@@ -135,6 +135,7 @@
     btnPrefsToggle: document.getElementById("btnMobPrefsToggle"),
     broadcastRow: document.getElementById("mobBroadcastRow"),
     freshnessPill: document.getElementById("mobFreshnessPill"),
+    inTransitPill: document.getElementById("mobInTransitPill"),
     privacyBadge: document.getElementById("mobPrivacyBadge"),
     btnRerouteFull: document.getElementById("btnMobRerouteFull"),
     liveTagText: document.getElementById("liveTagText"),
@@ -805,27 +806,38 @@
   }
 
   function applySvgViewBox() {
-    const z = Math.max(1, Math.min(4.5, Number(state.zoom || 1)));
+    const z = Math.max(0.55, Math.min(4.5, Number(state.zoom || 1)));
     const vw = state.worldW / z;
     const vh = state.worldH / z;
-    const maxX = Math.max(0, state.worldW - vw);
-    const maxY = Math.max(0, state.worldH - vh);
-    state.panX = Math.max(0, Math.min(maxX, state.panX));
-    state.panY = Math.max(0, Math.min(maxY, state.panY));
+    let px = state.panX;
+    let py = state.panY;
+    if (z < 0.999) {
+      px = (state.worldW - vw) / 2;
+      py = (state.worldH - vh) / 2;
+      state.panX = px;
+      state.panY = py;
+    } else {
+      const maxX = Math.max(0, state.worldW - vw);
+      const maxY = Math.max(0, state.worldH - vh);
+      px = Math.max(0, Math.min(maxX, state.panX));
+      py = Math.max(0, Math.min(maxY, state.panY));
+      state.panX = px;
+      state.panY = py;
+    }
     els.mapSvg.setAttribute(
       "viewBox",
-      `${state.panX.toFixed(2)} ${state.panY.toFixed(2)} ${vw.toFixed(
+      `${px.toFixed(2)} ${py.toFixed(2)} ${vw.toFixed(
         2
       )} ${vh.toFixed(2)}`
     );
     if (els.btnZoomReset) {
-      els.btnZoomReset.hidden = z <= 1.02;
+      els.btnZoomReset.hidden = Math.abs(z - 1.0) <= 0.02;
     }
   }
 
   function zoomAroundRatio(newZoom, anchorRatioX = 0.5, anchorRatioY = 0.5) {
-    const oldZ = Math.max(1, Math.min(4.5, Number(state.zoom || 1)));
-    const targetZ = Math.max(1, Math.min(4.5, Number(newZoom || 1)));
+    const oldZ = Math.max(0.55, Math.min(4.5, Number(state.zoom || 1)));
+    const targetZ = Math.max(0.55, Math.min(4.5, Number(newZoom || 1)));
     const oldVw = state.worldW / oldZ;
     const oldVh = state.worldH / oldZ;
     const focusWorldX = state.panX + oldVw * anchorRatioX;
@@ -834,10 +846,13 @@
     const newVw = state.worldW / targetZ;
     const newVh = state.worldH / targetZ;
     state.zoom = targetZ;
-    if (targetZ <= 1.001) {
+    if (Math.abs(targetZ - 1.0) <= 0.015) {
       state.zoom = 1.0;
       state.panX = 0;
       state.panY = 0;
+    } else if (targetZ < 1.0) {
+      state.panX = (state.worldW - newVw) / 2;
+      state.panY = (state.worldH - newVh) / 2;
     } else {
       state.panX = focusWorldX - newVw * anchorRatioX;
       state.panY = focusWorldY - newVh * anchorRatioY;
@@ -1810,6 +1825,7 @@
       els.recBackupText.textContent =
         rec.voice_text || "当前暂无可用空位，请留意周边临停导引";
       if (els.btnRerouteFull) els.btnRerouteFull.hidden = true;
+      if (els.inTransitPill) els.inTransitPill.hidden = true;
       if (els.freshnessPill) {
         els.freshnessPill.className = "cp-fresh-pill is-warn";
         els.freshnessPill.textContent =
@@ -1857,6 +1873,14 @@
       } else {
         els.freshnessPill.className = "cp-fresh-pill is-fresh";
         els.freshnessPill.textContent = "🟢 实时态势在线";
+      }
+    }
+
+    if (els.inTransitPill) {
+      const aheadCnt = Number(primary.soft_locked || 0);
+      els.inTransitPill.hidden = aheadCnt <= 0;
+      if (aheadCnt > 0) {
+        els.inTransitPill.textContent = `🚗 前方 ${aheadCnt} 台车正前往`;
       }
     }
 

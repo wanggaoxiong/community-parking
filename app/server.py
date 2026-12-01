@@ -3259,18 +3259,17 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
                         self._send_json({"ok": False, "error": "需要巡逻管家口令"}, 401)
                         return
                     auth_shield.record_outcome("patrol", ctx.workspace_id, cip, True)
-                    ctx.telemetry.sync_governance_tickets(ctx.db.list_spots(), ctx.db.list_cameras())
-                    zones_p = ctx.recommender.get_zone_summaries()
+                    from app.visitor_pass import build_auto_inspection_board
+
+                    board_p = build_auto_inspection_board(ctx)
                     self._send_json(
                         {
                             "ok": True,
                             "community_name": ctx.community_name(),
                             "tickets": ctx.telemetry.list_governance_tickets(only_open=True),
                             "recent_passes": ctx.visitor_passes.list_recent_passes(include_patrol_pii=True, limit=20),
-                            "zones": [
-                                {"zone_id": z["zone_id"], "name": z["name"], "effective_free": z["effective_free"], "total_capacity": z["total_capacity"]}
-                                for z in zones_p
-                            ],
+                            "inspection_board": board_p,
+                            "zones": board_p["zones"],
                         }
                     )
                     return

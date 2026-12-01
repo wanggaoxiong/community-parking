@@ -86,6 +86,12 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "llm_call_cost_cny": 0.01,
         "asr_call_cost_cny": 0.004,
     },
+    "property_notify": {
+        "webhook_url": os.environ.get("PROPERTY_ALERT_WEBHOOK_URL", ""),
+        "family_long_cap_per_unit": 2,
+        "daily_short_cap_per_unit": 6,
+        "violation_debounce_seconds": 180,
+    },
     "voice_gateway": {
         "enabled": True,
         "access_token": os.environ.get("VOICE_GATEWAY_TOKEN", ""),

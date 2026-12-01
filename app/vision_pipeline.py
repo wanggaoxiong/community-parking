@@ -5078,8 +5078,10 @@ class VisionPipeline:
             raw_obs = str(parsed.get("obstacle_type") or "").strip().lower()
             action_hint = str(parsed.get("action_hint") or "").strip()
             raw_pose = str(parsed.get("parking_pose") or "").strip().lower()
-            if raw_pose not in ("parked_stationary", "maneuvering", "empty_clear"):
+            if raw_pose not in ("parked_stationary", "maneuvering", "empty_clear", "cross_line_multi_stall"):
                 raw_pose = "parked_stationary" if st == "OCCUPIED" else "empty_clear"
+            if raw_pose == "cross_line_multi_stall" and st == "OCCUPIED" and "跨" not in action_hint:
+                action_hint = "一车跨线占用相邻车位"
 
             if raw_obs in ("truck", "box_truck", "van", "cargo_van", "light_truck", "car", "suv", "mpv", "commercial_vehicle"):
                 raw_obs = "vehicle"

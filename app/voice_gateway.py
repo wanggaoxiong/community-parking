@@ -1980,6 +1980,7 @@ class VoiceGatewayService:
         tag_filter: Optional[str] = None,
         acquire_lock: bool = False,
         lock_owner_key: str = "",
+        exclude_groups: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
         with self._lock:
@@ -2010,6 +2011,7 @@ class VoiceGatewayService:
             entry_gate_id=entry_gate_id,
             tag_filter=norm_tag or None,
             lock_owner_key=eff_owner,
+            exclude_groups=exclude_groups,
         )
         zones = self.ctx.recommender.get_zone_summaries(vehicle_type=vtype)
         tag_availability = self.ctx.recommender.build_tag_availability(
@@ -6029,8 +6031,42 @@ def make_voice_http_handler(root_ctx: Any):
                     return
 
                 from app.server import try_handle_public_ad_get
+                from app.visitor_pass import try_handle_visitor_and_inspection_http
 
                 if try_handle_public_ad_get(self, ctx, path, qs, default_surface="18791_voice"):
+                    return
+                if try_handle_visitor_and_inspection_http(self, ctx, "GET", path, qs, self._client_ip()):
+                    return
+                if path == "/api/patrol/overview":
+                    from app.security_shield import auth_shield
+
+                    cip_po = self._client_ip()
+                    ptok_v = self._extract_token(qs) or str(self.headers.get("X-Workspace-Admin-Token") or "").strip()
+                    ws_id_po = getattr(ctx, "workspace_id", "default")
+                    locked_po, retry_po = auth_shield.check_locked("patrol", ws_id_po, cip_po)
+                    if locked_po:
+                        self._send_json({"ok": False, "error": f"尝试过于频繁，请 {retry_po} 秒后再试"}, 429)
+                        return
+                    if not ctx.verify_patrol_token(ptok_v):
+                        if ptok_v:
+                            auth_shield.record_outcome("patrol", ws_id_po, cip_po, False)
+                        self._send_json({"ok": False, "error": "需要门岗/巡逻口令"}, 401)
+                        return
+                    auth_shield.record_outcome("patrol", ws_id_po, cip_po, True)
+                    ctx.telemetry.sync_governance_tickets(ctx.db.list_spots(), ctx.db.list_cameras())
+                    zones_pv = ctx.recommender.get_zone_summaries()
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "community_name": ctx.community_name(),
+                            "tickets": ctx.telemetry.list_governance_tickets(only_open=True),
+                            "recent_passes": ctx.visitor_passes.list_recent_passes(include_patrol_pii=True, limit=20),
+                            "zones": [
+                                {"zone_id": z["zone_id"], "name": z["name"], "effective_free": z["effective_free"], "total_capacity": z["total_capacity"]}
+                                for z in zones_pv
+                            ],
+                        }
+                    )
                     return
 
                 if path == "/api/voice/status":
@@ -6172,6 +6208,9 @@ def make_voice_http_handler(root_ctx: Any):
 
                     want_lock = ((qs.get("acquire_lock") or ["0"])[0]).lower() in ("1", "true", "yes")
                     is_bg_poll = ((qs.get("poll") or ["0"])[0]).lower() in ("1", "true", "yes")
+                    want_map = ((qs.get("include_map") or ["0"])[0]).lower() in ("1", "true", "yes")
+                    excl_raw_v = (qs.get("exclude_groups") or [""])[0].strip()
+                    excl_list_v = [x.strip() for x in excl_raw_v.split(",") if x.strip()] if excl_raw_v else None
                     res = vg.build_voice_brief(
                         unit_id=unit_id,
                         repeat=rep,
@@ -6182,6 +6221,7 @@ def make_voice_http_handler(root_ctx: Any):
                         tag_filter=tag_flt,
                         acquire_lock=want_lock,
                         lock_owner_key=f"siri:{uid}",
+                        exclude_groups=excl_list_v,
                     )
                     ads_mgr_b = getattr(ctx, "ads", None)
                     ua_b = str(self.headers.get("User-Agent") or "")
@@ -6255,7 +6295,37 @@ def make_voice_http_handler(root_ctx: Any):
                                 tag_filter=str(res.get("tag_filter") or ""),
                                 total_effective_free=int(res.get("total_effective_free") or 0),
                             )
-                        self._send_json(res)
+                        brief_etag = ""
+                        if want_map:
+                            from app.server import _build_mobile_overview_payload
+
+                            map_ov = _build_mobile_overview_payload(
+                                ctx,
+                                unit_id=str(res.get("unit_id") or "") or None,
+                                vehicle_type=str(res.get("vehicle_type") or "sedan"),
+                                tag_filter=str(res.get("tag_filter") or "") or None,
+                                exclude_groups=excl_list_v,
+                            )
+                            res["map_overview"] = map_ov
+                            etag_src = json.dumps(
+                                {
+                                    "u": res.get("unit_id"),
+                                    "vt": res.get("vehicle_type"),
+                                    "tf": res.get("tag_filter"),
+                                    "vl": res.get("voice_lang"),
+                                    "rp": res.get("repeat"),
+                                    "st": res.get("single_text"),
+                                    "sm": (map_ov.get("site_map") or {}).get("updated_at"),
+                                    "sp": [
+                                        (z["zone_id"], [(s["spot_id"], s["effective_status"], s["free_units"], s.get("tags")) for s in z.get("spots", [])])
+                                        for z in map_ov.get("zones", [])
+                                    ],
+                                    "ex": excl_list_v or [],
+                                },
+                                ensure_ascii=False,
+                            )
+                            brief_etag = hashlib.sha1(etag_src.encode("utf-8")).hexdigest()[:14]
+                        self._send_json(res, etag=brief_etag)
                     return
 
                 if path in ("/api/voice/tts.mp3", "/api/voice/tts"):
@@ -6720,6 +6790,54 @@ code{{display:block;background:#0f172a;padding:10px;border-radius:8px;word-break
                 from app.server import try_handle_public_ad_post
 
                 try_handle_public_ad_post(self, ctx, path, qs=qs, default_surface="18791_voice")
+                return
+
+            from app.visitor_pass import try_handle_visitor_and_inspection_http
+
+            if try_handle_visitor_and_inspection_http(self, ctx, "POST", path, qs, self._client_ip()):
+                return
+
+            if path == "/api/patrol/resolve":
+                from app.security_shield import auth_shield
+
+                cip_pr = self._client_ip()
+                raw_len_pr = int(self.headers.get("Content-Length") or "0")
+                jb_pr = json.loads(self.rfile.read(min(8192, max(0, raw_len_pr))).decode("utf-8")) if raw_len_pr > 0 else {}
+                ptok_pr = self._extract_token(qs) or str(self.headers.get("X-Workspace-Admin-Token") or jb_pr.get("token") or "").strip()
+                ws_id_pr = getattr(ctx, "workspace_id", "default")
+                locked_pr, retry_pr = auth_shield.check_locked("patrol", ws_id_pr, cip_pr)
+                if locked_pr:
+                    self._send_json({"ok": False, "error": f"尝试过多，请 {retry_pr} 秒后再试"}, 429)
+                    return
+                if not ctx.verify_patrol_token(ptok_pr):
+                    if ptok_pr:
+                        auth_shield.record_outcome("patrol", ws_id_pr, cip_pr, False)
+                    self._send_json({"ok": False, "error": "需要门岗/巡逻口令"}, 401)
+                    return
+                auth_shield.record_outcome("patrol", ws_id_pr, cip_pr, True)
+                resolved_t = ctx.telemetry.resolve_governance_ticket(
+                    ticket_id=str(jb_pr.get("ticket_id") or ""),
+                    note=str(jb_pr.get("note") or "门岗巡检台核销恢复"),
+                    core_db=ctx.db,
+                )
+                self._send_json({"ok": bool(resolved_t), "ticket": resolved_t}, 200 if resolved_t else 404)
+                return
+
+            if path == "/api/mobile/feedback-full":
+                raw_len_fb = int(self.headers.get("Content-Length") or "0")
+                jb_fb = json.loads(self.rfile.read(min(4096, max(0, raw_len_fb))).decode("utf-8")) if raw_len_fb > 0 else {}
+                tok_fb = self._extract_token(qs) or str(jb_fb.get("token") or "")
+                if not vg.verify_token(tok_fb):
+                    self._send_json({"ok": False, "error": "请先输入访问口令"}, 401)
+                    return
+                try:
+                    res_fb_v = ctx.record_driver_strip_full_feedback(
+                        group_code=str(jb_fb.get("group_code") or jb_fb.get("zone_id") or ""),
+                        client_key=f"{self._client_ip()}:{str(jb_fb.get('visitor_fp') or 'vg')[:32]}",
+                    )
+                    self._send_json(res_fb_v)
+                except ValueError as ve:
+                    self._send_json({"ok": False, "error": str(ve)}, 400)
                 return
 
             if path == "/api/voice/transcribe":

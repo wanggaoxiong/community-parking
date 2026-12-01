@@ -6162,7 +6162,7 @@ class CommunityParkingSystemTests(unittest.TestCase):
             self.assertNotIn("空间标定", v_html)
             self.assertIn("vgPageLive", v_html)
             self.assertIn("vgPageAi", v_html)
-            self.assertIn("vgPageShortcut", v_html)
+            self.assertIn("vgPageVisitor", v_html)
             self.assertNotIn("保存此刻截图", v_html)
 
             # 2) Token enforcement: missing/wrong token -> 401
@@ -6349,11 +6349,11 @@ class CommunityParkingSystemTests(unittest.TestCase):
             self.assertIn('id="dynMapSvg"', hud_map_html)
             self.assertNotIn('<section class="card">', hud_map_html)
 
-            # Verify Custom Quick Question UI, Multi-Map Selector & Local Map Address Search UI + `/api/voice/places`
+            # Verify Custom Quick Question UI, Multi-Map Selector & Visitor Pass UI + `/api/voice/places`
             self.assertIn("vgToggleAddChipBtn", v_html)
-            self.assertIn("vgPlaceDropdown", v_html)
+            self.assertIn("vgGuestPassCard", v_html)
             self.assertIn("vgMapAppSelect", v_html)
-            self.assertIn("vgPopupModeSelect", v_html)
+            self.assertIn("vgGuardSnapPlateBtn", v_html)
             with patch(
                 "app.voice_gateway.search_local_map_places",
                 return_value={
@@ -6379,30 +6379,28 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 self.assertTrue(pl_json["ok"])
                 self.assertEqual(pl_json["places"][0]["source"], "apple_maps")
 
-            # Verify `prepare=1` pre-signing endpoint + instant cached `AEA1` archive download
-            with urllib.request.urlopen(
-                f"http://127.0.0.1:{v_port}/api/voice/siri.shortcut?name={_uquote('阳光花园车位')}&unit=3-1&show_map=hud&token=siri-secret-88&prepare=1",
-                timeout=35,
-            ) as r_prep:
-                prep_json = json.loads(r_prep.read().decode("utf-8"))
-            self.assertTrue(prep_json["ok"])
+            # Verify `prepare=1` pre-signing endpoint + instant cached `AEA1` archive download (hermetic, zero external Apple network dependency)
+            with patch.object(
+                ctx.voice_gateway,
+                "build_signed_siri_shortcut",
+                return_value=(b"AEA1" + b"\x00" * 4200, True, "macos_signed"),
+            ):
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{v_port}/api/voice/siri.shortcut?name={_uquote('阳光花园车位')}&unit=3-1&show_map=hud&token=siri-secret-88&prepare=1",
+                    timeout=5,
+                ) as r_prep:
+                    prep_json = json.loads(r_prep.read().decode("utf-8"))
+                self.assertTrue(prep_json["ok"])
 
-            # Verify signed `AEA1` archive download on macOS
-            with urllib.request.urlopen(
-                f"http://127.0.0.1:{v_port}/api/voice/siri.shortcut?name={_uquote('阳光花园车位')}&unit=3-1&show_map=hud&token=siri-secret-88",
-                timeout=35,
-            ) as r_sc:
-                sc_bytes = r_sc.read()
-                sc_ct = r_sc.headers.get("Content-Type") or ""
-            if Path("/usr/bin/shortcuts").is_file():
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{v_port}/api/voice/siri.shortcut?name={_uquote('阳光花园车位')}&unit=3-1&show_map=hud&token=siri-secret-88",
+                    timeout=5,
+                ) as r_sc:
+                    sc_bytes = r_sc.read()
+                    sc_ct = r_sc.headers.get("Content-Type") or ""
                 self.assertEqual(sc_ct, "application/x-apple-shortcut")
                 self.assertTrue(sc_bytes.startswith(b"AEA1"))
                 self.assertGreater(len(sc_bytes), 4096)
-            else:
-                self.assertTrue(
-                    sc_bytes.startswith(b"AEA1") or ("text/html" in sc_ct),
-                    f"Expected signed AEA1 or HTML setup guide, got {sc_ct}",
-                )
 
             # 5) Voice unit binding + natural wake + Custom LLM Q&A + anti-abuse off-topic guardrail
             req_bind = urllib.request.Request(
@@ -9101,6 +9099,335 @@ class CommunityParkingSystemTests(unittest.TestCase):
             self.assertEqual(tel_stress["layer1_funnel"].get("voice_brief_delivered", 0), 0)
         finally:
             reg.update_workspace("default", {"clear_admin_token": True, "clear_patrol_token": True})
+            auth_shield.reset_all()
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
+    def test_prod_council_round3_visitor_passes_plate_ocr_yard_inspection_and_voice_3state(self) -> None:
+        """
+        Round-3 Visitor Reservation, RAM Plate OCR, Yard Inspection & Spacious 3-State `voice.*` Gates:
+        1) Spacious 3-tab architecture on `voice.*` (`vgPageLive`, `vgPageAi`, `vgPageVisitor`, zero `vgPageShortcut` bloat)
+           + single-fetch `/api/voice/brief?include_map=1` with `ETag/304` 0-byte fast skip
+        2) Multi-tier visitor passes (`short_visit`, `overnight`, `service`, `family_long` 7d/30d/90d):
+           - `short_visit` allows direct 4-digit code admission OR `📷 拍车牌补绑放行`
+           - `family_long` enforces per-unit active cap (2 max) and requires bound plate before admission
+        3) Visitor self-service plate & phone binding via 16-char `invite_token`, PII isolation, and 7d auto-scrubbing
+        4) RAM-only Camera Plate OCR (`0` disk writes, fuzzy `0/D` tolerance, spoken Chinese digits `"八三九二"`)
+        5) Yard Inspection: `no_parking_zone` excluded from public capacity, `>=180s` `no_parking_violation` &
+           `multi_stall_straddle` debounce (ignoring `maneuvering`), guard `spot-audit` & `report-violation`
+           returning visitor move-car phone + WeCom/DingTalk/Feishu webhook payload formatting
+        """
+        import base64
+        import time
+        import cv2
+        import numpy as np
+        from app.security_shield import auth_shield
+        from app.server import ParkingAppContext, create_http_server, create_mobile_http_server, create_voice_http_server
+        from app.visitor_pass import dispatch_property_alert_webhook, extract_code_or_plate_from_speech
+
+        # --- Gate 1: Deterministic `<0.5ms` Spoken Digits & Plate Parser + Webhook Payload Check ---
+        self.assertEqual(extract_code_or_plate_from_speech("验证码八三九二放行"), ("8392", ""))
+        self.assertEqual(extract_code_or_plate_from_speech("车牌 鄂a·88990"), ("", "鄂A88990"))
+
+        wh_payloads = []
+
+        class _WhResp:
+            status_code = 200
+
+        self.assertTrue(
+            dispatch_property_alert_webhook(
+                "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=mock",
+                "违停告警",
+                ["3号楼消防通道违停（鄂A88990）"],
+                post_fn=lambda u, json=None, timeout=None: (wh_payloads.append(json), _WhResp())[1],
+            )
+        )
+        self.assertEqual(wh_payloads[0]["msgtype"], "text")
+        self.assertIn("鄂A88990", wh_payloads[0]["text"]["content"])
+
+        # --- Gate 2~5: Live 3-Port End-to-End Verification ---
+        auth_shield.reset_all()
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace("default", {"patrol_token": "guard_r3_777"})
+        config_manager.reset_finops_ledger()
+        config_manager.update(
+            {
+                "finops": {"daily_budget_cny": 5.0},
+                "vlm": {
+                    "mode": "hybrid",
+                    "base_url": "https://foundry-ocr.openai.azure.com",
+                    "model": "gpt-4o",
+                    "api_key": "ocr-test-key",
+                },
+            }
+        )
+
+        adm_srv = create_http_server("127.0.0.1", 0, ctx)
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        a_port = adm_srv.server_address[1]
+        m_port = mob_srv.server_address[1]
+        v_port = voice_srv.server_address[1]
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+
+        # Prepare a tiny in-memory synthetic JPEG for camera plate snap testing
+        img_arr = np.full((120, 240, 3), 220, dtype=np.uint8)
+        _, jpg_buf = cv2.imencode(".jpg", img_arr)
+        snap_b64 = "data:image/jpeg;base64," + base64.b64encode(jpg_buf.tobytes()).decode("ascii")
+
+        class _MockVlmPlateResp:
+            def __init__(self, plate_txt: str, vio: str = "none"):
+                self.status_code = 200
+                self._p = plate_txt
+                self._v = vio
+                self.text = ""
+
+            def json(self):
+                return {
+                    "choices": [{"message": {"content": json.dumps({"plate": self._p, "violation_hint": self._v})}}],
+                    "usage": {"prompt_tokens": 260, "completion_tokens": 20},
+                }
+
+        try:
+            # 1) Spacious 3-state `voice.*` HTML & Single-Fetch `include_map=1` + `ETag/304`
+            with urllib.request.urlopen(f"http://127.0.0.1:{v_port}/", timeout=5) as r_vh:
+                vh_txt = r_vh.read().decode("utf-8")
+            self.assertIn('id="vgPageLive"', vh_txt)
+            self.assertIn('id="vgPageAi"', vh_txt)
+            self.assertIn('id="vgPageVisitor"', vh_txt)
+            self.assertNotIn('id="vgPageShortcut"', vh_txt)
+            self.assertIn('id="vgLifeShowcaseCard"', vh_txt)
+
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/voice/brief?unit=8-1&include_map=1&format=json",
+                timeout=5,
+            ) as r_vb1:
+                vb_etag = r_vb1.headers.get("ETag", "")
+                self.assertTrue(vb_etag)
+                vb_json = json.loads(r_vb1.read().decode("utf-8"))
+                self.assertIn("map_overview", vb_json)
+
+            req_vb2 = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/voice/brief?unit=8-1&include_map=1&format=json",
+                headers={"If-None-Match": vb_etag},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_vb304:
+                urllib.request.urlopen(req_vb2, timeout=5)
+            self.assertEqual(cm_vb304.exception.code, 304)
+
+            # 2) Short-Visit Pass: Unbound 4-digit code + Snap-Plate-to-Bind-and-Admit!
+            req_create_short = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=json.dumps({"unit_id": "8-1", "pass_kind": "short_visit", "duration_key": "today"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_create_short, timeout=5) as r_cs:
+                short_pass = json.loads(r_cs.read().decode("utf-8"))["pass"]
+            self.assertEqual(len(short_pass["pass_code"]), 4)
+            self.assertEqual(short_pass["status"], "PENDING_PLATE")
+
+            # Guard snaps visitor's car plate (`鄂A66889`) at gate to bind & admit `short_pass` in 1 step!
+            with patch("requests.post", return_value=_MockVlmPlateResp("鄂A66889")):
+                req_snap_bind = urllib.request.Request(
+                    f"http://127.0.0.1:{v_port}/api/patrol/verify-visitor",
+                    data=json.dumps(
+                        {
+                            "query": short_pass["pass_code"],
+                            "image_base64": snap_b64,
+                            "confirm_admit": True,
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Parking-Token": "guard_r3_777"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_snap_bind, timeout=5) as r_sb:
+                    sb_res = json.loads(r_sb.read().decode("utf-8"))
+            self.assertTrue(sb_res["admitted"])
+            self.assertEqual(sb_res["pass"]["plate_number"], "鄂A66889")
+            self.assertEqual(sb_res["pass"]["status"], "ENTERED")
+
+            # 3) Family Long-Term Pass (`30d` & `90d`): Requires plate binding + max 2 active per unit + Fuzzy OCR auto-admit!
+            req_fam1 = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=json.dumps({"unit_id": "3-1", "pass_kind": "family_long", "duration_key": "30d"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_fam1, timeout=5) as r_f1:
+                fam1 = json.loads(r_f1.read().decode("utf-8"))["pass"]
+
+            # Before plate binding, `family_long` CANNOT be admitted solely by 4-digit code
+            req_fam_premature = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/patrol/verify-visitor",
+                data=json.dumps({"query": fam1["pass_code"], "confirm_admit": True}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Parking-Token": "guard_r3_777"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_fam_need_plate:
+                urllib.request.urlopen(req_fam_premature, timeout=5)
+            self.assertEqual(cm_fam_need_plate.exception.code, 400)
+
+            # Visitor opens WeChat link (`invite_token`) and binds plate `粤BD12340` + move-car phone `13899996666`
+            req_bind = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/bind-plate",
+                data=json.dumps(
+                    {
+                        "invite_token": fam1["invite_token"],
+                        "plate_number": "粤B·D12340",
+                        "visitor_phone": "13899996666",
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_bind, timeout=5) as r_bd:
+                bd_res = json.loads(r_bd.read().decode("utf-8"))
+            self.assertEqual(bd_res["pass"]["status"], "ACTIVE")
+            self.assertEqual(bd_res["pass"]["plate_number"], "粤BD12340")
+            # Public invite endpoint NEVER leaks visitor_phone!
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/visitor/invite?invite_token={fam1['invite_token']}",
+                timeout=5,
+            ) as r_inv_pub:
+                inv_pub = json.loads(r_inv_pub.read().decode("utf-8"))
+                self.assertNotIn("visitor_phone", inv_pub["pass"])
+
+            # Guard snaps plate at gate with 1-char OCR confusion (`粤BD1234D` vs `粤BD12340`) -> Fuzzy match auto-admits!
+            with patch("requests.post", return_value=_MockVlmPlateResp("粤BD1234D")):
+                req_ocr_admit = urllib.request.Request(
+                    f"http://127.0.0.1:{m_port}/api/patrol/verify-visitor",
+                    data=json.dumps({"image_base64": snap_b64, "confirm_admit": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Parking-Token": "guard_r3_777"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_ocr_admit, timeout=5) as r_oa:
+                    oa_res = json.loads(r_oa.read().decode("utf-8"))
+            self.assertTrue(oa_res["admitted"])
+            self.assertTrue(oa_res["fuzzy_matched"])
+            self.assertEqual(oa_res["pass"]["pass_id"], fam1["pass_id"])
+
+            # 2nd `family_long` for unit `3-1` succeeds; 3rd is blocked by `unit_active_cap == 2`!
+            req_fam2 = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=json.dumps({"unit_id": "3-1", "pass_kind": "family_long", "duration_key": "90d", "plate_number": "鄂A99999"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            urllib.request.urlopen(req_fam2, timeout=5).read()
+            req_fam3 = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=json.dumps({"unit_id": "3-1", "pass_kind": "family_long", "duration_key": "90d"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_cap:
+                urllib.request.urlopen(req_fam3, timeout=5)
+            self.assertEqual(cm_cap.exception.code, 400)
+
+            # 4) Yard Inspection: `no_parking_zone` capacity exclusion + `>=180s` violation/straddle debounce + Patrol violation snap
+            base_tot_cap = sum(z["total_capacity"] for z in ctx.recommender.get_zone_summaries())
+            cam0 = ctx.db.list_cameras()[0]["camera_id"]
+            now_t = time.time()
+            ctx.db.apply_sitemap_layout(
+                spots_payload=[
+                    {
+                        "spot_id": "SP_FIRE_LANE_01",
+                        "camera_id": cam0,
+                        "zone_id": "Z_NORTH",
+                        "label": "消防通道口",
+                        "spot_type": "no_parking_zone",
+                        "capacity": 0,
+                        "map_x": 35.0,
+                        "map_y": 50.0,
+                        "map_w": 5.0,
+                        "map_h": 2.0,
+                        "map_custom": 1,
+                    }
+                ]
+            )
+            after_tot_cap = sum(z["total_capacity"] for z in ctx.recommender.get_zone_summaries())
+            self.assertEqual(after_tot_cap, base_tot_cap)  # `no_parking_zone` NEVER inflates public parking capacity!
+
+            # Occupied for only 40s (<180s) -> NO premature ticket!
+            ctx.db.update_spot_state(
+                "SP_FIRE_LANE_01",
+                {"status": "OCCUPIED", "free_units": 0, "occupied_units": 1, "last_changed_at": now_t - 40, "last_seen_at": now_t},
+            )
+            sp_std = next(s for s in ctx.db.list_spots() if s["spot_type"] == "standard" and s["camera_id"] != "UNASSIGNED")
+            ctx.db.update_spot_state(
+                sp_std["spot_id"],
+                {
+                    "status": "OCCUPIED",
+                    "free_units": 0,
+                    "occupied_units": 1,
+                    "action_hint": "一车跨线占用相邻车位",
+                    "last_reason": "maneuvering 倒库中",
+                    "last_changed_at": now_t - 240,
+                    "last_seen_at": now_t,
+                },
+            )
+            tks_early = ctx.telemetry.sync_governance_tickets(ctx.db.list_spots(), ctx.db.list_cameras(), now_ts=now_t)
+            self.assertFalse(any(t["ticket_type"] in ("no_parking_violation", "multi_stall_straddle") for t in tks_early))
+
+            # Sustained >= 200s stationary -> BOTH `no_parking_violation` AND `multi_stall_straddle` open!
+            ctx.db.update_spot_state(
+                "SP_FIRE_LANE_01",
+                {"status": "OCCUPIED", "free_units": 0, "occupied_units": 1, "last_changed_at": now_t - 220, "last_seen_at": now_t},
+            )
+            ctx.db.update_spot_state(
+                sp_std["spot_id"],
+                {
+                    "status": "OCCUPIED",
+                    "free_units": 0,
+                    "occupied_units": 1,
+                    "action_hint": "一车跨线占用相邻车位",
+                    "last_reason": "parked_stationary",
+                    "last_changed_at": now_t - 220,
+                    "last_seen_at": now_t,
+                },
+            )
+            tks_sustained = ctx.telemetry.sync_governance_tickets(ctx.db.list_spots(), ctx.db.list_cameras(), now_ts=now_t)
+            tk_types = {t["ticket_type"] for t in tks_sustained}
+            self.assertIn("no_parking_violation", tk_types)
+            self.assertIn("multi_stall_straddle", tk_types)
+
+            # Patrol snaps an illegally parked visitor car (`粤BD12340`) -> returns `13899996666` for 1-tap move-car call!
+            with patch("requests.post", return_value=_MockVlmPlateResp("粤BD12340", "multi_stall")):
+                req_vio = urllib.request.Request(
+                    f"http://127.0.0.1:{v_port}/api/patrol/report-violation",
+                    data=json.dumps({"zone_id": "Z_NORTH", "image_base64": snap_b64}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Parking-Token": "guard_r3_777"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_vio, timeout=5) as r_vr:
+                    vr_res = json.loads(r_vr.read().decode("utf-8"))
+            self.assertTrue(vr_res["ok"])
+            self.assertEqual(vr_res["ticket"]["ticket_type"], "multi_stall_straddle")
+            self.assertEqual(vr_res["visitor_contact"]["visitor_phone"], "13899996666")
+
+            # Patrol spot-count audit updates live zone free count
+            first_zid = ctx.db.list_zones()[0]["zone_id"]
+            req_aud = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/patrol/spot-audit",
+                data=json.dumps({"zone_id": first_zid, "free_count": 1}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Parking-Token": "guard_r3_777"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_aud, timeout=5) as r_au:
+                self.assertTrue(json.loads(r_au.read().decode("utf-8"))["ok"])
+
+            # 5) 7-day PII scrubber erases raw plate & phone after `valid_until + 8d`
+            future_8d_after_90d = now_t + (98 * 86400.0)
+            scrubbed_n = ctx.visitor_passes.scrub_expired_pii(now_ts=future_8d_after_90d)
+            self.assertGreaterEqual(scrubbed_n, 3)
+            after_lookup = ctx.visitor_passes.lookup_plate_for_move_car("粤BD12340")
+            self.assertFalse(after_lookup["found"])
+        finally:
+            reg.update_workspace("default", {"clear_patrol_token": True})
             auth_shield.reset_all()
             for s in (adm_srv, mob_srv, voice_srv):
                 s.shutdown()

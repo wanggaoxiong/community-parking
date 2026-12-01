@@ -14,7 +14,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 # Model unit pricing in CNY per 1M tokens (conservative production estimates; cached input = 10% rate)
@@ -353,27 +353,97 @@ class SplitTelemetryStore:
         spots: List[Dict[str, Any]],
         cameras: List[Dict[str, Any]],
         blocked_threshold_sec: float = 900.0,
+        violation_threshold_sec: Optional[float] = None,
         now_ts: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         """
-        Quietly escalate sustained BLOCKED spots (cones/locks >= 15 min) and drifted/offline
-        cameras into property manager action tickets without exposing neighbor identities publicly.
+        Quietly escalate:
+        1) Sustained BLOCKED spots (cones/locks >= 15 min)
+        2) Sustained `no_parking_zone` illegal parking (>= 3 min)
+        3) Sustained `multi_stall_straddle` cross-line parking (>= 3 min, ignoring maneuvering)
+        4) Drifted cameras
+        into property manager action tickets + optional webhook push without public shaming.
         """
+        from app.config import config_manager
+        from app.visitor_pass import dispatch_property_alert_webhook
+
         now = float(now_ts if now_ts is not None else time.time())
+        cfg_pn = (config_manager.get().get("property_notify") or {})
+        vio_thr = float(
+            violation_threshold_sec
+            if violation_threshold_sec is not None
+            else cfg_pn.get("violation_debounce_seconds", 180.0)
+        )
+        webhook_url = str(cfg_pn.get("webhook_url") or "").strip()
         ws = self._ws_id()
         active_ticket_ids: set[str] = set()
+        newly_opened_alerts: List[Tuple[str, List[str]]] = []
 
         with self._lock, self._connect() as conn:
+            existing_open = {
+                r["ticket_id"]
+                for r in conn.execute(
+                    "SELECT ticket_id FROM governance_tickets WHERE workspace_id = ? AND status = 'open'",
+                    (ws,),
+                ).fetchall()
+            }
+
             for sp in spots or []:
                 sid = str(sp.get("spot_id") or "").strip()
                 if not sid or str(sp.get("camera_id") or "UNASSIGNED") == "UNASSIGNED":
                     continue
                 st = str(sp.get("status") or "").upper()
+                sp_type = str(sp.get("spot_type") or "standard")
                 changed_at = float(sp.get("last_changed_at") or now)
+                dwell_sec = max(0.0, now - changed_at)
+                loc_lbl = f"{sp.get('group_name') or sp.get('zone_id')} #{sp.get('label')}"
+                reason_blob = f"{sp.get('last_reason') or ''} {sp.get('action_hint') or ''}"
+
+                # 1) Non-parking / Fire-lane Zone Violation (`spot_type == 'no_parking_zone'`)
+                if sp_type == "no_parking_zone":
+                    if st in ("OCCUPIED", "BLOCKED") and dwell_sec >= vio_thr:
+                        tid_np = f"GOV_NOPARK_{sid}"
+                        active_ticket_ids.add(tid_np)
+                        summary_np = f"🚨 非停车区/消防通道违停：{loc_lbl} 已违停驻留 {max(1, int(dwell_sec // 60))} 分钟，请立即前往劝离"
+                        conn.execute(
+                            """
+                            INSERT INTO governance_tickets
+                            (ticket_id, workspace_id, ticket_type, target_id, zone_id, summary, status, first_detected_at, updated_at)
+                            VALUES (?, ?, 'no_parking_violation', ?, ?, ?, 'open', ?, ?)
+                            ON CONFLICT(ticket_id) DO UPDATE SET
+                                summary = excluded.summary, status = 'open', updated_at = excluded.updated_at, resolved_at = NULL
+                            """,
+                            (tid_np, ws, sid, str(sp.get("zone_id") or ""), summary_np, changed_at, now),
+                        )
+                        if tid_np not in existing_open:
+                            newly_opened_alerts.append(("非停车区违停告警", [summary_np]))
+                    continue
+
+                # 2) Multi-Stall Straddle (`一车跨占多位`, after >=180s stationary debounce)
+                is_maneuvering = "maneuver" in reason_blob.lower() or "揉库" in reason_blob or "倒库" in reason_blob
+                is_straddle = ("跨线" in reason_blob or "占多位" in reason_blob or "cross_line" in reason_blob.lower())
+                if st == "OCCUPIED" and is_straddle and (not is_maneuvering) and dwell_sec >= vio_thr:
+                    tid_st = f"GOV_STRADDLE_{sid}"
+                    active_ticket_ids.add(tid_st)
+                    summary_st = f"⚠️ 停车不规范（一车占多位）：{loc_lbl} 持续跨线占格 {max(1, int(dwell_sec // 60))} 分钟，建议巡检引导"
+                    conn.execute(
+                        """
+                        INSERT INTO governance_tickets
+                        (ticket_id, workspace_id, ticket_type, target_id, zone_id, summary, status, first_detected_at, updated_at)
+                        VALUES (?, ?, 'multi_stall_straddle', ?, ?, ?, 'open', ?, ?)
+                        ON CONFLICT(ticket_id) DO UPDATE SET
+                            summary = excluded.summary, status = 'open', updated_at = excluded.updated_at, resolved_at = NULL
+                        """,
+                        (tid_st, ws, sid, str(sp.get("zone_id") or ""), summary_st, changed_at, now),
+                    )
+                    if tid_st not in existing_open:
+                        newly_opened_alerts.append(("停车不规范巡检提醒", [summary_st]))
+
+                # 3) Sustained Cone / Lock Occupation (`BLOCKED >= 15 min`)
                 tid = f"GOV_BLOCKED_{sid}"
-                if st == "BLOCKED" and (now - changed_at) >= blocked_threshold_sec:
+                if st == "BLOCKED" and dwell_sec >= blocked_threshold_sec:
                     active_ticket_ids.add(tid)
-                    summary = f"车位 {sp.get('group_name') or sp.get('zone_id')} #{sp.get('label')} 疑似锥桶/地锁/异物占道超 {int((now - changed_at) // 60)} 分钟，请管家顺路核查清理"
+                    summary = f"车位 {loc_lbl} 疑似锥桶/地锁/异物占道超 {int(dwell_sec // 60)} 分钟，请管家顺路核查清理"
                     conn.execute(
                         """
                         INSERT INTO governance_tickets
@@ -411,23 +481,70 @@ class SplitTelemetryStore:
                         (tid_c, ws, cid, str(cam.get("zone_id") or ""), summary_c, now, now),
                     )
 
-            # Auto-resolve open tickets whose underlying condition has cleared naturally
+            # Auto-resolve camera-driven tickets whose underlying condition has cleared naturally
             open_rows = conn.execute(
                 "SELECT ticket_id FROM governance_tickets WHERE workspace_id = ? AND status = 'open'",
                 (ws,),
             ).fetchall()
             for r in open_rows:
-                if r["ticket_id"] not in active_ticket_ids:
+                tid_open = str(r["ticket_id"])
+                if tid_open.startswith(("GOV_MANUAL_", "GOV_FALSE_FREE_")):
+                    continue
+                if tid_open not in active_ticket_ids:
                     conn.execute(
                         """
                         UPDATE governance_tickets
                         SET status = 'resolved', resolved_at = ?, resolution_note = '视觉巡检确认已自动恢复'
                         WHERE ticket_id = ?
                         """,
-                        (now, r["ticket_id"]),
+                        (now, tid_open),
                     )
 
+        if webhook_url and newly_opened_alerts:
+            for ttl, lns in newly_opened_alerts[:3]:
+                threading.Thread(
+                    target=dispatch_property_alert_webhook,
+                    args=(webhook_url, ttl, lns),
+                    daemon=True,
+                ).start()
+
         return self.list_governance_tickets(only_open=True)
+
+    def create_manual_inspection_ticket(
+        self,
+        ticket_type: str,
+        zone_id: str,
+        summary: str,
+        target_id: str = "",
+    ) -> Dict[str, Any]:
+        """Create a guard-reported violation ticket (`no_parking_violation` | `multi_stall_straddle`) and notify property."""
+        from app.config import config_manager
+        from app.visitor_pass import dispatch_property_alert_webhook
+
+        now = time.time()
+        ws = self._ws_id()
+        tid = f"GOV_MANUAL_{uuid.uuid4().hex[:8].upper()}"
+        clean_type = ticket_type if ticket_type in ("no_parking_violation", "multi_stall_straddle", "spot_blocked") else "no_parking_violation"
+        clean_sum = str(summary or "巡逻上报违停待处置").strip()[:180]
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO governance_tickets
+                (ticket_id, workspace_id, ticket_type, target_id, zone_id, summary, status, first_detected_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?)
+                """,
+                (tid, ws, clean_type, str(target_id or "")[:40], str(zone_id or "")[:40], clean_sum, now, now),
+            )
+            row = dict(conn.execute("SELECT * FROM governance_tickets WHERE ticket_id = ?", (tid,)).fetchone())
+
+        webhook_url = str((config_manager.get().get("property_notify") or {}).get("webhook_url") or "").strip()
+        if webhook_url:
+            threading.Thread(
+                target=dispatch_property_alert_webhook,
+                args=(webhook_url, "物业巡检违停上报", [clean_sum]),
+                daemon=True,
+            ).start()
+        return row
 
     def list_governance_tickets(self, only_open: bool = False) -> List[Dict[str, Any]]:
         ws = self._ws_id()

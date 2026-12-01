@@ -150,13 +150,14 @@ class ParkingRecommender:
 
             enriched_zone_spots: List[Dict[str, Any]] = []
             for sp in z_spots:
-                cap = int(sp["capacity"])
+                is_no_park_zone = str(sp.get("spot_type") or "") == "no_parking_zone"
+                cap = 0 if is_no_park_zone else int(sp["capacity"])
                 sp_tags = list(sp.get("tags") or [])
                 sp_tag_meta = dict(sp.get("tag_meta") or {})
-                is_ev_spot = "ev_charging" in sp_tags
-                is_rentable_spot = "rentable" in sp_tags
-                is_private_spot = "private" in sp_tags
-                private_reserved = is_spot_privately_reserved(sp_tags, sp_tag_meta)
+                is_ev_spot = (not is_no_park_zone) and ("ev_charging" in sp_tags)
+                is_rentable_spot = (not is_no_park_zone) and ("rentable" in sp_tags)
+                is_private_spot = (not is_no_park_zone) and ("private" in sp_tags)
+                private_reserved = is_no_park_zone or is_spot_privately_reserved(sp_tags, sp_tag_meta)
                 if is_ev_spot:
                     ev_total += cap
                 if is_rentable_spot:
@@ -631,7 +632,7 @@ class ParkingRecommender:
             total_cap = sum(
                 int(s.get("capacity") or 1)
                 for s in g_spots
-                if not bool(s.get("is_private_reserved"))
+                if not bool(s.get("is_private_reserved")) and str(s.get("spot_type") or "") != "no_parking_zone"
             )
             raw_free_grp = 0
             clean_free = 0
@@ -645,6 +646,8 @@ class ParkingRecommender:
             unk_cnt = 0
             pend_cnt = 0
             for s in g_spots:
+                if str(s.get("spot_type") or "") == "no_parking_zone":
+                    continue
                 if s.get("is_ev"):
                     ev_total_grp += int(s.get("capacity") or 1)
                 if s.get("is_rentable"):

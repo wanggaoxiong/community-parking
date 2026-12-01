@@ -72,6 +72,10 @@
           <span>净余 <strong id="statTotalFree" class="accent-green">-</strong>/<span id="statTotalCap">-</span></span>
         </div>
 
+        <button id="headerAlertBellBtn" class="model-pill-btn hidden" type="button" style="border-color:rgba(217,119,6,0.5);background:rgba(217,119,6,0.12);color:#d97706;font-weight:700;" title="查看待处置的违停、跨位停车或占道巡检告警">
+          <span id="headerAlertBellText">🚨 巡检告警 0</span>
+        </button>
+
         <button id="btnOpenMultiDeviceSim" class="model-pill-btn" type="button" title="一键同屏预览 PC / iPad / 手机竖屏 / 车载横屏 真实效果">
           <span>📱 多端预览</span>
         </button>
@@ -494,6 +498,10 @@
                     <button type="button" class="vmodel-chip vmodel-chip-elastic" draggable="true" data-vmodel="elastic" title="小区路边/树下没有画分格白线的顺停长条区：按拉线总长度自动测算可停几辆车">
                       <span class="vm-title">〰️ 无划线顺停区</span>
                       <small>路沿弹性带</small>
+                    </button>
+                    <button type="button" class="vmodel-chip vmodel-chip-wide" draggable="true" data-vmodel="nopark" style="border-style:dashed;border-color:rgba(220,38,38,0.4);" title="标注消防通道、单元门口或转角禁停监测区（不计入车位总数，有车违停驻留自动通知物业）">
+                      <span class="vm-title" style="color:#dc2626;">🚫 非停车禁停监测区</span>
+                      <small>违停驻留自动告警物业</small>
                     </button>
                   </div>
 
@@ -995,6 +1003,7 @@
                   <button class="mode-btn calib-menu-item" data-mode="perspective_row" type="button">📐 4点透视连排</button>
                   <button class="mode-btn calib-menu-item" data-mode="irregular_poly" type="button">🔶 异形单车位</button>
                   <button class="mode-btn calib-menu-item" data-mode="elastic_strip" type="button">📏 弹性顺停带</button>
+                  <button class="mode-btn calib-menu-item" id="btnCalibQuickNoPark" data-mode="irregular_poly" type="button">🚫 禁停/消防道监测框</button>
                 </div>
               </details>
             </div>
@@ -1190,6 +1199,9 @@
             <div class="toolbar-controls">
               <label class="apple-check">
                 <input type="checkbox" id="irrCompactOnly" /> 小车位
+              </label>
+              <label class="apple-check" title="勾选后作为非停车区/消防通道监测框（不计入可用车位数，违停超3分钟自动通知物业）">
+                <input type="checkbox" id="irrNoParkingZone" /> 🚫 禁停监测区
               </label>
               <button id="btnFinishIrregular" class="btn-apple btn-apple-primary btn-apple-sm" type="button" disabled>完成绘制</button>
               <button id="btnCancelIrregular" class="btn-apple btn-apple-ghost btn-apple-sm" type="button">重绘</button>
@@ -1948,6 +1960,11 @@
           <div class="field" style="margin-top:6px;">
             <label for="vlmBackupEndpointUrl">⚡ 容灾备用模型节点 Base URL（选填 · 主节点 429/超时 0ms 自动切流，支持本地 Ollama）</label>
             <input type="url" id="vlmBackupEndpointUrl" placeholder="例如 http://127.0.0.1:11434/v1 或备用 Azure Foundry / OpenAI 节点" />
+          </div>
+
+          <div class="field" style="margin-top:6px;">
+            <label for="cfgPropertyWebhookUrl">📢 物业违停与占道巡检通知 Webhook（选填 · 支持企业微信 / 钉钉 / 飞书群机器人自动推送）</label>
+            <input type="url" id="cfgPropertyWebhookUrl" placeholder="例如 https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..." />
           </div>
 
           <div class="options-row" style="margin-top:8px;flex-direction:column;align-items:flex-start;gap:6px;">

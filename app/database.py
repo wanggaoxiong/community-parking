@@ -966,6 +966,32 @@ class Database:
                     updated_at REAL NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS visitor_passes (
+                    pass_id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    invite_token TEXT NOT NULL,
+                    pass_code TEXT NOT NULL,
+                    unit_id TEXT NOT NULL,
+                    unit_name TEXT NOT NULL DEFAULT '',
+                    pass_kind TEXT NOT NULL DEFAULT 'short_visit',
+                    duration_key TEXT NOT NULL DEFAULT 'today',
+                    duration_label TEXT NOT NULL DEFAULT '',
+                    plate_number TEXT NOT NULL DEFAULT '',
+                    visitor_phone TEXT NOT NULL DEFAULT '',
+                    note TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'PENDING_PLATE',
+                    multi_entry INTEGER NOT NULL DEFAULT 1,
+                    entry_count INTEGER NOT NULL DEFAULT 0,
+                    last_entered_at REAL,
+                    verified_by TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    valid_until REAL NOT NULL,
+                    pii_scrubbed INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_vp_ws_code ON visitor_passes(workspace_id, pass_code);
+                CREATE INDEX IF NOT EXISTS idx_vp_ws_token ON visitor_passes(workspace_id, invite_token);
+                CREATE INDEX IF NOT EXISTS idx_vp_ws_plate ON visitor_passes(workspace_id, plate_number);
+
                 CREATE TABLE IF NOT EXISTS ad_settings (
                     setting_key TEXT PRIMARY KEY,
                     value_json TEXT NOT NULL DEFAULT '{}',
@@ -7002,6 +7028,7 @@ class Database:
                 "units",
                 "site_map",
                 "im_user_bindings",
+                "visitor_passes",
                 "ad_campaigns",
                 "ad_daily_stats",
                 "ad_coupons",

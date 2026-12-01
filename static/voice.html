@@ -36,7 +36,7 @@
       </div>
     </header>
 
-    <!-- 苹果式三页分段导航（一屏展示、清晰分页） -->
+    <!-- 苹果式三页分段导航（空间独立留白 · 互不挤压地图与商业展位） -->
     <nav class="vg-page-tabs" id="vgPageTabs" role="tablist" aria-label="功能分页">
       <button type="button" class="vg-page-tab is-active" data-page="live" role="tab" aria-selected="true">
         📍 寻位播报
@@ -44,8 +44,8 @@
       <button type="button" class="vg-page-tab" data-page="ai" role="tab" aria-selected="false">
         💬 语音助手
       </button>
-      <button type="button" class="vg-page-tab" data-page="shortcut" role="tab" aria-selected="false">
-        ⚡ 快捷指令
+      <button type="button" class="vg-page-tab" data-page="visitor" role="tab" aria-selected="false">
+        🎫 来访通行
       </button>
     </nav>
 
@@ -114,6 +114,17 @@
                 <option value="">🔊 自动音色</option>
               </select>
             </div>
+
+            <button
+              type="button"
+              id="vgAutoBroadcastBtn"
+              class="vg-seg-btn"
+              style="flex:0 0 auto;border:1px solid var(--line-strong);background:var(--surface-sub);padding:0 9px;height:33px;border-radius:9px;"
+              aria-pressed="false"
+              title="开启车载进场连续自动播报并保持手机屏幕常亮（仅余位变化时播报）"
+            >
+              🌙 按需播
+            </button>
           </div>
         </div>
 
@@ -155,6 +166,7 @@
           <div class="vg-map-tools">
             <button type="button" id="vgZoomInBtn" class="vg-tool-btn" aria-label="放大平面图">＋</button>
             <button type="button" id="vgZoomOutBtn" class="vg-tool-btn" aria-label="缩小平面图">－</button>
+            <button type="button" id="vgZoomResetBtn" class="vg-tool-btn vg-tool-text" aria-label="重置100%全景">100%</button>
             <button type="button" id="vgBackdropBtn" class="vg-tool-btn vg-tool-text hidden" aria-label="切换底图叠显">底图</button>
           </div>
 
@@ -217,6 +229,7 @@
             <div class="vg-answer-meta">
               <span id="vgAnswerSource" class="vg-answer-tag">AI 实时解答</span>
               <div class="vg-answer-actions">
+                <button id="vgJumpToMapBtn" type="button" class="vg-mini-link" title="切换到实时平面图查看推荐车位">🗺️ 图上查看</button>
                 <button id="vgPinQuestionBtn" type="button" class="vg-mini-link" title="将刚问的问题保存为上方快捷标签">☆ 存为常用</button>
                 <button id="vgReplayAnswerBtn" type="button" class="vg-mini-link">🔊 重播</button>
               </div>
@@ -241,195 +254,8 @@
           <button id="vgAskSendBtn" type="button" class="vg-composer-send">发送</button>
         </div>
       </div>
-    </section>
 
-    <!-- ==================== 分页 3：手机与车载快捷指令 ==================== -->
-    <section id="vgPageShortcut" class="vg-page hidden" role="tabpanel" aria-label="快捷指令设置">
-      <div class="vg-card vg-sc-shell">
-        <div class="vg-seg-group vg-platform-seg" id="vgPlatformTabs" role="tablist">
-          <button type="button" class="vg-seg-btn is-active" data-platform="apple" role="tab" aria-selected="true">
-             iPhone / Mac
-          </button>
-          <button type="button" class="vg-seg-btn" data-platform="android" role="tab" aria-selected="false">
-            🤖 Android
-          </button>
-        </div>
-
-        <!-- Apple iOS / macOS 极简设置表 -->
-        <div id="vgPanelApple" class="vg-platform-panel">
-          <div class="ios-group">
-            <div class="ios-row">
-              <label class="ios-row-label" for="vgShortcutNameInput">
-                <strong>指令名称与唤醒词</strong>
-                <span>“嘿 Siri，<em id="vgWakeNamePreview">小区车位</em>”</span>
-              </label>
-              <input
-                id="vgShortcutNameInput"
-                type="text"
-                class="ios-row-input"
-                maxlength="32"
-                value="小区车位"
-                placeholder="小区车位"
-              />
-            </div>
-
-            <div class="ios-row">
-              <label class="ios-row-label" for="vgUnitModeSelect">
-                <strong>目的单元</strong>
-                <span id="vgUnitTargetHint">已绑定当前所选单元，一键添加直接用</span>
-              </label>
-              <select id="vgUnitModeSelect" class="ios-row-select">
-                <option value="fixed" selected>绑定上方单元（一键秒加）</option>
-                <option value="setup_once">首次运行选一次，之后免选</option>
-                <option value="menu">每次运行时弹窗选单元</option>
-              </select>
-            </div>
-
-            <div class="ios-row">
-              <label class="ios-row-label" for="vgShortcutLangSelect">
-                <strong>播报语言</strong>
-                <span id="vgLangTargetHint">支持普通话、粤语、英文、川渝与东北话</span>
-              </label>
-              <select id="vgShortcutLangSelect" class="ios-row-select">
-                <option value="zh-CN" selected>🎙️ 普通话（标准播报）</option>
-                <option value="zh-HK">🇭🇰 粤语 · 广东话</option>
-                <option value="en-US">🌐 English（英文播报）</option>
-                <option value="zh-SC">🌶️ 四川话 · 川渝方言</option>
-                <option value="zh-NE">❄️ 东北话 · 东北方言</option>
-              </select>
-            </div>
-
-            <div class="ios-row">
-              <label class="ios-row-label" for="vgShortcutActionSelect">
-                <strong>执行模式</strong>
-                <span>极速播报或语音提问大模型</span>
-              </label>
-              <select id="vgShortcutActionSelect" class="ios-row-select">
-                <option value="brief" selected>极速车位播报</option>
-                <option value="ask">Siri 提问大模型</option>
-              </select>
-            </div>
-
-            <div class="ios-row">
-              <label class="ios-row-label" for="vgPopupModeSelect">
-                <strong>弹出显示内容</strong>
-                <span id="vgShowMapHint">与语音播报相继同时弹出，无需等待播完</span>
-              </label>
-              <select id="vgPopupModeSelect" class="ios-row-select">
-                <option value="text" selected>仅弹出寻位文字</option>
-                <option value="map">仅弹出动态平面图</option>
-                <option value="both">文字 + 平面图同屏</option>
-                <option value="silent">纯语音（不弹窗）</option>
-              </select>
-            </div>
-
-            <div class="ios-row">
-              <div class="ios-row-label">
-                <strong>到达小区自动播报</strong>
-                <span>可选预设驶入地点提醒</span>
-              </div>
-              <label class="ios-switch" aria-label="到达小区自动播报">
-                <input type="checkbox" id="vgOptArrival" />
-                <span class="ios-slider"></span>
-              </label>
-            </div>
-
-            <div id="vgArrivalConfigBox" class="ios-sub-box hidden">
-              <div class="vg-place-picker">
-                <div class="vg-arrival-inputs">
-                  <div class="vg-place-input-wrap">
-                    <input
-                      id="vgArrivalPlaceInput"
-                      type="text"
-                      class="vg-input vg-input-sm"
-                      maxlength="80"
-                      autocomplete="off"
-                      placeholder="🔍 输入小区或大门名称检索标准地址…"
-                    />
-                  </div>
-                  <button id="vgLocateMeBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm" title="定位当前所在位置">
-                    📍 定位
-                  </button>
-                  <select id="vgArrivalRadiusSelect" class="vg-sub-select vg-radius-select" aria-label="触发距离">
-                    <option value="150">150m</option>
-                    <option value="200" selected>200m</option>
-                    <option value="300">300m</option>
-                  </select>
-                </div>
-
-                <!-- 定位权限开启指引条（当定位受限或局域网 HTTP 拦截时展开） -->
-                <div id="vgGeoPermGuide" class="vg-geo-guide hidden" role="region" aria-label="位置权限开启指引">
-                  <div class="vg-geo-guide-body" id="vgGeoPermGuideText"></div>
-                  <div class="vg-geo-guide-actions">
-                    <button id="vgGeoOpenMapFallbackBtn" type="button" class="vg-btn vg-btn-primary vg-btn-sm">
-                      🗺️ 打开手机地图选点
-                    </button>
-                    <button id="vgGeoDismissBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm">知道了</button>
-                  </div>
-                </div>
-
-                <!-- 地图实时候选地址下拉框 -->
-                <div id="vgPlaceDropdown" class="vg-place-dropdown hidden" role="listbox" aria-label="候选地址"></div>
-
-                <!-- 地图 App 选择与查看/复制栏（支持高德 / 苹果 / 百度 / 腾讯地图） -->
-                <div class="vg-place-actions-bar">
-                  <span id="vgSelectedPlaceMeta" class="vg-place-meta">输入小区关键字检索大门，或用手机地图选点</span>
-                  <div class="vg-place-btns">
-                    <select id="vgMapAppSelect" class="vg-sub-select vg-map-app-select" aria-label="选择手机地图应用">
-                      <option value="amap">🧭 高德地图</option>
-                      <option value="apple"> 苹果地图</option>
-                      <option value="baidu">🐾 百度地图</option>
-                      <option value="tencent">🐧 腾讯地图</option>
-                    </select>
-                    <button id="vgOpenNativeMapBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm">
-                      打开地图
-                    </button>
-                    <button id="vgCopyPlaceBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm">复制地址</button>
-                  </div>
-                </div>
-              </div>
-              <p class="vg-arrival-tip">
-                添加指令后，在「快捷指令 → 自动化 → 到达」粘贴上述地址、选「立即运行」并关联「<strong id="vgArrivalScNameRef">小区车位</strong>」即可驶入自动播报。
-              </p>
-            </div>
-          </div>
-
-          <div class="vg-cta-stack">
-            <button id="vgDownloadShortcutBtn" type="button" class="vg-btn vg-btn-primary vg-btn-cta">
-               生成并添加「小区车位」快捷指令
-            </button>
-            <p id="vgShortcutStatusHint" class="vg-wake-caption">
-              Apple 官方签名 · 支持添加至主屏幕图标、Siri 与 CarPlay
-            </p>
-          </div>
-        </div>
-
-        <!-- Android 极简快捷面板（支持局域网 HTTP 无障碍一键复制与直达打开） -->
-        <div id="vgPanelAndroid" class="vg-platform-panel hidden">
-          <div class="android-box">
-            <div class="android-item">
-              <strong>方式一 · 桌面「即点即播」快捷方式（零门槛推荐）</strong>
-              <p>点击「直接打开即播页」后在浏览器右上角菜单选「添加到主屏幕」，或复制链接备用：</p>
-              <div class="vg-code-bar">
-                <input id="vgAndroidQuickLaunchCode" type="text" class="vg-copy-input" readonly value="--" aria-label="桌面即点即播链接" />
-                <button id="vgOpenQuickLaunchBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm">直接打开</button>
-                <button id="vgCopyQuickLaunchBtn" type="button" class="vg-btn vg-btn-primary vg-btn-sm">复制链接</button>
-              </div>
-            </div>
-
-            <div class="android-item">
-              <strong>方式二 · 语音助手 &amp; 到达小区大门自动播报</strong>
-              <p>小艺场景 / 小米自动连招 / Breeno：触发口令「<span id="vgAndroidWakeRef">小区车位</span>」或「到达小区大门」→ HTTP GET 下方地址并系统朗读：</p>
-              <div class="vg-code-bar">
-                <input id="vgBriefUrlCode" type="text" class="vg-copy-input" readonly value="--" aria-label="极速语音播报 API" />
-                <button id="vgCopyBriefUrlBtn" type="button" class="vg-btn vg-btn-primary vg-btn-sm">复制 API</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 差异化车主生活精选橱窗（支持图文特权卡、静音内联微视频、洗车/超充/车险/晚市生鲜） -->
+      <!-- 差异化车主生活精选橱窗（仅在商业展位开启且有在投计划时显现，独立留白不挤占地图页） -->
       <div id="vgLifeShowcaseCard" class="vg-card vg-life-showcase hidden" aria-label="社区车主生活精选橱窗">
         <div class="vg-ai-head">
           <div>
@@ -439,6 +265,225 @@
           <span class="vg-subtle-tag vg-tag-accent">业主专享</span>
         </div>
         <div id="vgLifeShowcaseGrid" class="vg-life-grid"></div>
+      </div>
+    </section>
+
+    <!-- ==================== 分页 3：来访预约 · 访客绑牌导航 · 门岗拍照/语音核验与车位巡检 ==================== -->
+    <section id="vgPageVisitor" class="vg-page hidden" role="tabpanel" aria-label="来访预约与门岗巡检">
+      <div class="vg-card vg-sc-shell">
+        <div class="vg-seg-group vg-platform-seg" id="vgVisitorRoleTabs" role="tablist" aria-label="来访与核验角色切换">
+          <button type="button" class="vg-seg-btn is-active" data-vrole="host" role="tab" aria-selected="true">
+            🏠 业主邀约
+          </button>
+          <button type="button" class="vg-seg-btn" data-vrole="guest" role="tab" aria-selected="false">
+            🚗 访客登记
+          </button>
+          <button type="button" class="vg-seg-btn" data-vrole="guard" role="tab" aria-selected="false">
+            🛡️ 门岗/巡检
+          </button>
+        </div>
+
+        <!-- 子面板 1：业主 3 秒生成 4 位来访码（支持短时 / 过夜 / 装修 / 家人长期 7~90 天卡） -->
+        <div id="vgVisitorHostPanel" class="vg-vrole-panel">
+          <div class="vg-vp-kind-grid" id="vgPassKindGrid" role="radiogroup" aria-label="选择来访类型">
+            <button type="button" class="vg-vp-kind-btn is-active" data-kind="short_visit">
+              <strong>☕ 亲友短时探访</strong>
+              <span>4小时 / 今日23:59</span>
+            </button>
+            <button type="button" class="vg-vp-kind-btn" data-kind="overnight">
+              <strong>🌙 亲友过夜小住</strong>
+              <span>24小时 / 周末3天</span>
+            </button>
+            <button type="button" class="vg-vp-kind-btn" data-kind="service">
+              <strong>🛠️ 装修/搬家/家政</strong>
+              <span>日间有效·超时提醒</span>
+            </button>
+            <button type="button" class="vg-vp-kind-btn" data-kind="family_long">
+              <strong>👨‍👩‍👧 家人长期探亲</strong>
+              <span>7天 / 30天 / 90天多次</span>
+            </button>
+          </div>
+
+          <div class="ios-group" style="margin-top:10px;">
+            <div class="ios-row">
+              <label class="ios-row-label" for="vgHostUnitSelect">
+                <strong>受访楼栋单元</strong>
+                <span>仅展示单元号，保护门牌隐私</span>
+              </label>
+              <select id="vgHostUnitSelect" class="ios-row-select"></select>
+            </div>
+            <div class="ios-row">
+              <label class="ios-row-label" for="vgPassDurationSelect">
+                <strong>有效时长周期</strong>
+                <span id="vgPassKindRuleHint">短时来访未绑车牌也可凭 4 位码放行</span>
+              </label>
+              <select id="vgPassDurationSelect" class="ios-row-select"></select>
+            </div>
+            <div class="ios-row">
+              <label class="ios-row-label" for="vgHostPrePlateInput">
+                <strong id="vgHostPlateLabel">访客车牌（选填）</strong>
+                <span>也可生成后发给访客自行填写，或门岗拍照补绑</span>
+              </label>
+              <input id="vgHostPrePlateInput" type="text" class="ios-row-input" maxlength="10" placeholder="如 鄂A88990" />
+            </div>
+            <div class="ios-row">
+              <label class="ios-row-label" for="vgHostNoteInput">
+                <strong>事由备注（选填）</strong>
+                <span>仅供门岗核对参考</span>
+              </label>
+              <input id="vgHostNoteInput" type="text" class="ios-row-input" maxlength="32" placeholder="如 周末聚餐 / 父母小住" />
+            </div>
+          </div>
+
+          <div class="vg-cta-stack">
+            <button id="vgCreatePassBtn" type="button" class="vg-btn vg-btn-primary vg-btn-cta">
+              ✨ 生成 4 位来访通行码与邀约卡
+            </button>
+          </div>
+
+          <!-- 生成成功后的 Apple Pass 风格大字卡片 -->
+          <div id="vgCreatedPassBox" class="vg-vp-ticket hidden" aria-live="polite">
+            <div class="vg-vp-ticket-top">
+              <span id="vgCreatedKindTag" class="vg-subtle-tag vg-tag-accent">亲友探访</span>
+              <span id="vgCreatedValidTag" style="font-size:12px;color:var(--muted);">今日有效</span>
+            </div>
+            <div class="vg-vp-code-hero" id="vgCreatedPassCode">8392</div>
+            <p class="vg-vp-sub" id="vgCreatedPassSub">门岗报此 4 位码即可核验（绑定车牌后门岗拍车牌自动放行）</p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:8px;">
+              <button type="button" id="vgCopyInviteWechatBtn" class="vg-btn vg-btn-primary vg-btn-sm">📋 复制微信邀约卡片（含绑车牌链接）</button>
+              <button type="button" id="vgRevokeCreatedBtn" class="vg-btn vg-btn-soft vg-btn-sm">作废此码</button>
+            </div>
+          </div>
+
+          <div id="vgMyPassesWrap" class="vg-my-passes hidden">
+            <div style="font-size:12px;font-weight:700;color:var(--muted);margin:10px 0 6px;">本机最近生成的来访码</div>
+            <div id="vgMyPassesList" style="display:flex;flex-direction:column;gap:6px;"></div>
+          </div>
+        </div>
+
+        <!-- 子面板 2：访客自助绑车牌 + 一键四图导航至小区大门 -->
+        <div id="vgVisitorGuestPanel" class="vg-vrole-panel hidden">
+          <div id="vgGuestEmptyBox" class="ios-group" style="padding:14px;">
+            <strong style="font-size:14px;">📩 请打开业主发给您的专属微信邀约链接</strong>
+            <p style="font-size:12.5px;color:var(--muted);margin:6px 0 10px;">若您收到的是邀约码，也可粘贴链接尾部的邀约标识打开通行证：</p>
+            <div class="vg-inline-form">
+              <input id="vgManualInviteTokInput" type="text" class="vg-input vg-input-sm" placeholder="粘贴邀约标识（如 ?visit=...）" />
+              <button id="vgLoadInviteTokBtn" type="button" class="vg-btn vg-btn-primary vg-btn-sm">读取通行证</button>
+            </div>
+          </div>
+
+          <div id="vgGuestPassCard" class="vg-vp-ticket hidden">
+            <div class="vg-vp-ticket-top">
+              <strong id="vgGuestUnitTitle">受邀访问：8号楼1单元</strong>
+              <span id="vgGuestStatusPill" class="vg-subtle-tag vg-tag-accent">待绑车牌</span>
+            </div>
+            <div class="vg-vp-code-hero" id="vgGuestPassCode">----</div>
+            <p class="vg-vp-sub" id="vgGuestParkingHint">到达岗亭可口述上方 4 位码，绑定车牌后支持门岗拍车牌秒放行</p>
+
+            <div class="ios-group" style="margin-top:10px;text-align:left;">
+              <div class="ios-row">
+                <label class="ios-row-label" for="vgGuestPlateInput">
+                  <strong>车牌号码（推荐绑定）</strong>
+                  <span>绑牌后门岗拍车牌自动核验，且方便应急挪车通知</span>
+                </label>
+                <input id="vgGuestPlateInput" type="text" class="ios-row-input" maxlength="10" placeholder="如 鄂A88990" />
+              </div>
+              <div class="ios-row">
+                <label class="ios-row-label" for="vgGuestPhoneInput">
+                  <strong>挪车电话（仅物业可见）</strong>
+                  <span>过期自动销毁，绝不向任何业主公开</span>
+                </label>
+                <input id="vgGuestPhoneInput" type="tel" class="ios-row-input" maxlength="18" placeholder="选填手机号" />
+              </div>
+            </div>
+
+            <button id="vgGuestBindBtn" type="button" class="vg-btn vg-btn-primary vg-btn-cta" style="margin-top:10px;">
+              ✅ 绑定车牌并激活来访通行证
+            </button>
+
+            <div class="vg-guest-nav-bar">
+              <select id="vgMapAppSelect" class="vg-sub-select" style="max-width:132px;" aria-label="选择地图应用">
+                <option value="amap">🧭 高德地图</option>
+                <option value="apple"> 苹果地图</option>
+                <option value="baidu">🐾 百度地图</option>
+                <option value="tencent">🐧 腾讯地图</option>
+              </select>
+              <button id="vgOpenNativeMapBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm" style="flex:1;">
+                🧭 导航去小区大门
+              </button>
+              <button id="vgGuestGoIndoorMapBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm" style="flex:1;">
+                📍 看院内空车位
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 子面板 3：物业门岗核验（4位码 / 语音 / 📷 拍车牌自动放行与补绑）+ 院内车位巡检 -->
+        <div id="vgVisitorGuardPanel" class="vg-vrole-panel hidden">
+          <div id="vgGuardAuthBox" class="ios-group" style="padding:12px;margin-bottom:10px;">
+            <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">🔐 物业门岗 / 巡检管家口令解锁</div>
+            <div class="vg-inline-form">
+              <input id="vgPatrolTokenInput" type="text" style="-webkit-text-security:disc;" autocomplete="off" class="vg-input vg-input-sm" placeholder="输入巡逻口令或管理口令（本机自动记忆）" />
+              <button id="vgSavePatrolTokenBtn" type="button" class="vg-btn vg-btn-primary vg-btn-sm">解锁工作台</button>
+            </div>
+          </div>
+
+          <!-- 模块 A：门岗 3 秒核验放行（输码 / 🎤 语音报码 / 📷 拍车牌自动确认或补绑） -->
+          <div class="ios-group" style="padding:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <strong style="font-size:14px;">🚧 门岗访客极速核验放行</strong>
+              <span style="font-size:11px;color:var(--green);font-weight:700;">🛡️ 照片纯内存识别即毁</span>
+            </div>
+            <div class="vg-inline-form">
+              <input id="vgGuardVerifyInput" type="text" class="vg-input" maxlength="20" placeholder="输 4 位码（如 8392）或车牌号" />
+              <button id="vgGuardVerifyBtn" type="button" class="vg-btn vg-btn-primary">核验</button>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
+              <button id="vgGuardVoiceBtn" type="button" class="vg-btn vg-btn-soft">🎤 语音报码/车牌</button>
+              <button id="vgGuardSnapPlateBtn" type="button" class="vg-btn vg-btn-primary" style="background:#059669;">📷 拍车牌秒放行</button>
+              <input id="vgGuardCamFileInput" type="file" accept="image/*" capture="environment" class="hidden" />
+              <input id="vgGuardBindSnapInput" type="file" accept="image/*" capture="environment" class="hidden" />
+            </div>
+
+            <div id="vgGuardVerifyResult" class="vg-guard-result hidden" aria-live="polite"></div>
+          </div>
+
+          <!-- 模块 B：小区院内车位巡检（违停随手拍通知物业 + 找访客挪车 + 片区余位盘点上报） -->
+          <div class="ios-group" style="padding:12px;margin-top:10px;">
+            <strong style="font-size:14px;display:block;margin-bottom:8px;">🚨 院内违停巡检上报 &amp; 访客挪车速查</strong>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-bottom:8px;">
+              <select id="vgInspectViolationType" class="vg-sub-select">
+                <option value="no_parking_violation">🚒 非停车区/消防通道违停</option>
+                <option value="multi_stall_straddle">🚗↔️🚗 停车不规范（一车占多位）</option>
+              </select>
+              <select id="vgInspectZoneSelect" class="vg-sub-select"></select>
+            </div>
+            <div class="vg-inline-form">
+              <input id="vgInspectPlateInput" type="text" class="vg-input vg-input-sm" maxlength="16" placeholder="车牌号（选填，或点右侧直接拍照识别）" />
+              <button id="vgInspectSnapBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm">📷 拍照识牌上报</button>
+              <input id="vgInspectSnapFileInput" type="file" accept="image/*" capture="environment" class="hidden" />
+            </div>
+            <div style="display:flex;gap:8px;margin-top:8px;">
+              <button id="vgLookupMoveCarBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm" style="flex:1;">📞 仅查车牌叫挪车</button>
+              <button id="vgSubmitViolationBtn" type="button" class="vg-btn vg-btn-primary vg-btn-sm" style="flex:1;background:#d97706;">📢 上报违停通知物业</button>
+            </div>
+            <div id="vgInspectFeedback" style="margin-top:8px;font-size:12.5px;"></div>
+          </div>
+
+          <!-- 模块 C：片区实际空车位数巡检盘点上报 -->
+          <div class="ios-group" style="padding:12px;margin-top:10px;">
+            <strong style="font-size:14px;display:block;margin-bottom:6px;">📋 车位数现场盘点校准上报</strong>
+            <div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap;">
+              <select id="vgAuditZoneSelect" class="vg-sub-select" style="flex:1;min-width:130px;"></select>
+              <div style="display:inline-flex;align-items:center;gap:4px;">
+                <button type="button" id="vgAuditMinusBtn" class="vg-btn vg-btn-soft vg-btn-sm">−</button>
+                <input id="vgAuditFreeCountInput" type="number" min="0" max="200" value="2" class="vg-input vg-input-sm" style="width:58px;text-align:center;font-weight:700;" />
+                <button type="button" id="vgAuditPlusBtn" class="vg-btn vg-btn-soft vg-btn-sm">＋</button>
+              </div>
+              <button type="button" id="vgSubmitAuditBtn" class="vg-btn vg-btn-primary vg-btn-sm">上报余位</button>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
   </div>

@@ -67,10 +67,45 @@ h2{{margin:0 0 10px;font-size:15.5px}}
 
   <section class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-      <h2 style="margin:0;">🚧 待清障 / 相机扶正工单</h2>
+      <h2 style="margin:0;">🎫 门岗访客极速核验 / 📷 拍车牌放行</h2>
+      <span style="font-size:11px;color:var(--green);font-weight:700;">内存识牌·零原图落盘</span>
+    </div>
+    <div class="row" style="margin-bottom:8px;">
+      <input id="pGateInp" type="text" class="inp" maxlength="20" placeholder="输 4 位通行码（如 8392）或车牌号"/>
+      <button id="pGateVerifyBtn" type="button" class="btn">核验</button>
+    </div>
+    <div class="row">
+      <button id="pGateSnapBtn" type="button" class="btn btn-green" style="flex:1;">📷 拍车牌自动核验 / 补绑放行</button>
+      <input id="pGateCamInp" type="file" accept="image/*" capture="environment" hidden/>
+      <input id="pBindSnapInp" type="file" accept="image/*" capture="environment" hidden/>
+    </div>
+    <div id="pGateResult" style="margin-top:8px;"></div>
+  </section>
+
+  <section class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <h2 style="margin:0;">🚧 待清障 / 违停 / 相机巡检工单</h2>
       <button id="pRefreshBtn" type="button" class="btn btn-ghost">↻ 刷新</button>
     </div>
     <div id="pTicketsBox" style="display:flex;flex-direction:column;gap:8px;">加载中…</div>
+  </section>
+
+  <section class="card">
+    <h2>🚨 随手拍违停上报 &amp; 查访客挪车电话</h2>
+    <div class="row" style="margin-bottom:8px;">
+      <select id="pVioTypeSel" class="inp" style="flex:1;">
+        <option value="no_parking_violation">🚒 非停车区/消防通道违停</option>
+        <option value="multi_stall_straddle">🚗↔️🚗 一车跨占多车位</option>
+      </select>
+      <input id="pVioLocInp" type="text" class="inp" style="flex:1;" placeholder="位置（如 3栋南门消防道）"/>
+    </div>
+    <div class="row">
+      <input id="pVioPlateInp" type="text" class="inp" style="flex:1;" placeholder="车牌号（或点右侧拍照识牌）"/>
+      <button id="pVioSnapBtn" type="button" class="btn btn-ghost">📷 拍违停</button>
+      <input id="pVioCamInp" type="file" accept="image/*" capture="environment" hidden/>
+      <button id="pVioSubmitBtn" type="button" class="btn" style="background:var(--amber);">上报通知物业</button>
+    </div>
+    <div id="pVioFeedback" class="muted" style="margin-top:8px;"></div>
   </section>
 
   <section class="card">
@@ -126,9 +161,134 @@ h2{{margin:0 0 10px;font-size:15.5px}}
     const zBox = document.getElementById("pZonesBox");
     zBox.innerHTML = (data.zones || []).map((z) => `<div class="zone-box">
       <div style="font-size:12.5px;font-weight:700;">${{esc(z.name)}}</div>
-      <div style="font-size:18px;font-weight:800;color:var(--green);margin-top:2px;">余 ${{z.effective_free}} / ${{z.total_capacity}}</div>
+      <div style="font-size:18px;font-weight:800;color:var(--green);margin:2px 0 6px;">余 ${{z.effective_free}} / ${{z.total_capacity}}</div>
+      <button type="button" class="btn btn-ghost" style="width:100%;min-height:36px;font-size:12px;" data-audit-zid="${{esc(z.zone_id)}}" data-audit-cur="${{z.effective_free}}">📋 盘点校准余位</button>
     </div>`).join("");
   }}
+
+  async function compressImageToDataUrl(file) {{
+    return new Promise((resolve, reject) => {{
+      const reader = new FileReader();
+      reader.onerror = reject;
+      reader.onload = () => {{
+        const img = new Image();
+        img.onerror = reject;
+        img.onload = () => {{
+          const maxE = 640;
+          let w = img.width, h = img.height;
+          if (Math.max(w, h) > maxE) {{
+            const s = maxE / Math.max(w, h);
+            w = Math.round(w * s); h = Math.round(h * s);
+          }}
+          const c = document.createElement("canvas");
+          c.width = w; c.height = h;
+          c.getContext("2d").drawImage(img, 0, 0, w, h);
+          resolve(c.toDataURL("image/jpeg", 0.8));
+        }};
+        img.src = reader.result;
+      }};
+      reader.readAsDataURL(file);
+    }});
+  }}
+
+  let pendingBindQuery = "";
+  function renderGateResult(d) {{
+    const box = document.getElementById("pGateResult");
+    if (!d.ok) {{
+      box.innerHTML = `<div style="color:#dc2626;font-weight:700;">❌ ${{esc(d.error || "核验未通过")}}</div>`;
+      return;
+    }}
+    if (!d.matched || !d.pass) {{
+      box.innerHTML = `<div style="color:var(--amber);font-weight:700;">⚠️ ${{esc(d.message || "未找到有效预约单")}}</div>`;
+      return;
+    }}
+    const p = d.pass;
+    const guideTxt = d.parking_guide?.primary ? `推荐停：${{d.parking_guide.primary.zone_name}}（余${{d.parking_guide.primary.effective_free}}位）` : "";
+    if (d.admitted) {{
+      box.innerHTML = `<div style="padding:12px;border-radius:12px;background:rgba(5,150,105,0.12);color:var(--green);font-weight:700;">
+        ✅ 已核验放行：${{esc(p.pass_kind_label)}} · 访问 ${{esc(p.unit_name)}} ${{p.plate_number ? "· 车牌 " + esc(p.plate_number) : ""}}<br/>
+        <span style="font-size:12px;">${{esc(guideTxt)}}</span>
+      </div>`;
+      return;
+    }}
+    pendingBindQuery = p.pass_code;
+    box.innerHTML = `<div class="ticket" style="border-color:var(--green);">
+      <div><strong>🎫 ${{esc(p.pass_kind_label)}} · 通行码 ${{esc(p.pass_code)}}</strong></div>
+      <div style="font-size:13px;">受访：<strong>${{esc(p.unit_name)}}</strong> · ${{p.plate_number ? "已绑车牌 <strong>" + esc(p.plate_number) + "</strong>" : "⚠️ 尚未绑车牌"}}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        ${{!p.plate_number ? `<button type="button" class="btn" id="pSnapBindAdmitBtn" style="flex:1;">📷 顺手拍车牌补绑放行</button>` : ""}}
+        ${{!d.needs_plate_binding ? `<button type="button" class="btn btn-green" id="pDirectAdmitBtn" style="flex:1;">✅ 确认核验放行</button>` : ""}}
+      </div>
+    </div>`;
+    document.getElementById("pDirectAdmitBtn")?.addEventListener("click", async (ev) => {{
+      ev.currentTarget.disabled = true;
+      const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ query: p.pass_code, confirm_admit: true }}) }});
+      renderGateResult(await r.json());
+    }});
+    document.getElementById("pSnapBindAdmitBtn")?.addEventListener("click", () => document.getElementById("pBindSnapInp").click());
+  }}
+
+  document.getElementById("pGateVerifyBtn").addEventListener("click", async () => {{
+    const q = document.getElementById("pGateInp").value.trim();
+    if (!q) return;
+    const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ query: q, confirm_admit: false }}) }});
+    renderGateResult(await r.json());
+  }});
+  document.getElementById("pGateSnapBtn").addEventListener("click", () => document.getElementById("pGateCamInp").click());
+  document.getElementById("pGateCamInp").addEventListener("change", async (e) => {{
+    const f = e.target.files?.[0]; e.target.value = "";
+    if (!f) return;
+    const box = document.getElementById("pGateResult");
+    box.textContent = "⏳ 正在内存识别车牌…";
+    const b64 = await compressImageToDataUrl(f);
+    const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ image_base64: b64, confirm_admit: true, method: "plate_ocr" }}) }});
+    renderGateResult(await r.json());
+  }});
+  document.getElementById("pBindSnapInp").addEventListener("change", async (e) => {{
+    const f = e.target.files?.[0]; e.target.value = "";
+    if (!f || !pendingBindQuery) return;
+    const b64 = await compressImageToDataUrl(f);
+    const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ query: pendingBindQuery, image_base64: b64, confirm_admit: true, method: "snap_bind" }}) }});
+    renderGateResult(await r.json());
+  }});
+
+  document.getElementById("pVioSnapBtn").addEventListener("click", () => document.getElementById("pVioCamInp").click());
+  document.getElementById("pVioCamInp").addEventListener("change", async (e) => {{
+    const f = e.target.files?.[0]; e.target.value = "";
+    if (!f) return;
+    const fb = document.getElementById("pVioFeedback");
+    fb.textContent = "⏳ 正在识别违停车牌并上报…";
+    const b64 = await compressImageToDataUrl(f);
+    const r = await fetch("/api/patrol/report-violation" + qsWs, {{
+      method: "POST", headers: hdrs(),
+      body: JSON.stringify({{ violation_type: document.getElementById("pVioTypeSel").value, location_note: document.getElementById("pVioLocInp").value.trim(), image_base64: b64 }})
+    }});
+    const d = await r.json();
+    if (d.plate_number) document.getElementById("pVioPlateInp").value = d.plate_number;
+    const callHtml = d.visitor_contact?.visitor_phone ? ` · <a href="tel:${{esc(d.visitor_contact.visitor_phone)}}" style="color:var(--accent);font-weight:700;">📞 拨打访客挪车(${{esc(d.visitor_contact.unit_name)}})</a>` : "";
+    fb.innerHTML = r.ok ? `✅ 已上报物业待办${{d.plate_number ? "（车牌 " + esc(d.plate_number) + "）" : ""}}${{callHtml}}` : `❌ ${{esc(d.error || "上报失败")}}`;
+    loadPatrol();
+  }});
+  document.getElementById("pVioSubmitBtn").addEventListener("click", async () => {{
+    const fb = document.getElementById("pVioFeedback");
+    const r = await fetch("/api/patrol/report-violation" + qsWs, {{
+      method: "POST", headers: hdrs(),
+      body: JSON.stringify({{ violation_type: document.getElementById("pVioTypeSel").value, location_note: document.getElementById("pVioLocInp").value.trim(), plate_number: document.getElementById("pVioPlateInp").value.trim() }})
+    }});
+    const d = await r.json();
+    const callHtml = d.visitor_contact?.visitor_phone ? ` · <a href="tel:${{esc(d.visitor_contact.visitor_phone)}}" style="color:var(--accent);font-weight:700;">📞 拨打访客挪车(${{esc(d.visitor_contact.unit_name)}})</a>` : "";
+    fb.innerHTML = r.ok ? `✅ 已上报物业并推送告警${{callHtml}}` : `❌ ${{esc(d.error || "上报失败")}}`;
+    loadPatrol();
+  }});
+  document.getElementById("pZonesBox").addEventListener("click", async (e) => {{
+    const b = e.target.closest("[data-audit-zid]");
+    if (!b) return;
+    const raw = window.prompt("请输入现场实际空闲车位数：", b.dataset.auditCur || "0");
+    if (raw === null) return;
+    const cnt = Math.max(0, parseInt(raw, 10) || 0);
+    await fetch("/api/patrol/spot-audit" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ zone_id: b.dataset.auditZid, free_count: cnt }}) }});
+    await loadPatrol();
+  }});
 
   document.getElementById("pSaveTokBtn").addEventListener("click", async (e) => {{
     const b = e.currentTarget; b.disabled = true;

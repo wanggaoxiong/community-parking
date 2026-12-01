@@ -57,6 +57,7 @@ from app.spot_tags import SPOT_TAG_CATALOG, sanitize_spot_tag_meta_for_public
 from app.state_machine import SpotStateMachine
 from app.telemetry import SplitTelemetryStore
 from app.vision_pipeline import VisionPipeline
+from app.visitor_pass import VisitorPassManager, try_handle_visitor_and_inspection_http
 from app.voice_gateway import VoiceGatewayService, create_voice_http_server
 from app.workspaces import (
     BROADCAST_STYLE_TEMPLATES,
@@ -359,6 +360,7 @@ class ParkingAppContext:
             event_callback=self.push_event,
         )
         self.ads = AdOperationsManager(self.db, workspace_id_getter=lambda: self.workspace_id)
+        self.visitor_passes = VisitorPassManager(self.db, workspace_id_getter=lambda: self.workspace_id)
         self.voice_gateway = VoiceGatewayService(self)
         self.spot_guard = SpotEvictionMonitor(on_preempt=self._handle_spot_preempt)
         self._feedback_lock = threading.Lock()
@@ -1036,6 +1038,8 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
 
                 if try_handle_public_ad_get(self, ctx, path, qs, default_surface="8790_admin"):
                     return
+                if try_handle_visitor_and_inspection_http(self, ctx, "GET", path, qs, extract_handler_client_ip(self)):
+                    return
 
                 if path == "/api/workspaces":
                     reg = root_ctx.ensure_workspace_registry()
@@ -1456,6 +1460,8 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
             adm_tok = self._extract_admin_token(qs)
 
             try:
+                if try_handle_visitor_and_inspection_http(self, ctx, "POST", path, qs, extract_handler_client_ip(self)):
+                    return
                 if path == "/api/workspaces":
                     reg = root_ctx.ensure_workspace_registry()
                     if not reg.verify_global_admin_token(adm_tok):
@@ -3120,8 +3126,10 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
             ctx = root_ctx.resolve_workspace_context(req_ws_id)
             if try_handle_public_ad_post(self, ctx, path, qs=qs, default_surface="18790_mobile"):
                 return
-
             cip = extract_handler_client_ip(self)
+            if try_handle_visitor_and_inspection_http(self, ctx, "POST", path, qs, cip):
+                return
+
             tok = extract_request_token(qs, self.headers) or str(self.headers.get("X-Workspace-Admin-Token") or "").strip()
 
             if path == "/api/mobile/feedback-full":
@@ -3231,6 +3239,8 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     return
 
                 cip = extract_handler_client_ip(self)
+                if try_handle_visitor_and_inspection_http(self, ctx, "GET", path, qs, cip):
+                    return
                 if path in ("/patrol", "/patrol/"):
                     from app.patrol_console import render_patrol_guard_html
 
@@ -3256,6 +3266,7 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
                             "ok": True,
                             "community_name": ctx.community_name(),
                             "tickets": ctx.telemetry.list_governance_tickets(only_open=True),
+                            "recent_passes": ctx.visitor_passes.list_recent_passes(include_patrol_pii=True, limit=20),
                             "zones": [
                                 {"zone_id": z["zone_id"], "name": z["name"], "effective_free": z["effective_free"], "total_capacity": z["total_capacity"]}
                                 for z in zones_p

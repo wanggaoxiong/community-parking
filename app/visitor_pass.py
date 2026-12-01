@@ -1,0 +1,1151 @@
+"""Visitor Reservation, Dual-Credential Verification, RAM Plate OCR & Gate Adapter Module.
+
+Covers:
+1. Multi-tier visitor pass lifecycle (`short_visit`, `overnight`, `service`, `family_long` 7d/30d/90d)
+2. Dual-credential security: 16-char unguessable `invite_token` (visitor WeChat link) + 4-digit `pass_code` (gate keypad/voice)
+3. Dual-path gate admission:
+   - Bound plate -> 1-tap `📷 拍车牌` auto-match & admit (`<=3s`)
+   - Unbound short-visit -> admit by 4-digit code directly OR `📷 顺手拍车牌补绑并放行`
+4. Yard move-car lookup (`patrol_token` / `admin_token` scoped) + 7-day automatic PII scrubbing
+5. Pluggable `GateAdapterHook` (future barrier-gate webhook interface) & WeCom/DingTalk/Feishu property alerts.
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime
+import ipaddress
+import json
+import random
+import re
+import secrets
+import threading
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
+
+import cv2
+import numpy as np
+import requests
+
+from app.ai_mesh import ai_mesh
+from app.config import config_manager
+from app.vision_pipeline import VisionPipeline
+
+MAX_PLATE_IMAGE_BYTES = 4 * 1024 * 1024  # 4 MB RAM safety cap
+
+VISITOR_PASS_KINDS: Dict[str, Dict[str, Any]] = {
+    "short_visit": {
+        "kind": "short_visit",
+        "label": "☕ 亲友短时探访",
+        "durations": [
+            {"key": "4h", "label": "4 小时临停", "hours": 4},
+            {"key": "today", "label": "今日有效 (至23:59)", "hours": 0},
+        ],
+        "require_plate_for_entry": False,
+        "unit_active_cap": 6,
+    },
+    "overnight": {
+        "kind": "overnight",
+        "label": "🌙 亲友过夜小住",
+        "durations": [
+            {"key": "24h", "label": "24 小时过夜", "hours": 24},
+            {"key": "72h", "label": "3 天周末小住", "hours": 72},
+        ],
+        "require_plate_for_entry": False,
+        "unit_active_cap": 4,
+    },
+    "service": {
+        "kind": "service",
+        "label": "🛠️ 装修/搬家/送货",
+        "durations": [
+            {"key": "daytime", "label": "今日日间 (至18:30)", "hours": 10},
+            {"key": "4h", "label": "4 小时即装即走", "hours": 4},
+        ],
+        "require_plate_for_entry": False,
+        "unit_active_cap": 4,
+    },
+    "family_long": {
+        "kind": "family_long",
+        "label": "👨‍👩‍👧 家人长期探亲",
+        "durations": [
+            {"key": "7d", "label": "7 天短期探亲", "hours": 24 * 7},
+            {"key": "30d", "label": "30 天月度常住", "hours": 24 * 30},
+            {"key": "90d", "label": "90 天季度亲情卡", "hours": 24 * 90},
+        ],
+        "require_plate_for_entry": True,
+        "unit_active_cap": 2,
+    },
+}
+
+_CN_PROVINCES = "京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼使领"
+_RE_STRICT_PLATE = re.compile(rf"^([{_CN_PROVINCES}][A-Z][A-HJ-NP-Z0-9]{{5,6}})$")
+_RE_EXTRACT_PLATE = re.compile(rf"([{_CN_PROVINCES}]\s*[A-Za-z]\s*[·•\- ]?[A-Za-z0-9]{{5,6}})")
+_CN_DIGIT_MAP = str.maketrans("零〇一幺二两三四五六七八九", "0011223456789")
+_OCR_CONFUSION_GROUPS = (
+    frozenset({"0", "O", "D", "Q"}),
+    frozenset({"8", "B"}),
+    frozenset({"1", "I", "L", "7"}),
+    frozenset({"2", "Z"}),
+    frozenset({"5", "S"}),
+    frozenset({"6", "G"}),
+)
+
+
+def normalize_cn_plate(raw: str) -> str:
+    """Normalize Chinese 7-char / 8-char NEV license plate (e.g. `鄂a·88990` -> `鄂A88990`)."""
+    s = re.sub(r"[\s·•\-_.,，。]+", "", str(raw or "").strip()).upper()
+    if not s:
+        return ""
+    m = _RE_EXTRACT_PLATE.search(s)
+    if m:
+        cand = re.sub(r"[\s·•\-]+", "", m.group(1)).upper()
+        if 7 <= len(cand) <= 8:
+            return cand
+    if _RE_STRICT_PLATE.match(s):
+        return s
+    return ""
+
+
+def mask_plate_public(plate: str) -> str:
+    p = str(plate or "").strip()
+    if len(p) < 5:
+        return p
+    return f"{p[:2]}***{p[-2:]}"
+
+
+def mask_phone_public(phone: str) -> str:
+    s = re.sub(r"\D+", "", str(phone or ""))
+    if len(s) == 11:
+        return f"{s[:3]}****{s[-4:]}"
+    return s[:3] + "****" if len(s) > 4 else ""
+
+
+def extract_code_or_plate_from_speech(raw_query: str) -> Tuple[str, str]:
+    """
+    Deterministic `<0.5ms` `¥0` parser for guard keypad / voice input:
+    Extracts `(pass_code_4digit, normalized_plate)` from inputs like:
+    - `'8392'` / `'八三九二放行'` / `'验证码 8 3 9 2'`
+    - `'鄂A88990'` / `'车牌鄂A·88990'`
+    """
+    raw = str(raw_query or "").strip()
+    if not raw:
+        return "", ""
+    plate = normalize_cn_plate(raw)
+    if plate:
+        return "", plate
+    norm_digits = raw.translate(_CN_DIGIT_MAP)
+    compact = re.sub(r"\s+", "", norm_digits)
+    m4 = re.search(r"(?<!\d)(\d{4})(?!\d)", compact)
+    if m4:
+        return m4.group(1), ""
+    # Tail 4~6 chars of plate spoken by guard (e.g. "88990")
+    m_tail = re.search(r"([A-Za-z0-9]{5,7})", compact.upper())
+    if m_tail:
+        return "", m_tail.group(1)
+    return "", ""
+
+
+def plates_fuzzy_equivalent(p1: str, p2: str) -> bool:
+    """Allow at most 1 classic camera OCR character confusion (`0/D`, `8/B`, etc.) of equal length."""
+    a = normalize_cn_plate(p1)
+    b = normalize_cn_plate(p2)
+    if not a or not b or len(a) != len(b):
+        return False
+    if a == b:
+        return True
+    if a[0] != b[0]:  # Province character must match
+        return False
+    diffs = 0
+    for ca, cb in zip(a[1:], b[1:]):
+        if ca == cb:
+            continue
+        same_grp = any(ca in grp and cb in grp for grp in _OCR_CONFUSION_GROUPS)
+        if not same_grp:
+            return False
+        diffs += 1
+        if diffs > 1:
+            return False
+    return True
+
+
+def _is_safe_public_webhook_url(url: str) -> bool:
+    """Block loopback/link-local/RFC1918/IMDS SSRF targets unless explicitly allowed in dev."""
+    parsed = urlparse(str(url or "").strip())
+    if (parsed.scheme or "").lower() not in ("https", "http"):
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in ("localhost", "metadata.google.internal"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved:
+            return False
+    except ValueError:
+        pass
+    return True
+
+
+def dispatch_property_alert_webhook(
+    webhook_url: str,
+    title: str,
+    lines: List[str],
+    post_fn: Optional[Callable[..., Any]] = None,
+) -> bool:
+    """Send property alert to WeCom / DingTalk / Feishu / generic JSON webhook."""
+    clean_url = str(webhook_url or "").strip()
+    if not clean_url:
+        return False
+    if post_fn is None and not _is_safe_public_webhook_url(clean_url):
+        return False
+
+    text_body = f"【{title}】\n" + "\n".join(f"• {ln}" for ln in lines if ln)
+    low = clean_url.lower()
+    if "qyapi.weixin.qq.com" in low:
+        payload: Dict[str, Any] = {"msgtype": "text", "text": {"content": text_body}}
+    elif "oapi.dingtalk.com" in low:
+        payload = {"msgtype": "text", "text": {"content": text_body}}
+    elif "feishu.cn" in low or "larksuite.com" in low:
+        payload = {"msg_type": "text", "content": {"text": text_body}}
+    else:
+        payload = {"event": "property_parking_alert", "title": title, "message": text_body, "ts": time.time()}
+
+    sender = post_fn or requests.post
+    try:
+        r = sender(clean_url, json=payload, timeout=(1.5, 4.0))
+        return bool(200 <= getattr(r, "status_code", 0) < 300)
+    except Exception:
+        return False
+
+
+class GateAdapterHook:
+    """Zero-coupling extension point for future community barrier-gate / LPR hardware integration."""
+
+    def on_pass_activated(self, pass_rec: Dict[str, Any]) -> None:
+        return
+
+    def on_gate_admitted(self, pass_rec: Dict[str, Any], method: str = "code") -> None:
+        return
+
+    def on_pass_revoked(self, pass_rec: Dict[str, Any]) -> None:
+        return
+
+
+def compute_pass_valid_until(pass_kind: str, duration_key: str, now_ts: Optional[float] = None) -> Tuple[float, str]:
+    now = float(now_ts if now_ts is not None else time.time())
+    dt = datetime.datetime.fromtimestamp(now)
+    k_meta = VISITOR_PASS_KINDS.get(pass_kind) or VISITOR_PASS_KINDS["short_visit"]
+    dur_list = k_meta["durations"]
+    chosen = next((d for d in dur_list if d["key"] == duration_key), dur_list[0])
+    dkey = chosen["key"]
+
+    if dkey == "today":
+        end_dt = dt.replace(hour=23, minute=59, second=59, microsecond=0)
+        if (end_dt.timestamp() - now) < 3600:
+            end_dt += datetime.timedelta(hours=4)
+        return end_dt.timestamp(), chosen["label"]
+    if dkey == "daytime":
+        end_dt = dt.replace(hour=18, minute=30, second=0, microsecond=0)
+        if end_dt.timestamp() <= now + 1800:
+            end_dt = datetime.datetime.fromtimestamp(now + 4 * 3600)
+        return end_dt.timestamp(), chosen["label"]
+    hours = max(1, int(chosen.get("hours") or 4))
+    return now + hours * 3600.0, chosen["label"]
+
+
+class VisitorPassManager:
+    """Thread-safe Visitor Pass, Gate Verification & RAM-Only Plate OCR Service."""
+
+    def __init__(
+        self,
+        database: Any,
+        workspace_id_getter: Callable[[], str],
+        gate_hook: Optional[GateAdapterHook] = None,
+    ) -> None:
+        self.db = database
+        self._ws_id = workspace_id_getter
+        self.gate_hook = gate_hook or GateAdapterHook()
+        self._lock = threading.Lock()
+
+    def _mint_unique_4digit_code(self, conn: Any, ws_id: str, now_ts: float) -> str:
+        used = {
+            str(r["pass_code"])
+            for r in conn.execute(
+                "SELECT pass_code FROM visitor_passes WHERE workspace_id = ? AND valid_until > ? AND status NOT IN ('REVOKED', 'EXPIRED')",
+                (ws_id, now_ts),
+            ).fetchall()
+        }
+        for _ in range(120):
+            # Avoid leading 0 and '4444' so spoken 4-digit codes are crisp and pleasant
+            c = str(random.SystemRandom().randint(1000, 9999))
+            if c not in used and c != "4444":
+                return c
+        return f"{random.SystemRandom().randint(1000, 9999)}"
+
+    def scrub_expired_pii(self, now_ts: Optional[float] = None) -> int:
+        """Erase raw plate numbers & visitor phone numbers 7 days after pass expiration (Red Line 3)."""
+        now = float(now_ts if now_ts is not None else time.time())
+        cutoff_7d = now - 7 * 86400.0
+        with self._lock, self.db._connect() as conn:
+            conn.execute(
+                "UPDATE visitor_passes SET status = 'EXPIRED' WHERE valid_until <= ? AND status IN ('PENDING_PLATE', 'ACTIVE', 'ENTERED')",
+                (now,),
+            )
+            rows = conn.execute(
+                "SELECT pass_id, plate_number FROM visitor_passes WHERE valid_until <= ? AND pii_scrubbed = 0",
+                (cutoff_7d,),
+            ).fetchall()
+            for r in rows:
+                masked_p = mask_plate_public(r["plate_number"] or "")
+                conn.execute(
+                    "UPDATE visitor_passes SET plate_number = ?, visitor_phone = '', pii_scrubbed = 1 WHERE pass_id = ?",
+                    (masked_p, r["pass_id"]),
+                )
+            return len(rows)
+
+    def _project_pass(self, row_dict: Dict[str, Any], include_patrol_pii: bool = False, now_ts: Optional[float] = None) -> Dict[str, Any]:
+        now = float(now_ts if now_ts is not None else time.time())
+        st = str(row_dict.get("status") or "PENDING_PLATE")
+        valid_until = float(row_dict.get("valid_until") or 0.0)
+        if valid_until <= now and st in ("PENDING_PLATE", "ACTIVE", "ENTERED"):
+            st = "EXPIRED"
+        k_code = str(row_dict.get("pass_kind") or "short_visit")
+        k_info = VISITOR_PASS_KINDS.get(k_code) or VISITOR_PASS_KINDS["short_visit"]
+        plate_raw = str(row_dict.get("plate_number") or "")
+        phone_raw = str(row_dict.get("visitor_phone") or "")
+        out = {
+            "pass_id": row_dict["pass_id"],
+            "workspace_id": row_dict["workspace_id"],
+            "pass_code": row_dict["pass_code"],
+            "unit_id": row_dict["unit_id"],
+            "unit_name": row_dict.get("unit_name") or row_dict["unit_id"],
+            "pass_kind": k_code,
+            "pass_kind_label": k_info["label"],
+            "duration_key": row_dict.get("duration_key") or "",
+            "duration_label": row_dict.get("duration_label") or "",
+            "require_plate_for_entry": bool(k_info.get("require_plate_for_entry", False)),
+            "has_plate": bool(plate_raw),
+            "plate_masked": mask_plate_public(plate_raw),
+            "status": st,
+            "entry_count": int(row_dict.get("entry_count") or 0),
+            "created_at": float(row_dict.get("created_at") or now),
+            "valid_until": valid_until,
+            "remaining_minutes": max(0, int((valid_until - now) // 60)),
+            "note": row_dict.get("note") or "",
+        }
+        if include_patrol_pii:
+            out["plate_number"] = plate_raw
+            out["visitor_phone"] = phone_raw
+            out["visitor_phone_masked"] = mask_phone_public(phone_raw)
+        return out
+
+    def create_pass(
+        self,
+        unit_id: str,
+        unit_name: str = "",
+        pass_kind: str = "short_visit",
+        duration_key: str = "today",
+        plate_number: str = "",
+        visitor_phone: str = "",
+        note: str = "",
+        now_ts: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        now = float(now_ts if now_ts is not None else time.time())
+        ws_id = self._ws_id()
+        clean_uid = str(unit_id or "").strip()[:24]
+        if not clean_uid:
+            raise ValueError("请选择受访楼栋单元")
+
+        k_code = pass_kind if pass_kind in VISITOR_PASS_KINDS else "short_visit"
+        k_meta = VISITOR_PASS_KINDS[k_code]
+        valid_until, dur_lbl = compute_pass_valid_until(k_code, duration_key, now_ts=now)
+
+        norm_plate = normalize_cn_plate(plate_number)
+        if plate_number and str(plate_number).strip() and not norm_plate:
+            raise ValueError("请输入正确的 7 位蓝牌或 8 位新能源车牌号（如 鄂A88990）")
+        clean_phone = re.sub(r"[^\d+\-]", "", str(visitor_phone or "").strip())[:20]
+        clean_note = "".join(ch for ch in str(note or "") if ch.isprintable()).strip()[:40]
+
+        cfg_notify = (config_manager.get().get("property_notify") or {})
+        cap_limit = (
+            int(cfg_notify.get("family_long_cap_per_unit", k_meta["unit_active_cap"]))
+            if k_code == "family_long"
+            else int(cfg_notify.get("daily_short_cap_per_unit", k_meta["unit_active_cap"]))
+        )
+
+        self.scrub_expired_pii(now_ts=now)
+        with self._lock, self.db._connect() as conn:
+            active_cnt_row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt FROM visitor_passes
+                WHERE workspace_id = ? AND unit_id = ? AND pass_kind = ?
+                  AND valid_until > ? AND status NOT IN ('REVOKED', 'EXPIRED', 'EXITED')
+                """,
+                (ws_id, clean_uid, k_code, now),
+            ).fetchone()
+            if int(active_cnt_row["cnt"] or 0) >= max(1, cap_limit):
+                raise ValueError(
+                    f"该单元当前有效「{k_meta['label']}」已达上限 ({cap_limit} 张)，请先作废旧码或待到期后再发"
+                )
+
+            pass_id = f"VP_{secrets.token_hex(5).upper()}"
+            invite_token = secrets.token_urlsafe(12)[:16]
+            pass_code = self._mint_unique_4digit_code(conn, ws_id, now)
+            init_status = "ACTIVE" if norm_plate else "PENDING_PLATE"
+
+            conn.execute(
+                """
+                INSERT INTO visitor_passes (
+                    pass_id, workspace_id, invite_token, pass_code, unit_id, unit_name,
+                    pass_kind, duration_key, duration_label, plate_number, visitor_phone,
+                    note, status, multi_entry, entry_count, created_at, valid_until, pii_scrubbed
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, 0)
+                """,
+                (
+                    pass_id,
+                    ws_id,
+                    invite_token,
+                    pass_code,
+                    clean_uid,
+                    str(unit_name or clean_uid)[:32],
+                    k_code,
+                    duration_key,
+                    dur_lbl,
+                    norm_plate,
+                    clean_phone,
+                    clean_note,
+                    init_status,
+                    now,
+                    valid_until,
+                ),
+            )
+            row = dict(conn.execute("SELECT * FROM visitor_passes WHERE pass_id = ?", (pass_id,)).fetchone())
+
+        proj = self._project_pass(row, include_patrol_pii=True, now_ts=now)
+        proj["invite_token"] = invite_token
+        if norm_plate:
+            self.gate_hook.on_pass_activated(proj)
+        return proj
+
+    def get_by_invite_token(self, invite_token: str, now_ts: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        tok = str(invite_token or "").strip()
+        if len(tok) < 8:
+            return None
+        ws_id = self._ws_id()
+        with self._lock, self.db._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM visitor_passes WHERE workspace_id = ? AND invite_token = ?",
+                (ws_id, tok),
+            ).fetchone()
+            if not row:
+                return None
+            rdict = dict(row)
+        proj = self._project_pass(rdict, include_patrol_pii=False, now_ts=now_ts)
+        proj["plate_number"] = rdict.get("plate_number") or ""
+        proj["has_phone"] = bool(rdict.get("visitor_phone"))
+        return proj
+
+    def bind_visitor_plate_by_token(
+        self,
+        invite_token: str,
+        plate_number: str,
+        visitor_phone: str = "",
+        now_ts: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        now = float(now_ts if now_ts is not None else time.time())
+        tok = str(invite_token or "").strip()
+        norm_plate = normalize_cn_plate(plate_number)
+        if not norm_plate:
+            raise ValueError("请输入有效的中国车牌号（如 鄂A88990 或新能源 8 位车牌）")
+        clean_phone = re.sub(r"[^\d+\-]", "", str(visitor_phone or "").strip())[:20]
+        ws_id = self._ws_id()
+
+        with self._lock, self.db._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM visitor_passes WHERE workspace_id = ? AND invite_token = ?",
+                (ws_id, tok),
+            ).fetchone()
+            if not row:
+                raise ValueError("来访邀约链接无效或不属于当前小区")
+            rdict = dict(row)
+            if rdict["status"] == "REVOKED" or float(rdict["valid_until"]) <= now:
+                raise ValueError("该访客通行码已过期或已被业主作废")
+            next_status = "ENTERED" if rdict["status"] == "ENTERED" else "ACTIVE"
+            next_phone = clean_phone if clean_phone else str(rdict.get("visitor_phone") or "")
+            conn.execute(
+                "UPDATE visitor_passes SET plate_number = ?, visitor_phone = ?, status = ? WHERE pass_id = ?",
+                (norm_plate, next_phone, next_status, rdict["pass_id"]),
+            )
+            updated = dict(conn.execute("SELECT * FROM visitor_passes WHERE pass_id = ?", (rdict["pass_id"],)).fetchone())
+
+        proj = self._project_pass(updated, include_patrol_pii=False, now_ts=now)
+        proj["plate_number"] = norm_plate
+        self.gate_hook.on_pass_activated(proj)
+        return proj
+
+    def revoke_pass(self, pass_id: str, invite_token: str = "") -> bool:
+        pid = str(pass_id or "").strip()
+        tok = str(invite_token or "").strip()
+        ws_id = self._ws_id()
+        with self._lock, self.db._connect() as conn:
+            if tok:
+                cur = conn.execute(
+                    "UPDATE visitor_passes SET status = 'REVOKED' WHERE workspace_id = ? AND pass_id = ? AND invite_token = ?",
+                    (ws_id, pid, tok),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE visitor_passes SET status = 'REVOKED' WHERE workspace_id = ? AND pass_id = ?",
+                    (ws_id, pid),
+                )
+            ok = cur.rowcount > 0
+        if ok:
+            self.gate_hook.on_pass_revoked({"pass_id": pid, "workspace_id": ws_id})
+        return ok
+
+    def list_recent_passes(self, include_patrol_pii: bool = False, limit: int = 30) -> List[Dict[str, Any]]:
+        ws_id = self._ws_id()
+        now = time.time()
+        with self._lock, self.db._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM visitor_passes WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?",
+                (ws_id, max(1, min(100, int(limit)))),
+            ).fetchall()
+        return [self._project_pass(dict(r), include_patrol_pii=include_patrol_pii, now_ts=now) for r in rows]
+
+    def verify_or_admit_gate(
+        self,
+        query: str = "",
+        bind_plate: str = "",
+        visitor_phone: str = "",
+        confirm_admit: bool = False,
+        method: str = "code",
+        now_ts: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """
+        Guard gate lookup & admission by 4-digit code, spoken text, or license plate:
+        - Supports `bind_plate` so an unbound short-visit code (`8392`) can bind a snapped plate + admit in 1 step!
+        - Enforces `require_plate_for_entry` on `family_long` passes unless `bind_plate` is supplied right now.
+        """
+        now = float(now_ts if now_ts is not None else time.time())
+        ws_id = self._ws_id()
+        code_q, plate_q = extract_code_or_plate_from_speech(query)
+        norm_bind_plate = normalize_cn_plate(bind_plate)
+        clean_phone = re.sub(r"[^\d+\-]", "", str(visitor_phone or "").strip())[:20]
+
+        if not code_q and not plate_q and norm_bind_plate:
+            plate_q = norm_bind_plate
+        if not code_q and not plate_q:
+            return {"ok": False, "matched": False, "error": "请输入 4 位通行码、车牌号或直接拍照/语音识别"}
+
+        with self._lock, self.db._connect() as conn:
+            candidates = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM visitor_passes WHERE workspace_id = ? AND status != 'REVOKED' ORDER BY created_at DESC LIMIT 200",
+                    (ws_id,),
+                ).fetchall()
+            ]
+
+            matched_row: Optional[Dict[str, Any]] = None
+            fuzzy_used = False
+            for r in candidates:
+                if float(r["valid_until"]) <= now:
+                    continue
+                if code_q and str(r["pass_code"]) == code_q:
+                    matched_row = r
+                    break
+                r_plate = str(r.get("plate_number") or "")
+                if plate_q and r_plate:
+                    if r_plate == plate_q or (len(plate_q) >= 5 and r_plate.endswith(plate_q)):
+                        matched_row = r
+                        break
+                    if plates_fuzzy_equivalent(r_plate, plate_q):
+                        matched_row = r
+                        fuzzy_used = True
+                        break
+
+            if not matched_row:
+                return {
+                    "ok": True,
+                    "matched": False,
+                    "extracted_code": code_q,
+                    "extracted_plate": plate_q,
+                    "message": f"未找到与「{plate_q or code_q}」匹配的有效来访预约单",
+                }
+
+            eff_plate = norm_bind_plate or str(matched_row.get("plate_number") or "")
+            k_meta = VISITOR_PASS_KINDS.get(matched_row["pass_kind"]) or VISITOR_PASS_KINDS["short_visit"]
+            needs_plate = bool(k_meta.get("require_plate_for_entry", False)) and not eff_plate
+
+            if norm_bind_plate and norm_bind_plate != matched_row.get("plate_number"):
+                next_ph = clean_phone or str(matched_row.get("visitor_phone") or "")
+                next_st = "ENTERED" if matched_row["status"] == "ENTERED" else "ACTIVE"
+                conn.execute(
+                    "UPDATE visitor_passes SET plate_number = ?, visitor_phone = ?, status = ? WHERE pass_id = ?",
+                    (norm_bind_plate, next_ph, next_st, matched_row["pass_id"]),
+                )
+                matched_row["plate_number"] = norm_bind_plate
+                matched_row["visitor_phone"] = next_ph
+                matched_row["status"] = next_st
+
+            admitted_now = False
+            if confirm_admit:
+                if needs_plate:
+                    return {
+                        "ok": False,
+                        "matched": True,
+                        "needs_plate_binding": True,
+                        "error": "家人长期亲情卡需先绑定车牌（请点「📷 拍车牌补绑放行」或输入车牌）",
+                        "pass": self._project_pass(matched_row, include_patrol_pii=True, now_ts=now),
+                    }
+                new_cnt = int(matched_row.get("entry_count") or 0) + 1
+                conn.execute(
+                    """
+                    UPDATE visitor_passes
+                    SET status = 'ENTERED', entry_count = ?, last_entered_at = ?, verified_by = ?
+                    WHERE pass_id = ?
+                    """,
+                    (new_cnt, now, str(method or "code")[:24], matched_row["pass_id"]),
+                )
+                matched_row["status"] = "ENTERED"
+                matched_row["entry_count"] = new_cnt
+                admitted_now = True
+
+        proj = self._project_pass(matched_row, include_patrol_pii=True, now_ts=now)
+        if admitted_now:
+            self.gate_hook.on_gate_admitted(proj, method=method)
+        return {
+            "ok": True,
+            "matched": True,
+            "admitted": admitted_now,
+            "fuzzy_matched": fuzzy_used,
+            "needs_plate_binding": needs_plate,
+            "extracted_code": code_q,
+            "extracted_plate": plate_q,
+            "pass": proj,
+        }
+
+    def lookup_plate_for_move_car(self, raw_plate_or_query: str) -> Dict[str, Any]:
+        """Patrol yard lookup: find visitor contact phone & visited unit by full/tail license plate."""
+        _, plate_q = extract_code_or_plate_from_speech(raw_plate_or_query)
+        q_clean = plate_q or re.sub(r"\s+", "", str(raw_plate_or_query or "").upper())[:12]
+        if len(q_clean) < 4:
+            return {"ok": False, "found": False, "error": "请输入完整车牌或至少后 4 位车牌号"}
+        ws_id = self._ws_id()
+        now = time.time()
+        with self._lock, self.db._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM visitor_passes WHERE workspace_id = ? AND plate_number != '' ORDER BY created_at DESC LIMIT 200",
+                (ws_id,),
+            ).fetchall()
+        matches: List[Dict[str, Any]] = []
+        for r in rows:
+            rd = dict(r)
+            p = str(rd.get("plate_number") or "")
+            if p == q_clean or p.endswith(q_clean) or plates_fuzzy_equivalent(p, q_clean):
+                matches.append(self._project_pass(rd, include_patrol_pii=True, now_ts=now))
+        return {"ok": True, "found": bool(matches), "query": q_clean, "matches": matches[:5]}
+
+    def recognize_plate_ram(
+        self,
+        raw_image_bytes: bytes,
+        telemetry_store: Optional[Any] = None,
+        post_fn: Optional[Callable[..., Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Decode & downscale camera photo strictly in RAM (`<=640px` JPEG), recognize CN license plate
+        and optional parking violation hint via `ai_mesh`, and IMMEDIATELY destroy raw bytes (`0` disk writes).
+        """
+        t0 = time.perf_counter()
+        if not raw_image_bytes:
+            return {"ok": False, "error": "未收到图片数据"}
+        if len(raw_image_bytes) > MAX_PLATE_IMAGE_BYTES:
+            return {"ok": False, "error": "图片超过 4MB 内存安全上限"}
+
+        b64_jpeg = ""
+        try:
+            buf = np.frombuffer(raw_image_bytes, dtype=np.uint8)
+            img = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+            if img is None or img.size == 0:
+                return {"ok": False, "error": "无法解码车牌照片，请重拍清晰画面"}
+            h, w = img.shape[:2]
+            max_edge = max(h, w)
+            if max_edge > 640:
+                scale = 640.0 / float(max_edge)
+                img = cv2.resize(img, (max(16, int(w * scale)), max(16, int(h * scale))), interpolation=cv2.INTER_AREA)
+            ok_enc, enc = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+            if not ok_enc:
+                return {"ok": False, "error": "内存图像压缩失败"}
+            b64_jpeg = base64.b64encode(enc.tobytes()).decode("ascii")
+            del img, buf, enc
+        finally:
+            del raw_image_bytes
+
+        cfg = config_manager.get()
+        vlm_cfg = cfg.get("vlm") or {}
+        ws_id = self._ws_id()
+        if str(vlm_cfg.get("mode") or "hybrid") == "local_only":
+            return {
+                "ok": True,
+                "ocr_available": False,
+                "plate": "",
+                "violation_hint": "none",
+                "raw_images_written_to_disk": 0,
+                "message": "当前为纯本地模式，可直接输入或语音报车牌/4位码",
+            }
+
+        nodes = ai_mesh.resolve_candidate_nodes(vlm_cfg, role="vlm")
+        if not nodes:
+            return {
+                "ok": True,
+                "ocr_available": False,
+                "plate": "",
+                "violation_hint": "none",
+                "raw_images_written_to_disk": 0,
+                "message": "尚未配置云端视觉密钥，可直接输入或语音报车牌/4位码",
+            }
+
+        has_budget, fin_st = config_manager.has_finops_headroom("vlm", cost_cny=0.006, workspace_id=ws_id)
+        if not has_budget:
+            return {
+                "ok": False,
+                "ocr_available": False,
+                "error": f"今日 AI 视觉预算已达上限 (¥{fin_st['daily_budget_cny']:.2f})，请手输或语音报码",
+            }
+
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "你是小区门岗与巡检车牌识别助手。请从照片中提取中国机动车号牌（7位蓝/黄牌或8位绿牌），"
+                    "并判断是否存在明显违停（一车占多格 multi_stall、停在消防通道/草坪/禁停区 no_parking_zone、正常 none）。"
+                    '仅输出一行严格JSON：{"plate":"鄂A88990","violation_hint":"none","spot_free_est":0}，看不清车牌则 plate 填 ""。'
+                ),
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "识别图中车牌与停车状态，仅输出JSON："},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_jpeg}", "detail": "low"}},
+                ],
+            },
+        ]
+        del b64_jpeg
+
+        http_post = post_fn or requests.post
+        cooldown_s = float(vlm_cfg.get("cooldown_seconds") or 60.0)
+        last_err = "车牌识别暂不可用"
+
+        for node in nodes[:3]:
+            nid = node["_mesh_id"]
+            url, _api_style, pri_h, fb_h = VisionPipeline.resolve_vlm_request_target(node)
+            host = (urlparse(url).hostname or "").lower()
+            is_loopback = host in ("127.0.0.1", "localhost", "::1")
+            if not is_loopback and not (pri_h or fb_h):
+                continue
+            payload = {"model": node.get("model", "gpt-4o"), "temperature": 0.0, "max_tokens": 90, "messages": messages}
+            try:
+                resp = http_post(url, headers=pri_h, json=payload, timeout=(1.5, 5.5))
+                if resp.status_code == 401 and fb_h and fb_h != pri_h:
+                    resp = http_post(url, headers=fb_h, json=payload, timeout=(1.5, 5.5))
+                if resp.status_code in (429, 500, 502, 503, 504):
+                    ai_mesh.mark_node_failure(nid, f"HTTP {resp.status_code}", cooldown_sec=cooldown_s)
+                    last_err = f"HTTP {resp.status_code}"
+                    continue
+                if not (200 <= resp.status_code < 300):
+                    last_err = f"HTTP {resp.status_code}"
+                    continue
+
+                data = resp.json()
+                raw_txt = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+                m_json = re.search(r"\{.*\}", raw_txt, re.DOTALL)
+                parsed = json.loads(m_json.group(0)) if m_json else {}
+                plate_out = normalize_cn_plate(str(parsed.get("plate") or ""))
+                vio_hint = str(parsed.get("violation_hint") or "none").strip().lower()
+                if vio_hint not in ("none", "multi_stall", "no_parking_zone"):
+                    vio_hint = "none"
+
+                ai_mesh.mark_node_success(nid, (time.perf_counter() - t0) * 1000.0)
+                if not is_loopback:
+                    config_manager.check_and_consume_finops_budget("vlm", cost_cny=0.006, workspace_id=ws_id)
+                if telemetry_store is not None:
+                    try:
+                        usage = data.get("usage") or {}
+                        telemetry_store.record_ai_cost(
+                            feature_key="visitor_plate_ocr",
+                            model_name=str(node.get("model") or "gpt-4o"),
+                            prompt_tokens=int(usage.get("prompt_tokens") or 280),
+                            cached_tokens=0,
+                            completion_tokens=int(usage.get("completion_tokens") or 24),
+                            provider="azure_foundry_vlm",
+                        )
+                    except Exception:
+                        pass
+
+                return {
+                    "ok": True,
+                    "ocr_available": True,
+                    "plate": plate_out,
+                    "violation_hint": vio_hint,
+                    "raw_images_written_to_disk": 0,
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                }
+            except Exception as exc:
+                ai_mesh.mark_node_failure(nid, str(exc), cooldown_sec=cooldown_s)
+                last_err = str(exc)[:120]
+
+        return {
+            "ok": True,
+            "ocr_available": False,
+            "plate": "",
+            "violation_hint": "none",
+            "raw_images_written_to_disk": 0,
+            "message": f"云端识别繁忙（{last_err}），可直接手输或语音报码",
+        }
+
+
+def _decode_json_body(handler: Any, max_bytes: int = 5 * 1024 * 1024) -> Dict[str, Any]:
+    raw_len = int(handler.headers.get("Content-Length") or "0")
+    if raw_len <= 0:
+        return {}
+    if raw_len > max_bytes:
+        raise ValueError("上传载荷超出内存安全上限")
+    raw = handler.rfile.read(raw_len)
+    return json.loads(raw.decode("utf-8")) if raw else {}
+
+
+def _decode_b64_img_bytes(b64_str: str) -> bytes:
+    s = str(b64_str or "").strip()
+    if not s:
+        return b""
+    if "," in s:
+        s = s.split(",", 1)[1]
+    return base64.b64decode(s)
+
+
+def _extract_any_token(qs: Dict[str, List[str]], headers: Any, body: Optional[Dict[str, Any]] = None) -> str:
+    for k in ("token", "k", "admin_token", "patrol_token"):
+        if qs.get(k) and str(qs[k][0]).strip():
+            return str(qs[k][0]).strip()
+    for hk in ("X-Parking-Token", "X-Workspace-Admin-Token"):
+        hv = str(headers.get(hk) or "").strip()
+        if hv:
+            return hv
+    auth_h = str(headers.get("Authorization") or "").strip()
+    if auth_h.lower().startswith("bearer "):
+        return auth_h[7:].strip()
+    if isinstance(body, dict) and str(body.get("token") or "").strip():
+        return str(body["token"]).strip()
+    return ""
+
+
+def try_handle_visitor_and_inspection_http(
+    handler: Any,
+    ctx: Any,
+    method: str,
+    path: str,
+    qs: Dict[str, List[str]],
+    client_ip: str,
+) -> bool:
+    """
+    Unified HTTP router shared across `:18791` (`voice.*`), `:18790` (`/patrol`), and `:8790` Admin:
+    Handles `/api/visitor/*` and `/api/patrol/{passes,verify-visitor,ocr-plate,lookup-plate,spot-audit,report-violation}`.
+    """
+    from app.security_shield import auth_shield
+
+    vp_mgr: VisitorPassManager = ctx.visitor_passes
+    ws_id = getattr(ctx, "workspace_id", "default")
+
+    if method == "GET":
+        if path == "/api/visitor/presets":
+            handler._send_json(
+                {
+                    "ok": True,
+                    "community_name": ctx.community_name(),
+                    "kinds": list(VISITOR_PASS_KINDS.values()),
+                    "units": ctx.db.list_units(),
+                }
+            )
+            return True
+
+        if path == "/api/visitor/invite":
+            inv_tok = str((qs.get("invite_token") or qs.get("visit") or [""])[0]).strip()
+            rec = vp_mgr.get_by_invite_token(inv_tok)
+            if not rec:
+                handler._send_json({"ok": False, "error": "来访邀约链接无效或已失效"}, 404)
+                return True
+            ws_pub = ctx.get_public_workspace_profile(include_templates=False)
+            rec_park = ctx.recommender.recommend(
+                unit_id=rec["unit_id"],
+                vehicle_type="sedan",
+                acquire_lock=False,
+            )
+            handler._send_json(
+                {
+                    "ok": True,
+                    "community_name": ctx.community_name(),
+                    "arrival_place": ws_pub.get("arrival_place") or config_manager.get().get("voice_gateway", {}).get("arrival_place", ""),
+                    "pass": rec,
+                    "parking_recommendation": {
+                        "total_effective_free": rec_park.get("total_effective_free", 0),
+                        "primary": rec_park.get("primary"),
+                        "voice_text": rec_park.get("voice_text", ""),
+                    },
+                }
+            )
+            return True
+
+        if path == "/api/patrol/passes":
+            tok = _extract_any_token(qs, handler.headers)
+            locked, retry_s = auth_shield.check_locked("patrol", ws_id, client_ip)
+            if locked:
+                handler._send_json({"ok": False, "error": f"尝试过多，请 {retry_s} 秒后再试"}, 429)
+                return True
+            if not ctx.verify_patrol_token(tok):
+                if tok:
+                    auth_shield.record_outcome("patrol", ws_id, client_ip, False)
+                handler._send_json({"ok": False, "error": "需要物业门岗/巡逻口令"}, 401)
+                return True
+            auth_shield.record_outcome("patrol", ws_id, client_ip, True)
+            handler._send_json({"ok": True, "passes": vp_mgr.list_recent_passes(include_patrol_pii=True, limit=30)})
+            return True
+
+        return False
+
+    if method != "POST":
+        return False
+
+    if path not in (
+        "/api/visitor/create",
+        "/api/visitor/bind-plate",
+        "/api/visitor/revoke",
+        "/api/patrol/verify-visitor",
+        "/api/patrol/ocr-plate",
+        "/api/patrol/lookup-plate",
+        "/api/patrol/spot-audit",
+        "/api/patrol/report-violation",
+    ):
+        return False
+
+    try:
+        body = _decode_json_body(handler)
+    except ValueError as ve:
+        handler._send_json({"ok": False, "error": str(ve)}, 413)
+        return True
+    except Exception:
+        handler._send_json({"ok": False, "error": "无效的 JSON 请求格式"}, 400)
+        return True
+
+    tok = _extract_any_token(qs, handler.headers, body)
+
+    # 1) Public Visitor Self-Service Plate Binding (secured by 16-char high-entropy `invite_token`)
+    if path == "/api/visitor/bind-plate":
+        try:
+            updated = vp_mgr.bind_visitor_plate_by_token(
+                invite_token=str(body.get("invite_token") or ""),
+                plate_number=str(body.get("plate_number") or ""),
+                visitor_phone=str(body.get("visitor_phone") or ""),
+            )
+            handler._send_json({"ok": True, "pass": updated})
+        except ValueError as ve:
+            handler._send_json({"ok": False, "error": str(ve)}, 400)
+        return True
+
+    # 2) Host Resident Creating Visitor Pass (secured by `verify_viewer_token` when workspace access token is set)
+    if path == "/api/visitor/create":
+        locked_v, retry_v = auth_shield.check_locked("18791_voice", ws_id, client_ip)
+        if locked_v:
+            handler._send_json({"ok": False, "error": f"尝试过多，请 {retry_v} 秒后再试"}, 429)
+            return True
+        if not (ctx.verify_viewer_token(tok) or ctx.verify_patrol_token(tok)):
+            if tok:
+                auth_shield.record_outcome("18791_voice", ws_id, client_ip, False)
+            handler._send_json({"ok": False, "auth_required": True, "error": "请先输入小区访问口令后再生成访客码"}, 401)
+            return True
+        if tok:
+            auth_shield.record_outcome("18791_voice", ws_id, client_ip, True)
+        uid_req = str(body.get("unit_id") or "").strip()
+        units_map = {u["unit_id"]: u.get("name") or u["unit_id"] for u in ctx.db.list_units()}
+        try:
+            created = vp_mgr.create_pass(
+                unit_id=uid_req,
+                unit_name=units_map.get(uid_req, uid_req),
+                pass_kind=str(body.get("pass_kind") or "short_visit"),
+                duration_key=str(body.get("duration_key") or "today"),
+                plate_number=str(body.get("plate_number") or ""),
+                visitor_phone=str(body.get("visitor_phone") or ""),
+                note=str(body.get("note") or ""),
+            )
+            handler._send_json({"ok": True, "pass": created})
+        except ValueError as ve:
+            handler._send_json({"ok": False, "error": str(ve)}, 400)
+        return True
+
+    # 3) Revoke Pass (by `invite_token` OR `patrol_token`)
+    if path == "/api/visitor/revoke":
+        inv_t = str(body.get("invite_token") or "").strip()
+        is_patrol = ctx.verify_patrol_token(tok)
+        if not inv_t and not is_patrol:
+            handler._send_json({"ok": False, "error": "无权作废该访客码"}, 403)
+            return True
+        ok_rev = vp_mgr.revoke_pass(str(body.get("pass_id") or ""), invite_token="" if is_patrol else inv_t)
+        handler._send_json({"ok": ok_rev}, 200 if ok_rev else 404)
+        return True
+
+    # 4) All `/api/patrol/*` Guard / Property Steward Endpoints (`verify_patrol_token` + `auth_shield`)
+    locked_p, retry_p = auth_shield.check_locked("patrol", ws_id, client_ip)
+    if locked_p:
+        handler._send_json({"ok": False, "error": f"口令尝试过于频繁，请 {retry_p} 秒后再试"}, 429)
+        return True
+    if not ctx.verify_patrol_token(tok):
+        if tok:
+            auth_shield.record_outcome("patrol", ws_id, client_ip, False)
+        handler._send_json({"ok": False, "auth_required": True, "error": "请输入物业门岗/巡逻口令"}, 401)
+        return True
+    auth_shield.record_outcome("patrol", ws_id, client_ip, True)
+
+    if path == "/api/patrol/ocr-plate":
+        img_bytes = _decode_b64_img_bytes(str(body.get("image_base64") or ""))
+        ocr_res = vp_mgr.recognize_plate_ram(img_bytes, telemetry_store=ctx.telemetry)
+        del img_bytes
+        if ocr_res.get("plate"):
+            ocr_res["gate_preview"] = vp_mgr.verify_or_admit_gate(
+                query=ocr_res["plate"],
+                confirm_admit=bool(body.get("auto_admit", False)),
+                method="plate_ocr",
+            )
+            ocr_res["move_car_lookup"] = vp_mgr.lookup_plate_for_move_car(ocr_res["plate"])
+        handler._send_json(ocr_res, 200 if ocr_res.get("ok") else 400)
+        return True
+
+    if path == "/api/patrol/verify-visitor":
+        snap_plate = str(body.get("bind_plate") or "").strip()
+        if not snap_plate and body.get("image_base64"):
+            img_b = _decode_b64_img_bytes(str(body.get("image_base64") or ""))
+            ocr_r = vp_mgr.recognize_plate_ram(img_b, telemetry_store=ctx.telemetry)
+            del img_b
+            snap_plate = str(ocr_r.get("plate") or "")
+        q_in = str(body.get("query") or "").strip()
+        res_v = vp_mgr.verify_or_admit_gate(
+            query=q_in or snap_plate,
+            bind_plate=snap_plate if q_in else "",
+            visitor_phone=str(body.get("visitor_phone") or ""),
+            confirm_admit=bool(body.get("confirm_admit", False)),
+            method=str(body.get("method") or ("plate_ocr" if body.get("image_base64") else "code")),
+        )
+        # Attach live yard free-spot summary so guard can verbally tell visitor where to park!
+        if res_v.get("matched") and isinstance(res_v.get("pass"), dict):
+            rec_u = ctx.recommender.recommend(unit_id=res_v["pass"]["unit_id"], acquire_lock=bool(res_v.get("admitted")))
+            res_v["parking_guide"] = {
+                "total_effective_free": rec_u.get("total_effective_free", 0),
+                "primary": rec_u.get("primary"),
+                "voice_text": rec_u.get("voice_text", ""),
+            }
+        handler._send_json(res_v, 200 if res_v.get("ok", True) else 400)
+        return True
+
+    if path == "/api/patrol/lookup-plate":
+        handler._send_json(vp_mgr.lookup_plate_for_move_car(str(body.get("query") or body.get("plate") or "")))
+        return True
+
+    if path == "/api/patrol/spot-audit":
+        target_zone = str(body.get("zone_id") or body.get("group_code") or "").strip()
+        free_cnt = max(0, min(200, int(body.get("free_count", 0))))
+        spots_all = ctx.db.list_spots()
+        matched_spots = [
+            s for s in spots_all
+            if (s.get("zone_id") == target_zone or s.get("group_code") == target_zone)
+            and str(s.get("spot_type") or "") != "no_parking_zone"
+        ]
+        if not matched_spots:
+            handler._send_json({"ok": False, "error": "未找到对应的停车片区或顺停带"}, 404)
+            return True
+        now_a = time.time()
+        rem_free = free_cnt
+        for sp in matched_spots:
+            cap_s = max(1, int(sp.get("capacity") or 1))
+            if sp.get("spot_type") == "elastic_strip":
+                fu = min(cap_s, rem_free)
+                rem_free = max(0, rem_free - fu)
+                ctx.db.update_spot_state(
+                    sp["spot_id"],
+                    {
+                        "status": "FREE" if fu > 0 else "OCCUPIED",
+                        "free_units": fu,
+                        "occupied_units": max(0, cap_s - fu),
+                        "pending_status": None,
+                        "pending_since": None,
+                        "pending_free_units": None,
+                        "last_changed_at": now_a,
+                        "last_seen_at": now_a,
+                        "last_engine": "patrol_audit",
+                        "last_reason": f"巡检管家现场盘点余 {fu}/{cap_s} 位",
+                    },
+                )
+            else:
+                is_f = rem_free > 0
+                if is_f:
+                    rem_free -= 1
+                ctx.db.update_spot_state(
+                    sp["spot_id"],
+                    {
+                        "status": "FREE" if is_f else "OCCUPIED",
+                        "free_units": 1 if is_f else 0,
+                        "occupied_units": 0 if is_f else 1,
+                        "pending_status": None,
+                        "pending_since": None,
+                        "pending_free_units": None,
+                        "last_changed_at": now_a,
+                        "last_seen_at": now_a,
+                        "last_engine": "patrol_audit",
+                        "last_reason": "巡检管家现场盘点确认",
+                    },
+                )
+        ctx.telemetry.record_business_event(
+            event_name="patrol_spot_count_audited",
+            actor_role="patrol_guard",
+            entity_id=target_zone,
+        )
+        handler._send_json({"ok": True, "zone_id": target_zone, "reported_free": free_cnt, "updated_spots": len(matched_spots)})
+        return True
+
+    if path == "/api/patrol/report-violation":
+        v_type = str(body.get("violation_type") or "no_parking_violation").strip()
+        zone_id = str(body.get("zone_id") or "").strip()
+        loc_note = str(body.get("location_note") or "").strip()[:60]
+        plate_in = normalize_cn_plate(str(body.get("plate_number") or ""))
+        ocr_used = False
+        if not plate_in and body.get("image_base64"):
+            img_v = _decode_b64_img_bytes(str(body.get("image_base64") or ""))
+            ocr_v = vp_mgr.recognize_plate_ram(img_v, telemetry_store=ctx.telemetry)
+            del img_v
+            plate_in = str(ocr_v.get("plate") or "")
+            ocr_used = True
+            if ocr_v.get("violation_hint") == "multi_stall" and "violation_type" not in body:
+                v_type = "multi_stall_straddle"
+
+        type_cn = "一车跨占多车位" if v_type == "multi_stall_straddle" else "非停车区/消防通道违停"
+        plate_tag = f"（车牌 {plate_in}）" if plate_in else ""
+        loc_part = loc_note or zone_id or "院内巡检点"
+        summary_v = f"🚨 巡逻上报{type_cn}：{loc_part}{plate_tag}，请物业及时联系劝导挪车"
+        ticket_row = ctx.telemetry.create_manual_inspection_ticket(
+            ticket_type="multi_stall_straddle" if v_type == "multi_stall_straddle" else "no_parking_violation",
+            zone_id=zone_id,
+            summary=summary_v,
+            target_id=plate_in or zone_id,
+        )
+        visitor_lookup = vp_mgr.lookup_plate_for_move_car(plate_in) if plate_in else {"found": False, "matches": []}
+        handler._send_json(
+            {
+                "ok": True,
+                "ticket": ticket_row,
+                "plate_number": plate_in,
+                "ocr_used": ocr_used,
+                "visitor_contact": visitor_lookup["matches"][0] if visitor_lookup.get("matches") else None,
+            }
+        )
+        return True
+
+    return False
+

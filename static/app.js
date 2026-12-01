@@ -23,6 +23,7 @@ const VEHICLE_MODELS_CLIENT = {
   compact: { key: "compact", label: "紧凑小车位", code: "V", w: 1.55, h: 2.85, spot_type: "standard", compact_only: 1, angleOffset: 0 },
   angled: { key: "angled", label: "45°斜列位", code: "V", w: 1.80, h: 3.30, spot_type: "standard", compact_only: 0, angleOffset: 45 },
   elastic: { key: "elastic", label: "无划线顺停区", code: "E", w: 7.80, h: 1.95, spot_type: "elastic_strip", compact_only: 0, angleOffset: 0 },
+  nopark: { key: "nopark", label: "非停车禁停监测区", code: "N", w: 4.60, h: 2.05, spot_type: "no_parking_zone", compact_only: 0, angleOffset: 0 },
 };
 
 function parseSingleGroupTokenClient(rawToken) {
@@ -829,6 +830,9 @@ function bindModelModal() {
         dynamic_roi_enabled: dynRoiEl ? Boolean(dynRoiEl.checked) : true,
         vlm: collectVlmFormValues(),
         voice_gateway: collectVoiceGatewayFormValues(),
+        property_notify: {
+          webhook_url: document.getElementById("cfgPropertyWebhookUrl")?.value?.trim() || "",
+        },
       };
       const updated = await api("/api/config", {
         method: "POST",
@@ -942,6 +946,10 @@ function populateConfigUI(cfg) {
   if (bkUrlEl) {
     const eps = Array.isArray(v.endpoints) ? v.endpoints : [];
     bkUrlEl.value = eps[0]?.base_url || "";
+  }
+  const propWhEl = document.getElementById("cfgPropertyWebhookUrl");
+  if (propWhEl) {
+    propWhEl.value = cfg.property_notify?.webhook_url || "";
   }
   const vgOpenLink = document.getElementById("vgOpenPortalLink");
   if (vgOpenLink) {
@@ -6785,6 +6793,7 @@ function bindSiteMapControls() {
     const cfg = getDesignatedPlaceConfig(sourceMode, overrideModelKey);
     const preset = VEHICLE_MODELS_CLIENT[cfg.modelKey] || VEHICLE_MODELS_CLIENT.sedan;
     const isElastic = preset.spot_type === "elastic_strip";
+    const isNoPark = preset.spot_type === "no_parking_zone";
     const w = preset.w;
     const h = preset.h;
     const isParallel = w > h * 1.2;
@@ -6799,16 +6808,17 @@ function bindSiteMapControls() {
       ? Math.hypot(endWorld[0] - anchorWorld[0], endWorld[1] - anchorWorld[1])
       : 0;
 
-    // Special Mode: Unlined Roadside Curb Strip (`elastic_strip` / 没有画停车位)
-    if (isElastic) {
+    // Special Mode: Unlined Roadside Curb Strip (`elastic_strip`) OR No-Parking Fire-Lane Zone (`no_parking_zone`)
+    if (isElastic || isNoPark) {
       if (endWorld && spanDist >= 1.2) {
         const bx = Math.min(metrics.worldW - 1.2, Math.max(1.2, endWorld[0]));
         const by = Math.min(metrics.worldH - 1.2, Math.max(1.2, endWorld[1]));
         const vecDeg = (Math.atan2(by - ay, bx - ax) * 180) / Math.PI;
-        const estCap =
-          cfg.countMode === "auto"
-            ? Math.max(1, Math.min(30, Math.round(spanDist / 3.8)))
-            : Math.max(1, cfg.count);
+        const estCap = isNoPark
+          ? 0
+          : cfg.countMode === "auto"
+          ? Math.max(1, Math.min(30, Math.round(spanDist / 3.8)))
+          : Math.max(1, cfg.count);
         const stripW = +Math.max(3.8, spanDist).toFixed(2);
         return [
           {
@@ -6817,7 +6827,8 @@ function bindSiteMapControls() {
             w: stripW,
             h: preset.h,
             angle: normalizeDeg(vecDeg + (state.siteMap.placeReverseDir ? 180 : 0)),
-            isElastic: true,
+            isElastic,
+            isNoPark,
             capacity: estCap,
             preset,
             cfg,
@@ -6826,8 +6837,8 @@ function bindSiteMapControls() {
       }
       const nearE = findNearestRouteOrRoadTangent(ax, ay, metrics);
       const tanDegE = nearE && nearE.dist < 32 ? nearE.angleDeg : 0;
-      const capE = cfg.countMode === "auto" ? 3 : Math.max(1, cfg.count);
-      const stripWE = +(Math.max(4.0, capE * 3.7)).toFixed(2);
+      const capE = isNoPark ? 0 : cfg.countMode === "auto" ? 3 : Math.max(1, cfg.count);
+      const stripWE = isNoPark ? preset.w : +(Math.max(4.0, capE * 3.7)).toFixed(2);
       return [
         {
           wx: ax,
@@ -6835,7 +6846,8 @@ function bindSiteMapControls() {
           w: stripWE,
           h: preset.h,
           angle: normalizeDeg(tanDegE + (state.siteMap.placeReverseDir ? 180 : 0)),
-          isElastic: true,
+          isElastic,
+          isNoPark,
           capacity: capE,
           preset,
           cfg,
@@ -7088,8 +7100,11 @@ function bindSiteMapControls() {
     previewItems.forEach((it, idx) => {
       const seqNum = sameGroupExisting + idx + 1;
       const isElasticSpot = Boolean(it.isElastic || preset.spot_type === "elastic_strip");
-      const capVal = isElasticSpot ? Math.max(1, Number(it.capacity || 3)) : 1;
-      const labelStr = isElasticSpot
+      const isNoParkSpot = Boolean(it.isNoPark || preset.spot_type === "no_parking_zone");
+      const capVal = isNoParkSpot ? 0 : isElasticSpot ? Math.max(1, Number(it.capacity || 3)) : 1;
+      const labelStr = isNoParkSpot
+        ? "禁停区"
+        : isElasticSpot
         ? `${gCodeNorm || "顺停"}`
         : gCodeNorm
         ? `${gCodeNorm}-${String(seqNum).padStart(2, "0")}`
@@ -7105,7 +7120,7 @@ function bindSiteMapControls() {
         zone_id: zoneId,
         zone_name: zoneName,
         label: labelStr,
-        spot_type: isElasticSpot ? "elastic_strip" : "standard",
+        spot_type: isNoParkSpot ? "no_parking_zone" : isElasticSpot ? "elastic_strip" : "standard",
         compact_only: preset.compact_only ? 1 : 0,
         capacity: capVal,
         free_units: cfg.camId === "UNASSIGNED" ? 0 : capVal,
@@ -9879,8 +9894,10 @@ function renderAbstractSvgMap(data) {
     const effSt = sp.effective_status || sp.status || "FREE";
     const obsType = sp.obstacle_type || "none";
     const isElasticStrip = sp.spot_type === "elastic_strip";
+    const isNoParkZone = sp.spot_type === "no_parking_zone";
     let fill = "#10B981";
-    if (effSt === "FREE" && obsType === "movable") fill = "#0D9488";
+    if (isNoParkZone) fill = effSt === "OCCUPIED" ? "rgba(220, 38, 38, 0.36)" : "rgba(220, 38, 38, 0.12)";
+    else if (effSt === "FREE" && obsType === "movable") fill = "#0D9488";
     else if (effSt === "FREE" && obsType === "pedestrian") fill = "#0284C7";
     else if (effSt === "OCCUPIED") fill = "#64748B";
     else if (effSt === "BLOCKED") fill = "#D97706";
@@ -9915,7 +9932,7 @@ function renderAbstractSvgMap(data) {
       ? "死锁禁停"
       : "待抓拍/离线";
 
-    if (isUnassigned) {
+    if (isUnassigned && !isNoParkZone) {
       fill = isElasticStrip ? "rgba(13, 148, 136, 0.20)" : "rgba(37, 99, 235, 0.18)";
     }
 
@@ -13738,13 +13755,14 @@ function bindCalibrationConsole() {
       targetSp.vehicle_poly_custom = 1;
     } else {
       const compact = document.getElementById("irrCompactOnly").checked;
+      const isNoPark = Boolean(document.getElementById("irrNoParkingZone")?.checked);
       const idx = state.calib.spots.length + 1;
       state.calib.spots.push({
-        label: compact ? `小车-${String(idx).padStart(2, "0")}` : String(idx).padStart(2, "0"),
-        spot_type: "irregular",
-        compact_only: compact,
+        label: isNoPark ? `禁停-${String(idx).padStart(2, "0")}` : compact ? `小车-${String(idx).padStart(2, "0")}` : String(idx).padStart(2, "0"),
+        spot_type: isNoPark ? "no_parking_zone" : "irregular",
+        compact_only: compact && !isNoPark,
         total_meters: compact ? 4.3 : 5.2,
-        capacity: 1,
+        capacity: isNoPark ? 0 : 1,
         status: "FREE",
         polygon: [...state.calib.draftPoints],
       });
@@ -19533,10 +19551,16 @@ async function refreshGovernanceTelemetryPanel() {
     if (mEl) mEl.textContent = `¥${data?.layer4_finops_ledger?.total_cost_cny_str || "0.0000"}`;
 
     const listEl = document.getElementById("govTicketsList");
+    const tickets = data?.governance_open_tickets || [];
+    const bellBtn = document.getElementById("headerAlertBellBtn");
+    const bellTxt = document.getElementById("headerAlertBellText");
+    if (bellBtn && bellTxt) {
+      bellBtn.classList.toggle("hidden", tickets.length === 0);
+      bellTxt.textContent = `🚨 巡检告警 ${tickets.length}`;
+    }
     if (listEl) {
-      const tickets = data?.governance_open_tickets || [];
       if (!tickets.length) {
-        listEl.innerHTML = `<span style="color:#059669;">✅ 当前无超 15 分钟雪糕桶/地锁占道或机位偏移待办工单</span>`;
+        listEl.innerHTML = `<span style="color:#059669;">✅ 当前无违停、跨位或占道待办巡检工单</span>`;
       } else {
         listEl.innerHTML = tickets
           .map(
@@ -19553,6 +19577,15 @@ async function refreshGovernanceTelemetryPanel() {
 
 document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btnRefreshGovTelemetry")?.addEventListener("click", refreshGovernanceTelemetryPanel);
+  document.getElementById("headerAlertBellBtn")?.addEventListener("click", () => {
+    switchMainTab("governance");
+    refreshGovernanceTelemetryPanel();
+  });
+  document.getElementById("btnCalibQuickNoPark")?.addEventListener("click", () => {
+    const chk = document.getElementById("irrNoParkingZone");
+    if (chk) chk.checked = true;
+  });
+  refreshGovernanceTelemetryPanel();
   document.getElementById("govTicketsList")?.addEventListener("click", async (ev) => {
     const btn = ev.target.closest("[data-resolve-ticket]");
     if (!btn) return;

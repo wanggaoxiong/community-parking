@@ -39,19 +39,18 @@ COPY app /app/app
 COPY static /app/static
 COPY run.py /app/run.py
 COPY parking-ctl.sh /app/parking-ctl.sh
+COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 
 RUN groupadd -g 10001 appuser \
     && useradd -u 10001 -g appuser -m -s /usr/sbin/nologin appuser \
     && mkdir -p /app/data \
-    && chmod +x /app/parking-ctl.sh \
+    && chmod +x /app/parking-ctl.sh /app/docker-entrypoint.sh \
     && chown -R appuser:appuser /app \
-    && chmod 0777 /app/data
+    && chmod 0775 /app/data
 
 VOLUME ["/app/data"]
 
 EXPOSE 8790 18790 18791 2121 21100-21104
-
-USER appuser
 
 # 同时探测 :8790 (控制台) + :18790 (微信H5看图) + :18791 (Siri免手语音网关)
 HEALTHCHECK --interval=20s --timeout=5s --start-period=10s --retries=3 \
@@ -59,7 +58,7 @@ HEALTHCHECK --interval=20s --timeout=5s --start-period=10s --retries=3 \
    && curl --noproxy '*' -fsS http://127.0.0.1:18790/api/health >/dev/null \
    && curl --noproxy '*' -fsS http://127.0.0.1:18791/api/health >/dev/null || exit 1
 
-ENTRYPOINT ["/usr/bin/tini", "--"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/app/docker-entrypoint.sh"]
 CMD ["python", "/app/run.py", \
      "--host", "0.0.0.0", "--port", "8790", \
      "--mobile-host", "0.0.0.0", "--mobile-port", "18790", \

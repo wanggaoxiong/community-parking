@@ -453,7 +453,9 @@ class WorkspaceRegistry:
                 "role_title": prof.get("role_title") or preset["role_title"],
                 "preferred_voice_lang": prof.get("preferred_voice_lang") or "",
                 "arrival_place": prof.get("arrival_place") or "",
-                "arrival_radius_m": int(prof.get("arrival_radius_m") or 200),
+                "arrival_radius_m": int(prof.get("arrival_radius_m") or 250),
+                "arrival_lat": float(prof["arrival_lat"]) if prof.get("arrival_lat") is not None else None,
+                "arrival_lon": float(prof["arrival_lon"]) if prof.get("arrival_lon") is not None else None,
                 "default_unit_id": prof.get("default_unit_id") or "",
                 "has_access_token": bool(raw_tok),
                 "access_token_masked": self._mask_secret(raw_tok),
@@ -699,6 +701,12 @@ class WorkspaceRegistry:
                     prof[field] = str(patch[field]).strip()
             if "arrival_radius_m" in patch and patch["arrival_radius_m"] is not None:
                 prof["arrival_radius_m"] = max(50, min(2000, int(patch["arrival_radius_m"])))
+            for coord_k in ("arrival_lat", "arrival_lon"):
+                if coord_k in patch:
+                    if patch[coord_k] is None or str(patch[coord_k]).strip() == "":
+                        prof.pop(coord_k, None)
+                    else:
+                        prof[coord_k] = float(patch[coord_k])
 
             if patch.get("clear_access_token"):
                 prof["access_token"] = ""

@@ -2136,3 +2136,259 @@ body {
   }
 }
 
+/* ==================== Round-5 Apple Siri Pill, iOS Shutter, Heading-Up Wayfinding & Tenant Drawer ==================== */
+.vg-voice-pill {
+  min-width: 112px;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.1s ease;
+}
+
+.vg-voice-pill-soft {
+  min-width: 88px;
+  background: var(--surface-sub);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.vg-voice-pill.is-listening {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: #d97706;
+  color: #b45309;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.16);
+}
+
+.vg-voice-pill.is-processing {
+  background: rgba(79, 70, 229, 0.14);
+  border-color: #4f46e5;
+  color: #4338ca;
+}
+
+.vg-voice-pill.is-done {
+  background: var(--green-soft);
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.vg-wave-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 13px;
+}
+
+.vg-wave-bars i {
+  width: 2.5px;
+  height: 11px;
+  border-radius: 2px;
+  background: currentColor;
+  animation: vgWaveBounce 0.72s ease-in-out infinite;
+}
+
+.vg-wave-bars i:nth-child(2) { animation-delay: 0.14s; }
+.vg-wave-bars i:nth-child(3) { animation-delay: 0.28s; }
+.vg-wave-bars i:nth-child(4) { animation-delay: 0.42s; }
+
+@keyframes vgWaveBounce {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
+}
+
+.vg-subtle-drawer-row {
+  margin-top: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--surface-sub);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.vg-subtle-drawer-row:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+.vg-tenant-banner {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.08), var(--card));
+  padding: 10px 13px;
+}
+
+.vg-wf-card {
+  margin-top: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  overflow: hidden;
+  text-align: left;
+}
+
+.vg-wf-turn-banner {
+  padding: 10px 13px;
+  background: #047857;
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vg-wf-turn-banner strong {
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.vg-wf-turn-banner span {
+  font-size: 12px;
+  opacity: 0.92;
+}
+
+.vg-wf-stage {
+  position: relative;
+  width: 100%;
+  height: 230px;
+  background: #f8fafc;
+}
+
+@media (prefers-color-scheme: dark) {
+  .vg-wf-stage { background: #0f172a; }
+}
+
+.vg-wf-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: crosshair;
+}
+
+.vg-wf-relocate-pill {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.68);
+  backdrop-filter: blur(6px);
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.vg-wf-gate-pills {
+  padding: 8px 10px;
+  background: var(--surface-sub);
+  border-top: 1px solid var(--line);
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.vg-wf-gate-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.vg-wf-gate-btn.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.vg-shutter-sheet {
+  background: #0f172a;
+  color: #f8fafc;
+  border-color: rgba(148, 163, 184, 0.24);
+}
+
+.vg-viewfinder-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #020617;
+}
+
+.vg-viewfinder-box video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.vg-plate-reticle {
+  position: absolute;
+  inset: 26% 14%;
+  border: 2px solid rgba(52, 211, 153, 0.88);
+  border-radius: 10px;
+  box-shadow: 0 0 0 999px rgba(2, 6, 23, 0.36);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 6px;
+  pointer-events: none;
+}
+
+.vg-plate-reticle span {
+  font-size: 11px;
+  font-weight: 700;
+  color: #a7f3d0;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+.vg-shutter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px 2px;
+}
+
+.vg-shutter-ring {
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  border: 4px solid #fff;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: inset 0 0 0 3px #0f172a;
+  cursor: pointer;
+  transition: transform 0.1s ease;
+}
+
+.vg-shutter-ring:active {
+  transform: scale(0.92);
+}
+

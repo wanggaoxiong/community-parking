@@ -188,10 +188,17 @@ h2{{margin:0 0 8px;font-size:15px}}
     document.getElementById("pOrgCnt").textContent = String(lg.orange_ebike_blocked_count ?? 0);
 
     const camSel = document.getElementById("pGateLiveCamSel");
+    const camBtn = document.getElementById("pGateLiveCamBtn");
     const cams = bd.gate_cameras || [];
-    camSel.innerHTML = cams.length
-      ? cams.map((c) => `<option value="${{esc(c.camera_id)}}">📹 ${{esc(c.name)}}</option>`).join("")
-      : `<option value="">暂无已接相机</option>`;
+    if (!cams.length) {{
+      camSel.hidden = true;
+      camBtn.hidden = true;
+    }} else {{
+      camBtn.hidden = false;
+      camSel.innerHTML = cams.map((c) => `<option value="${{esc(c.camera_id)}}">📹 ${{esc(c.name)}}</option>`).join("");
+      camSel.hidden = cams.length === 1;
+      camBtn.textContent = cams.length === 1 ? `📹 ${{cams[0].name}}核验` : "📹 门岗相机核验";
+    }}
 
     const tBox = document.getElementById("pTicketsBox");
     const list = data.tickets || [];
@@ -277,15 +284,28 @@ h2{{margin:0 0 8px;font-size:15px}}
     const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ query: q, confirm_admit: false }}) }});
     renderGateResult(await r.json());
   }});
-  document.getElementById("pGateVoiceBtn").addEventListener("click", () => {{
+  let pSrActive = null;
+  document.getElementById("pGateVoiceBtn").addEventListener("click", (ev) => {{
+    const btn = ev.currentTarget;
+    if (pSrActive) {{ try {{ pSrActive.stop(); }} catch(_e) {{}} return; }}
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) {{ document.getElementById("pGateInp").focus(); return; }}
     const sr = new SR(); sr.lang = "zh-CN";
-    sr.onresult = async (ev) => {{
-      const txt = ev.results?.[0]?.[0]?.transcript || "";
-      if (txt) {{
-        document.getElementById("pGateInp").value = txt;
-        const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ query: txt, confirm_admit: false }}) }});
+    pSrActive = sr;
+    const resetBtn = () => {{ pSrActive = null; btn.textContent = "🎤"; btn.style.background = ""; btn.style.color = ""; }};
+    const wd = setTimeout(() => {{ try {{ sr.stop(); }} catch(_e) {{}} resetBtn(); }}, 12000);
+    sr.onstart = () => {{ btn.textContent = "🔴 聆听中"; btn.style.background = "#d97706"; btn.style.color = "#fff"; }};
+    sr.onspeechend = () => {{ try {{ sr.stop(); }} catch(_e) {{}} }};
+    sr.onerror = () => {{ clearTimeout(wd); resetBtn(); }};
+    sr.onend = () => {{ clearTimeout(wd); resetBtn(); }};
+    sr.onresult = async (e2) => {{
+      clearTimeout(wd);
+      const raw = e2.results?.[0]?.[0]?.transcript || "";
+      const clean = raw.replace(/[\\s·•\\-_.,，。！？、!?:：;；]+/g, "").toUpperCase();
+      resetBtn();
+      if (clean) {{
+        document.getElementById("pGateInp").value = clean;
+        const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ query: clean, confirm_admit: false }}) }});
         renderGateResult(await r.json());
       }}
     }};

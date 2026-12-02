@@ -731,6 +731,15 @@ def _normalize_single_slot_fields(
         "auto_fallback_rtsp": bool(
             src.get("auto_fallback_rtsp", prev.get("auto_fallback_rtsp", True))
         ),
+        "camera_role": (
+            str(src.get("camera_role") if "camera_role" in src else prev.get("camera_role", "yard_stall")).strip().lower()
+            if str(src.get("camera_role") if "camera_role" in src else prev.get("camera_role", "yard_stall")).strip().lower()
+            in ("yard_stall", "gate_entry", "both")
+            else "yard_stall"
+        ),
+        "entry_gate_id": str(
+            src.get("entry_gate_id") if "entry_gate_id" in src else prev.get("entry_gate_id", "")
+        ).strip()[:32],
         "notes": str(src.get("notes") if "notes" in src else prev.get("notes", "")).strip()[:300],
     }
 
@@ -956,6 +965,8 @@ def sanitize_ingest_config_for_public(
             "device_index": 0,
             "usb_index": 0,
             "poll_interval_sec": 15,
+            "camera_role": "yard_stall",
+            "entry_gate_id": "",
             "resolved_preview_masked": "",
             "primary_label": "主机位",
             "standby_slots": [],

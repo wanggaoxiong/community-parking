@@ -3911,6 +3911,8 @@ function populateWorkspaceModalFields(mode) {
     document.getElementById("wsGreetingTplInput").value = defPreset.greeting_template || "";
     document.getElementById("wsFullTplInput").value = defPreset.full_template || "";
     document.getElementById("wsArrivalPlaceInput").value = "";
+    const coordsInpCreate = document.getElementById("wsArrivalCoordsInput");
+    if (coordsInpCreate) coordsInpCreate.value = "";
     document.getElementById("wsViewerTokPill").textContent = "选填";
     document.getElementById("wsAdminTokPill").textContent = "选填";
   } else {
@@ -3925,6 +3927,13 @@ function populateWorkspaceModalFields(mode) {
     document.getElementById("wsGreetingTplInput").value = curWs.greeting_template || "";
     document.getElementById("wsFullTplInput").value = curWs.full_template || "";
     document.getElementById("wsArrivalPlaceInput").value = curWs.arrival_place || "";
+    const coordsInpEdit = document.getElementById("wsArrivalCoordsInput");
+    if (coordsInpEdit) {
+      coordsInpEdit.value =
+        typeof curWs.arrival_lat === "number" && typeof curWs.arrival_lon === "number"
+          ? `${curWs.arrival_lat}, ${curWs.arrival_lon}`
+          : "";
+    }
     document.getElementById("wsViewerTokPill").textContent = curWs.has_access_token
       ? `已设 (${curWs.access_token_masked})`
       : "免口令";
@@ -4064,6 +4073,15 @@ function bindWorkspaceModal() {
       greeting_template: document.getElementById("wsGreetingTplInput").value.trim(),
       full_template: document.getElementById("wsFullTplInput").value.trim(),
       arrival_place: document.getElementById("wsArrivalPlaceInput").value.trim(),
+      ...(() => {
+        const rawC = document.getElementById("wsArrivalCoordsInput")?.value?.trim() || "";
+        if (!rawC) return { arrival_lat: null, arrival_lon: null };
+        const parts = rawC.split(/[,，\s]+/).map(Number);
+        if (parts.length >= 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+          return { arrival_lat: parts[0], arrival_lon: parts[1] };
+        }
+        return {};
+      })(),
       access_token: document.getElementById("wsAccessTokenInput").value.trim(),
       patrol_token: document.getElementById("wsPatrolTokenInput")?.value?.trim() || "",
       admin_token: document.getElementById("wsAdminTokenInput").value.trim(),
@@ -16832,7 +16850,9 @@ function renderCameraManagementHub(data) {
           }
           <div class="cam-visual-top-overlay">
             <span class="cam-stream-pill ${streamPillClass}">${escapeHtml(streamPillText)}</span>
-            <span class="cam-visual-proto-tag">${escapeHtml(protoShort)}</span>
+            <span class="cam-visual-proto-tag">${
+              cfg.camera_role === "gate_entry" || cfg.camera_role === "both" ? "🚧 门岗入口 · " : ""
+            }${escapeHtml(protoShort)}</span>
           </div>
           <div class="cam-visual-bottom-overlay">
             <span style="font-size:11px;color:#e2e8f0;font-weight:600;text-shadow:0 1px 3px rgba(0,0,0,0.6);">${escapeHtml(
@@ -17098,6 +17118,8 @@ function collectWizardIngestConfig() {
     custom_url: document.getElementById("camCfgCustomUrlInput")?.value?.trim() || "",
     usb_index: Number(document.getElementById("camCfgUsbIndexInput")?.value || 0),
     push_token: document.getElementById("camCfgPushTokenInput")?.value?.trim() || "",
+    camera_role: document.getElementById("camCfgRoleSelect")?.value || "yard_stall",
+    entry_gate_id: document.getElementById("camCfgEntryGateSelect")?.value || "",
     failover_enabled: Boolean(document.getElementById("camCfgFailoverEnabled")?.checked),
     failover_threshold: Math.max(
       1,
@@ -17578,9 +17600,21 @@ async function openCameraConfigModal(mode = "create", cameraId = "", opts = {}) 
   const tokInp = document.getElementById("camCfgPushTokenInput");
   const tokPill = document.getElementById("camCfgTokenSavedPill");
   const unbindQuickBtn = document.getElementById("btnCamCfgUnbindQuick");
+  const roleSel = document.getElementById("camCfgRoleSelect");
+  const gateSel = document.getElementById("camCfgEntryGateSelect");
+  if (gateSel) {
+    const topoGates = state.overview?.site_map?.topology?.gates || [];
+    gateSel.innerHTML =
+      `<option value="">自动 / 通用大门入口</option>` +
+      topoGates
+        .map((g) => `<option value="${escapeHtml(g.gate_id || "")}">${escapeHtml(g.name || g.gate_id || "入口")}</option>`)
+        .join("");
+  }
 
   if (cam) {
     const cfg = cam.ingest_config || {};
+    if (roleSel) roleSel.value = cfg.camera_role || "yard_stall";
+    if (gateSel) gateSel.value = cfg.entry_gate_id || "";
     applyVendorSelectionToWizard(cfg.vendor || "hikvision", false);
     const protoSel = document.getElementById("camCfgProtocolSelect");
     if (protoSel && cfg.protocol) {
@@ -17671,6 +17705,8 @@ async function openCameraConfigModal(mode = "create", cameraId = "", opts = {}) 
     const foProbe = document.getElementById("camCfgPrimaryProbeSec");
     if (foProbe) foProbe.value = 180;
     renderWizardStandbySlots([]);
+    if (roleSel) roleSel.value = "yard_stall";
+    if (gateSel) gateSel.value = "";
     document.getElementById("camCfgCustomUrlInput").value = "";
     addrInp.value = "";
     nameInp.value = "";

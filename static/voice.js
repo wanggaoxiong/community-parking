@@ -1792,6 +1792,10 @@
     if (!state.arrivalPlace && (data.arrival_place || gw.arrival_place)) {
       state.arrivalPlace = data.arrival_place || gw.arrival_place || "";
     }
+    if (typeof data.arrival_lat === "number" && typeof data.arrival_lon === "number") {
+      state.arrivalCoords = { lat: data.arrival_lat, lon: data.arrival_lon, source: "workspace" };
+    }
+    state.arrivalRadiusM = Number(data.arrival_radius_m || gw.arrival_radius_m || 250);
     const mapSel = el("vgMapAppSelect");
     if (mapSel) mapSel.value = state.mapApp;
 
@@ -2987,15 +2991,74 @@
 
     bindVoiceMapGestures();
 
-    // Autopilot Broadcast + Car-Mount Screen WakeLock + Local RMS VAD Hands-Free Wake
+    // Autopilot Broadcast + Car-Mount Screen WakeLock + Zero-Knob 250m Arrival Geofence
     state.autoBroadcast = localStorage.getItem(LS_AUTO_BCAST) === "1";
+    let geoWatchId = null;
+    let arrivalTriggeredInTrip = false;
+
+    const haversineMeters = (lat1, lon1, lat2, lon2) => {
+      const toRad = (d) => (d * Math.PI) / 180.0;
+      const R = 6371000.0;
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const a =
+        Math.sin(dLat / 2) ** 2 +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+      return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    };
+
+    const stopArrivalGeofence = () => {
+      if (geoWatchId != null && navigator.geolocation) {
+        try {
+          navigator.geolocation.clearWatch(geoWatchId);
+        } catch (_e) {}
+        geoWatchId = null;
+      }
+      arrivalTriggeredInTrip = false;
+    };
+
+    const startArrivalGeofenceIfReady = () => {
+      stopArrivalGeofence();
+      if (!state.autoBroadcast || !navigator.geolocation) return;
+      if (!state.arrivalCoords || typeof state.arrivalCoords.lat !== "number") return;
+      const radiusM = Math.max(80, Number(state.arrivalRadiusM || 250));
+      const abBtn = el("vgAutoBroadcastBtn");
+      try {
+        geoWatchId = navigator.geolocation.watchPosition(
+          (pos) => {
+            if (!state.autoBroadcast || !state.arrivalCoords) return;
+            const distM = haversineMeters(
+              pos.coords.latitude,
+              pos.coords.longitude,
+              state.arrivalCoords.lat,
+              state.arrivalCoords.lon
+            );
+            if (!arrivalTriggeredInTrip && distM <= radiusM) {
+              arrivalTriggeredInTrip = true;
+              if (abBtn) abBtn.textContent = `🟢 已驶入大门 ${Math.round(distM)}m · 正在播报`;
+              refreshBrief(true);
+              showToast(`📍 已驶近小区入口（约 ${Math.round(distM)}m），自动为您播报实时空车位`);
+            } else if (arrivalTriggeredInTrip && distM > radiusM + 110) {
+              arrivalTriggeredInTrip = false;
+            } else if (!arrivalTriggeredInTrip && abBtn) {
+              abBtn.textContent = `🟢 伴航待命 · 距小区 ${
+                distM >= 1000 ? (distM / 1000).toFixed(1) + "km" : Math.round(distM) + "m"
+              }（近门自动播）`;
+            }
+          },
+          () => {},
+          { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+        );
+      } catch (_e) {}
+    };
+
     const syncAutoBcastUI = async () => {
       const abBtn = el("vgAutoBroadcastBtn");
       if (abBtn) {
         abBtn.classList.toggle("vg-auto-bcast-on", state.autoBroadcast);
         abBtn.setAttribute("aria-pressed", state.autoBroadcast ? "true" : "false");
         abBtn.textContent = state.autoBroadcast
-          ? "🟢 Autopilot 伴航已开启 · 屏幕常亮自动播报"
+          ? "🟢 Autopilot 伴航中 · 近门/变位自动播"
           : "🚘 开启 Autopilot 进场自动伴航（屏幕常亮）";
       }
       if ("wakeLock" in navigator) {
@@ -3013,16 +3076,29 @@
           state.vgWakeLock = null;
         }
       }
+      if (state.autoBroadcast) {
+        startArrivalGeofenceIfReady();
+      } else {
+        stopArrivalGeofence();
+      }
     };
     syncAutoBcastUI();
     el("vgAutoBroadcastBtn")?.addEventListener("click", () => {
       state.autoBroadcast = !state.autoBroadcast;
       localStorage.setItem(LS_AUTO_BCAST, state.autoBroadcast ? "1" : "0");
+      // Unlock WebSpeech on user gesture so arrival geofence can speak hands-free on iOS/Android!
+      if (state.autoBroadcast && "speechSynthesis" in window) {
+        try {
+          const uWarm = new SpeechSynthesisUtterance("");
+          uWarm.volume = 0;
+          window.speechSynthesis.speak(uWarm);
+        } catch (_e) {}
+      }
       syncAutoBcastUI();
       if (state.autoBroadcast && (state.latestSingleText || state.latestSpeech)) {
         speakCurrentBrief();
       }
-      showToast(state.autoBroadcast ? "🟢 已开启 Autopilot 车载自动伴航与屏幕常亮" : "已切换为按需手动播报");
+      showToast(state.autoBroadcast ? "🟢 已开启 Autopilot 伴航（近门250m与余位变化自动播报）" : "已切换为按需手动播报");
     });
 
     // Local WebAudio RMS Voice-Activity Gate (`¥0` silence filtering — wakes speech recognition only when speaking!)
@@ -3527,26 +3603,224 @@
     });
   }
 
-  // ==================== Visitor Pass, Self-Service Plate Binding, Gate Plate OCR & Yard Inspection ====================
+  // ==================== Visitor Pass, Courier Wayfinding, Tenant Delegation, Live Shutter & Siri Voice Pills ====================
   const VP_PRESET_DURATIONS = {
     short_visit: [
-      { key: "today", label: "今日有效 (至23:59)", hint: "短时来访未绑车牌也可凭 4 位码放行" },
-      { key: "4h", label: "4 小时临停", hint: "适合短时送人、取物或聚餐" },
+      { key: "today", label: "今日有效 (至23:59)", hint: "短时来访未绑车牌也可凭 4 位码放行；绑牌享门岗秒过" },
+      { key: "4h", label: "4 小时临停", hint: "适合短时接送、取物或聚餐" },
+    ],
+    courier: [
+      { key: "45m", label: "45 分钟外卖/闪送寻楼", hint: "🛵 纯步导脱敏寻楼卡：骑手一眼看清左右拐，不可抬机动车杆" },
+      { key: "30m", label: "30 分钟极速达", hint: "🛵 骑手免填车牌，打开即看面朝大门左右拐指引" },
     ],
     overnight: [
-      { key: "24h", label: "24 小时过夜", hint: "有效期内可多次进出，建议绑定车牌方便挪车" },
-      { key: "72h", label: "3 天周末小住", hint: "适合周末亲友来访小住" },
+      { key: "24h", label: "24 小时亲友过夜", hint: "有效期内可多次进出，建议绑定车牌方便挪车", actualKind: "overnight" },
+      { key: "72h", label: "3 天周末小住", hint: "适合周末亲友小住", actualKind: "overnight" },
+      { key: "daytime", label: "日间装修/家政 (至18:30)", hint: "日间服务有效，超点滞留自动提醒巡检", actualKind: "service" },
     ],
     service: [
-      { key: "daytime", label: "今日日间 (至18:30)", hint: "日间进出有效，超点滞留自动提醒巡检" },
-      { key: "4h", label: "4 小时即装即走", hint: "适合搬家、大件配送或短时维修" },
+      { key: "daytime", label: "日间装修/家政 (至18:30)", hint: "日间服务有效，超点滞留自动提醒巡检", actualKind: "service" },
+      { key: "4h", label: "4 小时搬家/配送", hint: "适合搬家、大件送货即装即走", actualKind: "service" },
     ],
     family_long: [
-      { key: "7d", label: "7 天短期探亲", hint: "⚠️ 长期亲情卡需绑定车牌，门岗拍车牌免报码秒放行" },
+      { key: "7d", label: "7 天短期探亲", hint: "⚠️ 长期亲情卡需绑定车牌，门岗拍车牌免报码放行" },
       { key: "30d", label: "30 天月度常住", hint: "⚠️ 需绑定车牌，每单元限同时激活 2 张长期卡" },
-      { key: "90d", label: "90 天季度亲情卡", hint: "⚠️ 需绑定车牌，父母/子女长住进出免报码" },
+      { key: "90d", label: "90 天季度亲情卡", hint: "⚠️ 需绑定车牌，父母/子女长住免报码" },
     ],
   };
+
+  function cleanSpokenVerifyInput(raw) {
+    return String(raw || "")
+      .replace(/[\s·•\-_.,，。！？、!?:：;；"'“”‘’]+/g, "")
+      .trim()
+      .toUpperCase();
+  }
+
+  // Reusable Apple Siri 4-State Recording Pill (`Idle -> Listening [waveform + timer] -> Processing -> Done -> Idle`)
+  let activeVoiceSessionStop = null;
+  function bindSiriVoicePill(btnEl, idleHtml, onResultAsync, fallbackPromptTitle) {
+    if (!btnEl) return;
+    let srInst = null;
+    let tickTimer = null;
+    let watchdogTimer = null;
+    let isListening = false;
+
+    const resetToIdle = () => {
+      isListening = false;
+      if (tickTimer) {
+        clearInterval(tickTimer);
+        tickTimer = null;
+      }
+      if (watchdogTimer) {
+        clearTimeout(watchdogTimer);
+        watchdogTimer = null;
+      }
+      btnEl.disabled = false;
+      btnEl.classList.remove("is-listening", "is-processing", "is-done");
+      btnEl.innerHTML = idleHtml;
+      if (activeVoiceSessionStop === stopNow) activeVoiceSessionStop = null;
+    };
+
+    const stopNow = () => {
+      if (srInst) {
+        try {
+          srInst.stop();
+        } catch (_e) {}
+      }
+    };
+
+    const handleTranscript = async (txt) => {
+      const trimmed = String(txt || "").trim();
+      if (!trimmed) {
+        resetToIdle();
+        return;
+      }
+      if (tickTimer) {
+        clearInterval(tickTimer);
+        tickTimer = null;
+      }
+      if (watchdogTimer) {
+        clearTimeout(watchdogTimer);
+        watchdogTimer = null;
+      }
+      isListening = false;
+      btnEl.classList.remove("is-listening");
+      btnEl.classList.add("is-processing");
+      btnEl.disabled = true;
+      btnEl.textContent = "⏳ 识别中…";
+      try {
+        await onResultAsync(trimmed);
+        btnEl.classList.remove("is-processing");
+        btnEl.classList.add("is-done");
+        btnEl.textContent = "✓ 已识别";
+        setTimeout(resetToIdle, 1100);
+      } catch (_e) {
+        resetToIdle();
+      }
+    };
+
+    btnEl.addEventListener("click", () => {
+      if (isListening) {
+        stopNow();
+        return;
+      }
+      if (activeVoiceSessionStop) {
+        activeVoiceSessionStop();
+      }
+      stopSpeaking();
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) {
+        if (fallbackPromptTitle) {
+          const manual = window.prompt(fallbackPromptTitle, "");
+          if (manual) handleTranscript(manual);
+        } else {
+          showToast("当前浏览器暂不支持直接听写，请使用输入法麦克风");
+        }
+        return;
+      }
+      srInst = new SR();
+      srInst.lang = "zh-CN";
+      srInst.interimResults = false;
+      srInst.maxAlternatives = 1;
+      let gotAny = false;
+      let sec = 0;
+
+      srInst.onstart = () => {
+        isListening = true;
+        activeVoiceSessionStop = stopNow;
+        btnEl.classList.add("is-listening");
+        const renderTick = () => {
+          const sPad = String(sec).padStart(2, "0");
+          btnEl.innerHTML = `<span class="vg-wave-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>0:${sPad} 完</span>`;
+        };
+        renderTick();
+        tickTimer = setInterval(() => {
+          sec += 1;
+          renderTick();
+        }, 1000);
+        watchdogTimer = setTimeout(() => {
+          stopNow();
+          if (!gotAny) resetToIdle();
+        }, 12000);
+      };
+      srInst.onspeechend = () => {
+        stopNow();
+      };
+      srInst.onresult = (ev) => {
+        const t = ev.results?.[0]?.[0]?.transcript || "";
+        if (t) {
+          gotAny = true;
+          handleTranscript(t);
+        }
+      };
+      srInst.onerror = () => {
+        if (!gotAny) {
+          resetToIdle();
+          showToast("未听清语音，请再试一次或直接输入");
+        }
+      };
+      srInst.onend = () => {
+        if (!gotAny && !btnEl.classList.contains("is-processing") && !btnEl.classList.contains("is-done")) {
+          resetToIdle();
+        }
+      };
+      try {
+        srInst.start();
+      } catch (_err) {
+        resetToIdle();
+      }
+    });
+  }
+
+  // iOS Native-Feel Live Camera Viewfinder Sheet (`getUserMedia` on PC & Mobile, graceful fallback to `<input>`)
+  let shutterStream = null;
+  let shutterFacing = "environment";
+  let shutterOnCapture = null;
+  let shutterAlbumEl = null;
+
+  function closeLiveShutterModal() {
+    const modal = el("vgShutterModal");
+    if (modal) modal.classList.add("hidden");
+    const vid = el("vgShutterVideo");
+    if (vid) vid.srcObject = null;
+    if (shutterStream) {
+      shutterStream.getTracks().forEach((t) => t.stop());
+      shutterStream = null;
+    }
+    shutterOnCapture = null;
+  }
+
+  async function openLiveCameraShutter({ onCaptureBase64, fallbackFileInput, albumFileInput }) {
+    const canStream =
+      (window.isSecureContext || /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname)) &&
+      Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+    if (!canStream) {
+      fallbackFileInput?.click();
+      return;
+    }
+    try {
+      if (shutterStream) {
+        shutterStream.getTracks().forEach((t) => t.stop());
+      }
+      shutterStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: shutterFacing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      const vid = el("vgShutterVideo");
+      const modal = el("vgShutterModal");
+      if (!vid || !modal) {
+        fallbackFileInput?.click();
+        return;
+      }
+      shutterOnCapture = onCaptureBase64;
+      shutterAlbumEl = albumFileInput || fallbackFileInput;
+      vid.srcObject = shutterStream;
+      modal.classList.remove("hidden");
+    } catch (_err) {
+      closeLiveShutterModal();
+      fallbackFileInput?.click();
+    }
+  }
 
   function populateGuardZoneSelects(zones) {
     const zList = Array.isArray(zones) ? zones : [];
@@ -3593,8 +3867,50 @@
     let activePassKind = "short_visit";
     let activeCreatedPass = null;
     let activeInviteToken = (urlParams.get("visit") || urlParams.get("invite_token") || "").trim();
+    let activeTenantToken = (urlParams.get("tenant") || urlParams.get("tenant_token") || "").trim();
+    let activeTenantInfo = null;
+    let activeGuestPass = null;
     let patrolToken = localStorage.getItem(LS_PATROL_TOK) || state.token || "";
     let pendingSnapBindCode = "";
+
+    // Bind iOS Live Camera Shutter modal controls once
+    el("vgCloseShutterBtn")?.addEventListener("click", closeLiveShutterModal);
+    el("vgShutterBackdrop")?.addEventListener("click", closeLiveShutterModal);
+    el("vgShutterAlbumFallbackBtn")?.addEventListener("click", () => {
+      const alb = shutterAlbumEl;
+      closeLiveShutterModal();
+      alb?.click();
+    });
+    el("vgShutterFlipCamBtn")?.addEventListener("click", () => {
+      shutterFacing = shutterFacing === "environment" ? "user" : "environment";
+      if (shutterOnCapture) {
+        openLiveCameraShutter({
+          onCaptureBase64: shutterOnCapture,
+          fallbackFileInput: el("vgGuardCamFileInput"),
+          albumFileInput: shutterAlbumEl,
+        });
+      }
+    });
+    el("vgShutterCaptureBtn")?.addEventListener("click", async () => {
+      const vid = el("vgShutterVideo");
+      const cb = shutterOnCapture;
+      if (!vid || !cb || !vid.videoWidth) return;
+      const maxE = 640;
+      let w = vid.videoWidth;
+      let h = vid.videoHeight;
+      if (Math.max(w, h) > maxE) {
+        const s = maxE / Math.max(w, h);
+        w = Math.round(w * s);
+        h = Math.round(h * s);
+      }
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      c.getContext("2d").drawImage(vid, 0, 0, w, h);
+      const b64 = c.toDataURL("image/jpeg", 0.82);
+      closeLiveShutterModal();
+      await cb(b64);
+    });
 
     const patrolHeaders = () => {
       const tok = patrolToken || state.token || "";
@@ -3647,12 +3963,23 @@
         el("vgLightYellowBox")?.classList.toggle("has-alert", yCnt > 0);
         el("vgLightOrangeBox")?.classList.toggle("has-alert", oCnt > 0);
 
+        // Zero-Dead-Control Gate Camera Adaptive Display (`0 -> hide`, `1 -> single button`, `>=2 -> select + button`)
+        const gWrap = el("vgGateCamWrap");
         const camSel = el("vgGuardLiveCamSelect");
-        if (camSel) {
-          const gCams = bd.gate_cameras || [];
-          camSel.innerHTML = gCams.length
-            ? gCams.map((c) => `<option value="${escHtmlAd(c.camera_id)}">${escHtmlAd(c.name)}</option>`).join("")
-            : `<option value="">暂无已接相机</option>`;
+        const camBtn = el("vgGuardLiveCamVerifyBtn");
+        const gCams = bd.gate_cameras || [];
+        if (gWrap && camSel && camBtn) {
+          if (!gCams.length) {
+            gWrap.classList.add("hidden");
+            camSel.innerHTML = "";
+          } else {
+            gWrap.classList.remove("hidden");
+            camSel.innerHTML = gCams
+              .map((c) => `<option value="${escHtmlAd(c.camera_id)}">${escHtmlAd(c.name)}</option>`)
+              .join("");
+            camSel.classList.toggle("hidden", gCams.length === 1);
+            camBtn.textContent = gCams.length === 1 ? `📹 ${gCams[0].name}核验` : "📹 门岗相机核验";
+          }
         }
 
         const tList = el("vgGuardOpenTicketsList");
@@ -3725,12 +4052,27 @@
       }
       const hint = el("vgPassKindRuleHint");
       if (hint && list[0]) hint.textContent = list[0].hint;
+      const isCourier = activePassKind === "courier";
+      // Progressive disclosure: 0ms auto-hide plate & note when courier is selected!
+      el("vgFieldHostPlate")?.classList.toggle("hidden", isCourier);
+      el("vgFieldHostNote")?.classList.toggle("hidden", isCourier);
+      const createBtn = el("vgCreatePassBtn");
+      if (createBtn) {
+        createBtn.textContent = isCourier
+          ? "✨ 一键生成外卖/闪送寻楼导引卡"
+          : "✨ 生成 4 位通行码 & 微信贵宾邀约卡";
+      }
       const plateLbl = el("vgHostPlateLabel");
       if (plateLbl) {
         plateLbl.textContent = activePassKind === "family_long" ? "亲属车牌（建议直填或由家人绑定）" : "访客车牌（选填）";
       }
     };
     syncDurationOptions();
+    el("vgPassDurationSelect")?.addEventListener("change", () => {
+      const list = VP_PRESET_DURATIONS[activePassKind] || [];
+      const cur = list.find((d) => d.key === el("vgPassDurationSelect")?.value);
+      if (cur && el("vgPassKindRuleHint")) el("vgPassKindRuleHint").textContent = cur.hint;
+    });
 
     el("vgPassKindGrid")?.addEventListener("click", (ev) => {
       const btn = ev.target.closest("[data-kind]");
@@ -3809,17 +4151,21 @@
       btn.disabled = true;
       btn.textContent = "⏳ 生成中…";
       try {
-        const unitVal = el("vgHostUnitSelect")?.value || state.unitId || "8-1";
+        const unitVal = activeTenantInfo ? activeTenantInfo.unit_id : el("vgHostUnitSelect")?.value || state.unitId || "8-1";
+        const selDurKey = el("vgPassDurationSelect")?.value || (activePassKind === "courier" ? "45m" : "today");
+        const durMeta = (VP_PRESET_DURATIONS[activePassKind] || []).find((x) => x.key === selDurKey);
+        const effKind = (durMeta && durMeta.actualKind) || activePassKind;
         const u = applyWsParam(new URL("/api/visitor/create", window.location.origin));
         const res = await fetch(u.toString(), {
           method: "POST",
           headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({
             unit_id: unitVal,
-            pass_kind: activePassKind,
-            duration_key: el("vgPassDurationSelect")?.value || "today",
-            plate_number: el("vgHostPrePlateInput")?.value?.trim() || "",
-            note: el("vgHostNoteInput")?.value?.trim() || "",
+            pass_kind: effKind,
+            duration_key: selDurKey,
+            plate_number: effKind === "courier" ? "" : el("vgHostPrePlateInput")?.value?.trim() || "",
+            note: effKind === "courier" ? "外卖/闪送寻楼" : el("vgHostNoteInput")?.value?.trim() || "",
+            tenant_token: activeTenantToken || "",
           }),
         });
         const d = await res.json();
@@ -3837,11 +4183,13 @@
         el("vgCreatedKindTag").textContent = d.pass.pass_kind_label;
         el("vgCreatedValidTag").textContent = `${d.pass.unit_name} · ${d.pass.duration_label}`;
         el("vgCreatedPassCode").textContent = d.pass.pass_code;
-        el("vgCreatedPassSub").textContent = d.pass.has_plate
+        el("vgCreatedPassSub").textContent = d.pass.pedestrian_only
+          ? "🛵 发给骑手即可看到【进门左转/右转】第一视角寻楼图（纯人行码，禁抬汽车杆）"
+          : d.pass.has_plate
           ? `✅ 已绑定车牌 ${d.pass.plate_number || d.pass.plate_masked} · 门岗拍车牌自动放行`
-          : "门岗报此 4 位码即可通行；点击下方复制链接发给访客填写车牌更方便";
+          : "门岗报此 4 位码即可通行；点击下方复制链接发给访客绑车牌与看单元门路线";
         el("vgCreatedPassBox")?.classList.remove("hidden");
-        showToast(`✅ 已生成通行码 ${d.pass.pass_code}`);
+        showToast(`✅ 已生成 ${d.pass.pass_code}`);
       } catch (_e) {
         showToast("网络异常，请重试");
       } finally {
@@ -3853,14 +4201,20 @@
     el("vgCopyInviteWechatBtn")?.addEventListener("click", () => {
       if (!activeCreatedPass) return;
       const shareUrl = buildInviteShareUrl(activeCreatedPass.invite_token);
-      const comm = el("vgTitle")?.textContent || "本小区";
-      const txt = [
-        `【${comm} · 来访车辆通行证】`,
-        `🏠 受访单元：${activeCreatedPass.unit_name}（${activeCreatedPass.duration_label}）`,
-        `🔢 门岗通行码：${activeCreatedPass.pass_code}（到岗亭报码或拍车牌即可放行）`,
-        `🚗 请点击链接绑定车牌并一键导航至小区大门：${shareUrl}`,
-      ].join("\n");
-      copyToClipboard(txt, "✅ 已复制微信来访邀约卡，可直接发给访客");
+      const comm = (el("vgTitle")?.textContent || "本小区").split("·")[0].trim();
+      const txt = activeCreatedPass.pedestrian_only
+        ? [
+            `【${comm} · 外卖/闪送骑手寻楼卡】`,
+            `🎯 送达单元：${activeCreatedPass.unit_name}（门岗口令 ${activeCreatedPass.pass_code} · ${activeCreatedPass.duration_label}）`,
+            `🗺️ 点开看进门左拐/右拐路线：${shareUrl}`,
+          ].join("\n")
+        : [
+            `【${comm} · 贵宾来访通行证】`,
+            `🏠 受访单元：${activeCreatedPass.unit_name}（${activeCreatedPass.duration_label}）`,
+            `🔢 门岗通行码：${activeCreatedPass.pass_code}（到岗亭报码或拍车牌即可放行）`,
+            `🚗 点开绑车牌、一键导航大门及查看单元门步行路线：${shareUrl}`,
+          ].join("\n");
+      copyToClipboard(txt, "✅ 已复制专属导引卡文案，可直接粘贴发送");
     });
 
     el("vgRevokeCreatedBtn")?.addEventListener("click", async () => {
@@ -3918,28 +4272,161 @@
       showToast("✅ 已根据语音自动回填邀约信息，可核对修改");
     };
 
-    el("vgHostVoiceFillBtn")?.addEventListener("click", () => {
-      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SR) {
-        const manualTxt = window.prompt(
-          "请说出或输入来访信息（支持键盘语音输入）：",
-          "今天下午鄂A88990来5栋探亲"
-        );
-        if (manualTxt) applySpokenHostInvite(manualTxt);
+    bindSiriVoicePill(
+      el("vgHostVoiceFillBtn"),
+      "🎤 说话填单",
+      applySpokenHostInvite,
+      "请说出或输入来访信息（如：发个5栋外卖闪送码 / 明天鄂A88990来5栋探亲）："
+    );
+
+    // Apple Maps Heading-Up Sanitized Wayfinding Renderer + 0ms Tap-to-Relocate
+    let lastWfData = null;
+    const renderWayfindingCard = (wf) => {
+      if (!wf || !wf.ok) return;
+      lastWfData = wf;
+      const card = el("vgWayfindingCard");
+      const svg = el("vgWfSvg");
+      if (!card || !svg) return;
+      card.classList.remove("hidden");
+      if (el("vgWfHeadline")) el("vgWfHeadline").textContent = wf.headline_turn || "⬆️ 顺路直达";
+      if (el("vgWfSubline")) el("vgWfSubline").textContent = wf.summary_instruction || "";
+
+      const ww = Number(wf.world_w || 145);
+      const wh = Number(wf.world_h || 100);
+      const px = (v) => +((Number(v || 0) / 100) * ww).toFixed(2);
+      const py = (v) => +((Number(v || 0) / 100) * wh).toFixed(2);
+      svg.setAttribute("viewBox", `0 0 ${ww.toFixed(2)} ${wh.toFixed(2)}`);
+
+      const rot = Number(wf.heading_deg || 0);
+      const cx = (ww / 2).toFixed(2);
+      const cy = (wh / 2).toFixed(2);
+      const unrot = (-rot).toFixed(1);
+
+      let gBody = "";
+      (wf.roads || []).forEach((r) => {
+        const pts = (r.points || []).map(([x, y]) => `${px(x)},${py(y)}`).join(" ");
+        if (pts) {
+          gBody += `<polyline points="${pts}" fill="none" stroke="#cbd5e1" stroke-width="${(r.width || 4.4).toFixed(1)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+        }
+      });
+      (wf.walkways || []).forEach((w) => {
+        const pts = (w.points || []).map(([x, y]) => `${px(x)},${py(y)}`).join(" ");
+        if (pts) {
+          gBody += `<polyline points="${pts}" fill="none" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="1.8,1.8" stroke-linecap="round"/>`;
+        }
+      });
+      (wf.buildings || []).forEach((b) => {
+        const bx = px(b.map_x) - px(b.map_w) / 2;
+        const by = py(b.map_y) - py(b.map_h) / 2;
+        const bw = px(b.map_w);
+        const bh = py(b.map_h);
+        const cxB = px(b.map_x);
+        const cyB = py(b.map_y);
+        const fill = b.is_target ? "rgba(4, 120, 87, 0.16)" : "rgba(148, 163, 184, 0.22)";
+        const stroke = b.is_target ? "#047857" : "#94a3b8";
+        gBody += `<g data-wf-unit="${escHtmlAd(b.unit_id)}" style="cursor:pointer;">
+          <rect x="${bx.toFixed(2)}" y="${by.toFixed(2)}" width="${bw.toFixed(2)}" height="${bh.toFixed(2)}" rx="1.8" fill="${fill}" stroke="${stroke}" stroke-width="${b.is_target ? "0.9" : "0.45"}"/>
+          <g transform="translate(${cxB.toFixed(2)} ${cyB.toFixed(2)}) rotate(${unrot})">
+            <text x="0" y="1.2" text-anchor="middle" font-size="${b.is_target ? "3.8" : "3.2"}" font-weight="800" fill="${b.is_target ? "#065f46" : "#475569"}">${escHtmlAd(b.short_label)}</text>
+          </g>
+        </g>`;
+      });
+      (wf.gates || []).forEach((g) => {
+        const gx = px(g.x);
+        const gy = py(g.y);
+        gBody += `<g data-wf-gate="${escHtmlAd(g.gate_id)}" style="cursor:pointer;" transform="translate(${gx.toFixed(2)} ${gy.toFixed(2)}) rotate(${unrot})">
+          <rect x="-8.5" y="-3.2" width="17" height="6.4" rx="3.2" fill="#0f172a"/>
+          <text x="0" y="1.1" text-anchor="middle" font-size="2.9" font-weight="700" fill="#f8fafc">${escHtmlAd(g.name)}</text>
+        </g>`;
+      });
+
+      const routePts = (wf.path_points || []).map(([x, y]) => `${px(x)},${py(y)}`).join(" ");
+      if (routePts) {
+        gBody += `<polyline points="${routePts}" fill="none" stroke="rgba(4,120,87,0.25)" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>`;
+        gBody += `<polyline points="${routePts}" fill="none" stroke="#059669" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`;
+      }
+      const ox = px(wf.origin.x);
+      const oy = py(wf.origin.y);
+      const tx = px(wf.target.door_x);
+      const ty = py(wf.target.door_y);
+      gBody += `<circle cx="${ox.toFixed(2)}" cy="${oy.toFixed(2)}" r="2.6" fill="#0071e3" stroke="#fff" stroke-width="1"/>`;
+      gBody += `<g transform="translate(${tx.toFixed(2)} ${ty.toFixed(2)}) rotate(${unrot})">
+        <circle cx="0" cy="0" r="3.1" fill="#047857" stroke="#fff" stroke-width="1"/>
+        <text x="0" y="-4.5" text-anchor="middle" font-size="3.5" font-weight="900" fill="#047857">🎯 单元门</text>
+      </g>`;
+
+      svg.innerHTML = `<g id="vgWfRotGroup" transform="rotate(${rot.toFixed(1)} ${cx} ${cy})">${gBody}</g>`;
+
+      const pillsBox = el("vgWfGatePills");
+      if (pillsBox) {
+        pillsBox.innerHTML = (wf.gates || [])
+          .map(
+            (g) =>
+              `<button type="button" class="vg-wf-gate-btn ${
+                wf.origin.gate_id === g.gate_id ? "is-active" : ""
+              }" data-wf-gate-btn="${escHtmlAd(g.gate_id)}">📍 我在${escHtmlAd(g.name)}</button>`
+          )
+          .join("");
+      }
+    };
+
+    const fetchWayfindingUpdate = async (paramsObj = {}) => {
+      const u = applyWsParam(new URL("/api/visitor/wayfinding", window.location.origin));
+      if (activeInviteToken) u.searchParams.set("invite_token", activeInviteToken);
+      else if (activeTenantToken) u.searchParams.set("tenant_token", activeTenantToken);
+      else u.searchParams.set("unit_id", state.unitId || "5-1");
+      Object.entries(paramsObj).forEach(([k, v]) => {
+        if (v !== undefined && v !== null && v !== "") u.searchParams.set(k, String(v));
+      });
+      const r = await fetch(u.toString(), { headers: authHeaders() });
+      const d = await r.json();
+      if (r.ok && d.ok) {
+        renderWayfindingCard(d);
+        speakText(d.summary_instruction || d.headline_turn);
+      }
+    };
+
+    el("vgWfGatePills")?.addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-wf-gate-btn]");
+      if (b) fetchWayfindingUpdate({ origin_gate: b.getAttribute("data-wf-gate-btn") });
+    });
+
+    el("vgWfSvg")?.addEventListener("click", (ev) => {
+      const gNode = ev.target.closest("[data-wf-gate]");
+      if (gNode) {
+        fetchWayfindingUpdate({ origin_gate: gNode.getAttribute("data-wf-gate") });
         return;
       }
-      const sr = new SR();
-      sr.lang = "zh-CN";
-      showToast("🎤 请说出来访信息，如“明天鄂A88990来5栋探亲”…");
-      sr.onresult = (ev) => {
-        const txt = ev.results?.[0]?.[0]?.transcript || "";
-        if (txt) applySpokenHostInvite(txt);
-      };
-      sr.onerror = () => {
-        const manualTxt = window.prompt("语音听写受限，可直接输入一句话自动填单：", "今天下午鄂A88990来5栋探亲");
-        if (manualTxt) applySpokenHostInvite(manualTxt);
-      };
-      sr.start();
+      const uNode = ev.target.closest("[data-wf-unit]");
+      if (uNode) {
+        fetchWayfindingUpdate({ origin_unit: uNode.getAttribute("data-wf-unit") });
+        return;
+      }
+      const svg = el("vgWfSvg");
+      const grp = el("vgWfRotGroup");
+      if (!svg || !grp || !lastWfData) return;
+      const pt = svg.createSVGPoint();
+      pt.x = ev.clientX;
+      pt.y = ev.clientY;
+      const ctm = grp.getScreenCTM();
+      if (!ctm) return;
+      const localP = pt.matrixTransform(ctm.inverse());
+      const pctX = (localP.x / Number(lastWfData.world_w || 145)) * 100;
+      const pctY = (localP.y / Number(lastWfData.world_h || 100)) * 100;
+      fetchWayfindingUpdate({ origin_x: pctX.toFixed(1), origin_y: pctY.toFixed(1) });
+    });
+
+    el("vgGuestToggleWayfindingBtn")?.addEventListener("click", () => {
+      const card = el("vgWayfindingCard");
+      if (!card) return;
+      if (!card.classList.contains("hidden")) {
+        card.classList.add("hidden");
+      } else if (lastWfData) {
+        card.classList.remove("hidden");
+        speakText(lastWfData.summary_instruction || lastWfData.headline_turn);
+      } else {
+        fetchWayfindingUpdate({});
+      }
     });
 
     el("vgPreviewGuestCardBtn")?.addEventListener("click", () => {
@@ -3963,17 +4450,42 @@
       }
       if (d.arrival_place && !state.arrivalPlace) state.arrivalPlace = d.arrival_place;
       const p = d.pass;
+      activeGuestPass = p;
       state.unitId = p.unit_id;
       state.visitorWelcomeSpeech = d.visitor_welcome_text || "";
       el("vgGuestEmptyBox")?.classList.add("hidden");
       el("vgGuestPassCard")?.classList.remove("hidden");
-      el("vgGuestUnitTitle").textContent = `尊贵的 ${p.unit_name} 访客 (${p.duration_label})`;
+
+      const isCourier = Boolean(p.pedestrian_only);
+      if (el("vgGuestCrest")) {
+        el("vgGuestCrest").textContent = isCourier
+          ? "EXPRESS WAYFINDING · 骑手极速寻楼卡"
+          : "VIP VISITOR PASS · 贵宾通行证";
+      }
+      el("vgGuestUnitTitle").textContent = isCourier
+        ? `送达目标：${p.unit_name}`
+        : `尊贵的 ${p.unit_name} 访客 (${p.duration_label})`;
       el("vgGuestPassCode").textContent = p.pass_code;
-      el("vgGuestStatusPill").textContent = p.plate_number ? `✅ 已绑 ${p.plate_number}` : "待绑车牌";
-      if (p.plate_number) el("vgGuestPlateInput").value = p.plate_number;
-      const pk = d.parking_recommendation;
-      if (pk && pk.primary) {
-        el("vgGuestParkingHint").textContent = `当前院内余 ${pk.total_effective_free} 位 · 推荐停「${pk.primary.zone_name}」`;
+      el("vgGuestStatusPill").textContent = isCourier
+        ? `🛵 ${p.duration_label}`
+        : p.plate_number
+        ? `✅ 已绑 ${p.plate_number}`
+        : "待绑车牌";
+      el("vgGuestVehicleFields")?.classList.toggle("hidden", isCourier);
+      el("vgGuestGoIndoorMapBtn")?.classList.toggle("hidden", isCourier);
+      el("vgGuestToggleWayfindingBtn")?.classList.toggle("hidden", isCourier);
+      if (p.plate_number && el("vgGuestPlateInput")) el("vgGuestPlateInput").value = p.plate_number;
+
+      if (isCourier) {
+        el("vgGuestParkingHint").textContent = "向门岗出示上方 4 位码即可步行/骑行入园，下方为第一视角单元门路线：";
+        if (d.wayfinding) renderWayfindingCard(d.wayfinding);
+      } else {
+        const pk = d.parking_recommendation;
+        if (pk && pk.primary) {
+          el("vgGuestParkingHint").textContent = `当前院内余 ${pk.total_effective_free} 位 · 推荐停「${pk.primary.zone_name}」`;
+        }
+        lastWfData = d.wayfinding || null;
+        el("vgWayfindingCard")?.classList.add("hidden");
       }
     };
 
@@ -4083,12 +4595,14 @@
     };
 
     const runGuardVerify = async (queryStr, confirmAdmit = false) => {
-      if (!queryStr) return;
+      const cleaned = cleanSpokenVerifyInput(queryStr);
+      if (!cleaned) return;
+      if (el("vgGuardVerifyInput")) el("vgGuardVerifyInput").value = cleaned;
       const u = applyWsParam(new URL("/api/patrol/verify-visitor", window.location.origin));
       const r = await fetch(u.toString(), {
         method: "POST",
         headers: patrolHeaders(),
-        body: JSON.stringify({ query: queryStr, confirm_admit: confirmAdmit }),
+        body: JSON.stringify({ query: cleaned, confirm_admit: confirmAdmit }),
       });
       renderGuardGateCard(await r.json());
     };
@@ -4103,32 +4617,17 @@
       }
     });
 
-    el("vgGuardVoiceBtn")?.addEventListener("click", () => {
-      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SR) {
-        el("vgGuardVerifyInput")?.focus();
-        showToast("请点键盘麦克风报 4 位码或车牌号");
-        return;
-      }
-      const sr = new SR();
-      sr.lang = "zh-CN";
-      showToast("🎤 请说出 4 位通行码或车牌号…");
-      sr.onresult = (ev) => {
-        const txt = ev.results?.[0]?.[0]?.transcript || "";
-        if (txt) {
-          el("vgGuardVerifyInput").value = txt;
-          runGuardVerify(txt, false);
-        }
-      };
-      sr.start();
-    });
+    bindSiriVoicePill(
+      el("vgGuardVoiceBtn"),
+      "🎤 语音",
+      async (spoken) => {
+        await runGuardVerify(spoken, false);
+      },
+      "请报出或输入 4 位通行码 / 车牌号："
+    );
 
-    const verifyPlateFromFile = async (ev) => {
-      const f = ev.target.files?.[0];
-      ev.target.value = "";
-      if (!f) return;
+    const submitGateBase64Ocr = async (b64) => {
       showToast("⏳ 正在内存识别车牌并核验…");
-      const b64 = await compressPhotoForPlateOcr(f);
       const u = applyWsParam(new URL("/api/patrol/verify-visitor", window.location.origin));
       const r = await fetch(u.toString(), {
         method: "POST",
@@ -4137,7 +4636,21 @@
       });
       renderGuardGateCard(await r.json());
     };
-    el("vgGuardSnapPlateBtn")?.addEventListener("click", () => el("vgGuardCamFileInput")?.click());
+
+    const verifyPlateFromFile = async (ev) => {
+      const f = ev.target.files?.[0];
+      ev.target.value = "";
+      if (!f) return;
+      const b64 = await compressPhotoForPlateOcr(f);
+      await submitGateBase64Ocr(b64);
+    };
+    el("vgGuardSnapPlateBtn")?.addEventListener("click", () => {
+      openLiveCameraShutter({
+        onCaptureBase64: submitGateBase64Ocr,
+        fallbackFileInput: el("vgGuardCamFileInput"),
+        albumFileInput: el("vgGuardAlbumFileInput"),
+      });
+    });
     el("vgGuardPickAlbumBtn")?.addEventListener("click", () => el("vgGuardAlbumFileInput")?.click());
     el("vgGuardCamFileInput")?.addEventListener("change", verifyPlateFromFile);
     el("vgGuardAlbumFileInput")?.addEventListener("change", verifyPlateFromFile);
@@ -4174,13 +4687,9 @@
     });
 
     // Yard Violation Snap / Album & Move-Car Lookup + Spot Count Audit
-    const handleViolationImageInput = async (ev) => {
-      const f = ev.target.files?.[0];
-      ev.target.value = "";
-      if (!f) return;
+    const submitViolationBase64 = async (b64) => {
       const fb = el("vgInspectFeedback");
       if (fb) fb.textContent = "⏳ 正在内存识别车牌并上报物业…";
-      const b64 = await compressPhotoForPlateOcr(f);
       const u = applyWsParam(new URL("/api/patrol/report-violation", window.location.origin));
       const r = await fetch(u.toString(), {
         method: "POST",
@@ -4194,12 +4703,25 @@
       const d = await r.json();
       if (d.plate_number) el("vgInspectPlateInput").value = d.plate_number;
       const callPart = d.visitor_contact?.visitor_phone
-        ? ` · <a href="tel:${escHtmlAd(d.visitor_contact.visitor_phone)}" style="color:var(--accent);font-weight:700;">📞 呼叫访客挪车(${escHtmlAd(d.visitor_contact.unit_name)})</a>`
+        ? ` · <a href="tel:${escHtmlAd(d.visitor_contact.visitor_phone)}" style="color:var(--accent);font-weight:700;">📞 呼叫挪车(${escHtmlAd(d.visitor_contact.unit_name)})</a>`
         : "";
       if (fb) fb.innerHTML = r.ok ? `✅ 已上报物业${d.plate_number ? "（" + escHtmlAd(d.plate_number) + "）" : ""}${callPart}` : `❌ ${escHtmlAd(d.error || "上报失败")}`;
       loadGuardKanbanOverview();
     };
-    el("vgInspectSnapBtn")?.addEventListener("click", () => el("vgInspectSnapFileInput")?.click());
+    const handleViolationImageInput = async (ev) => {
+      const f = ev.target.files?.[0];
+      ev.target.value = "";
+      if (!f) return;
+      const b64 = await compressPhotoForPlateOcr(f);
+      await submitViolationBase64(b64);
+    };
+    el("vgInspectSnapBtn")?.addEventListener("click", () => {
+      openLiveCameraShutter({
+        onCaptureBase64: submitViolationBase64,
+        fallbackFileInput: el("vgInspectSnapFileInput"),
+        albumFileInput: el("vgInspectAlbumFileInput"),
+      });
+    });
     el("vgInspectAlbumBtn")?.addEventListener("click", () => el("vgInspectAlbumFileInput")?.click());
     el("vgInspectSnapFileInput")?.addEventListener("change", handleViolationImageInput);
     el("vgInspectAlbumFileInput")?.addEventListener("change", handleViolationImageInput);
@@ -4280,7 +4802,177 @@
       }
     });
 
-    // Auto-route if opened via visitor invite link (`?visit=...`) or `?role=guard`
+    // Landlord-to-Tenant Scoped Delegation Sheet & `?tenant=<token>` Scoped Runtime
+    const closeTenantModal = () => el("vgTenantModal")?.classList.add("hidden");
+    el("vgCloseTenantModalBtn")?.addEventListener("click", closeTenantModal);
+    el("vgTenantBackdrop")?.addEventListener("click", closeTenantModal);
+
+    const refreshTenantListForUnit = async () => {
+      const box = el("vgTenantListWrap");
+      if (!box) return;
+      const curUid = el("vgHostUnitSelect")?.value || state.unitId || "";
+      const u = applyWsParam(new URL("/api/tenant/list", window.location.origin));
+      if (curUid) u.searchParams.set("unit_id", curUid);
+      const r = await fetch(u.toString(), { headers: authHeaders() });
+      if (!r.ok) return;
+      const d = await r.json();
+      const items = d.delegations || [];
+      box.innerHTML = items.length
+        ? items
+            .map((td) => {
+              const shareU = applyWsParam(new URL(window.location.pathname || "/", window.location.origin));
+              shareU.searchParams.set("tenant", td.tenant_token);
+              return `<div class="ios-group" style="padding:9px 11px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div style="font-size:12px;">
+                  <strong>🔑 ${escHtmlAd(td.unit_name)}</strong> · 余 ${td.remaining_days} 天
+                  ${td.plates?.length ? ` · 车牌 ${escHtmlAd(td.plates.join(","))}` : ""}
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" class="vg-btn vg-btn-primary vg-btn-sm" data-copy-tenant="${escHtmlAd(shareU.toString())}" data-tenant-unit="${escHtmlAd(td.unit_name)}">复制链接</button>
+                  <button type="button" class="vg-btn vg-btn-soft vg-btn-sm" data-revoke-tid="${escHtmlAd(td.delegation_id)}">收回</button>
+                </div>
+              </div>`;
+            })
+            .join("")
+        : `<div style="font-size:12px;color:var(--muted);">当前单元暂无生效中的租客授权链接</div>`;
+    };
+
+    el("vgOpenTenantSheetBtn")?.addEventListener("click", () => {
+      el("vgTenantModalTitle").textContent = `🔑 授权租客使用（${getSelectedUnitDisplayLabel()}）`;
+      el("vgTenantHostBody")?.classList.remove("hidden");
+      el("vgTenantSelfBody")?.classList.add("hidden");
+      el("vgTenantModal")?.classList.remove("hidden");
+      refreshTenantListForUnit();
+    });
+
+    el("vgCreateTenantLinkBtn")?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      try {
+        const curUid = el("vgHostUnitSelect")?.value || state.unitId || "5-1";
+        const u = applyWsParam(new URL("/api/tenant/create", window.location.origin));
+        const r = await fetch(u.toString(), {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            unit_id: curUid,
+            valid_days: parseInt(el("vgTenantDaysSelect")?.value || "180", 10),
+            max_plates: parseInt(el("vgTenantMaxPlatesSelect")?.value || "1", 10),
+          }),
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) {
+          showToast(d.error || "生成租客授权失败");
+          return;
+        }
+        const td = d.delegation;
+        const shareU = applyWsParam(new URL(window.location.pathname || "/", window.location.origin));
+        shareU.searchParams.set("tenant", td.tenant_token);
+        await refreshTenantListForUnit();
+        copyToClipboard(
+          `【${td.unit_name} · 租客日常寻位与通行授权】\n打开即可使用本单元实时寻位播报、一键发外卖闪送寻楼卡与短时访客码：${shareU.toString()}`,
+          "✅ 已生成并复制租客专属链接，可直接微信发给租客"
+        );
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    el("vgTenantListWrap")?.addEventListener("click", async (ev) => {
+      const cpBtn = ev.target.closest("[data-copy-tenant]");
+      if (cpBtn) {
+        copyToClipboard(cpBtn.getAttribute("data-copy-tenant") || "", "✅ 已复制租客专属授权链接");
+        return;
+      }
+      const rvBtn = ev.target.closest("[data-revoke-tid]");
+      if (rvBtn) {
+        rvBtn.disabled = true;
+        const u = applyWsParam(new URL("/api/tenant/revoke", window.location.origin));
+        await fetch(u.toString(), {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ delegation_id: rvBtn.getAttribute("data-revoke-tid") }),
+        }).catch(() => {});
+        await refreshTenantListForUnit();
+        showToast("✅ 已秒级收回该租客权限（其发出的在途码已同步失效）");
+      }
+    });
+
+    el("vgOpenTenantSelfBtn")?.addEventListener("click", () => {
+      el("vgTenantModalTitle").textContent = "🔑 登记租客本人车牌与挪车电话";
+      el("vgTenantHostBody")?.classList.add("hidden");
+      el("vgTenantSelfBody")?.classList.remove("hidden");
+      el("vgTenantModal")?.classList.remove("hidden");
+    });
+
+    el("vgSaveTenantSelfBtn")?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      try {
+        const u = applyWsParam(new URL("/api/tenant/update-self", window.location.origin));
+        const r = await fetch(u.toString(), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tenant_token: activeTenantToken,
+            plate_number: el("vgTenantSelfPlateInp")?.value?.trim() || "",
+            tenant_phone: el("vgTenantSelfPhoneInp")?.value?.trim() || "",
+          }),
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) {
+          showToast(d.error || "保存失败");
+          return;
+        }
+        activeTenantInfo = d.tenant;
+        el("vgTenantMeta").textContent = `有效期余 ${d.tenant.remaining_days} 天${
+          d.tenant.plates?.length ? ` · 已绑 ${d.tenant.plates.join(",")}` : ""
+        }`;
+        closeTenantModal();
+        showToast("✅ 已保存登记，院内挪车将优先直联您本人");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    const activateTenantModeIfPresent = async () => {
+      if (!activeTenantToken) return;
+      const u = applyWsParam(new URL("/api/tenant/info", window.location.origin));
+      u.searchParams.set("tenant_token", activeTenantToken);
+      const r = await fetch(u.toString());
+      const d = await r.json();
+      if (!r.ok || !d.ok) {
+        showToast(d.error || "租客授权链接已失效");
+        activeTenantToken = "";
+        return;
+      }
+      activeTenantInfo = d.tenant;
+      state.unitId = d.tenant.unit_id;
+      localStorage.setItem(LS_UNIT, state.unitId);
+      el("vgTenantBanner")?.classList.remove("hidden");
+      el("vgTenantTitle").textContent = `🔑 ${d.tenant.unit_name} · 租客专享工作台`;
+      el("vgTenantMeta").textContent = `授权余 ${d.tenant.remaining_days} 天${
+        d.tenant.plates?.length ? ` · 已登记车牌 ${d.tenant.plates.join(",")}` : " · 支持寻位、外卖寻楼码与短时访客码"
+      }`;
+      // Lock unit selectors to delegated unit & hide landlord-only actions
+      if (el("vgUnitSelect")) {
+        el("vgUnitSelect").innerHTML = `<option value="${escHtmlAd(d.tenant.unit_id)}">🏠 ${escHtmlAd(d.tenant.unit_name)}</option>`;
+        el("vgUnitSelect").disabled = true;
+      }
+      if (el("vgHostUnitSelect")) {
+        el("vgHostUnitSelect").innerHTML = `<option value="${escHtmlAd(d.tenant.unit_id)}">${escHtmlAd(d.tenant.unit_name)}</option>`;
+        el("vgHostUnitSelect").disabled = true;
+      }
+      el("vgOpenTenantSheetBtn")?.classList.add("hidden");
+      if (!d.tenant.allow_long_pass) {
+        el("vgKindFamilyLongBtn")?.classList.add("hidden");
+      }
+    };
+
+    // Auto-route if opened via visitor invite link (`?visit=...`), `?tenant=...`, or `?role=guard`
+    if (activeTenantToken) {
+      activateTenantModeIfPresent();
+    }
     if (activeInviteToken) {
       switchPage("visitor");
       switchVisitorSubRole("guest");

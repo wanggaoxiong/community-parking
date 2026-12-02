@@ -9633,6 +9633,187 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 s.shutdown()
                 s.server_close()
 
+    def test_prod_council_round5_courier_wayfinding_tenant_delegation_gate_cameras_and_siri_shutter_ui(self) -> None:
+        """Round-5 permanent regression gates: Siri recording pill, courier sanitized wayfinding, tenant RBAC & gate-only cameras."""
+        from app.visitor_pass import extract_code_or_plate_from_speech, normalize_cn_plate
+        from app.security_shield import auth_shield
+
+        # 1) Punctuation scrubbing (`9029。` -> `9029`) & zero hallucinated plate when no CN province char exists
+        c_punc, p_empty = extract_code_or_plate_from_speech("9029。")
+        self.assertEqual(c_punc, "9029")
+        self.assertEqual(p_empty, "")
+        self.assertEqual(normalize_cn_plate("今天2A3Q7成九会临时过来。"), "")
+
+        auth_shield.reset_all()
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace(
+            "default",
+            {"patrol_token": "guard_r5_999", "arrival_lat": 30.5812, "arrival_lon": 114.3055, "arrival_radius_m": 250},
+        )
+
+        adm_srv = create_http_server("127.0.0.1", 0, ctx)
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        v_port = voice_srv.server_address[1]
+        m_port = mob_srv.server_address[1]
+
+        try:
+            # 2) Spoken courier invite parsing (`外卖闪送`) + Courier `pedestrian_only` wayfinding (`0` stalls leaked)
+            req_sp = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/parse-speech",
+                data=json.dumps({"text": "帮我发一个5栋1单元的外卖闪送码"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_sp, timeout=5) as rsp:
+                sp_parsed = json.loads(rsp.read().decode("utf-8"))
+            self.assertEqual(sp_parsed["pass_kind"], "courier")
+            self.assertEqual(sp_parsed["duration_key"], "45m")
+            self.assertEqual(sp_parsed["plate_number"], "")
+
+            req_cour = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=json.dumps({"unit_id": "5-1", "pass_kind": "courier", "duration_key": "45m"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_cour, timeout=5) as rc:
+                cour_pass = json.loads(rc.read().decode("utf-8"))["pass"]
+            self.assertTrue(cour_pass["pedestrian_only"])
+
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/visitor/invite?invite_token={cour_pass['invite_token']}", timeout=5
+            ) as r_ci:
+                cour_inv = json.loads(r_ci.read().decode("utf-8"))
+            wf = cour_inv["wayfinding"]
+            self.assertTrue(wf["ok"])
+            self.assertTrue(wf["pedestrian_only"])
+            self.assertEqual(wf["spots"], [])  # Strictly zero stall polygons exposed to couriers!
+            self.assertTrue(len(wf["path_points"]) >= 2)
+            self.assertTrue(any(k in wf["headline_turn"] for k in ("左转", "右转", "直达")))
+
+            # Tap-to-relocate (`origin_x=72, origin_y=30`) updates origin and route dynamically
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/visitor/wayfinding?invite_token={cour_pass['invite_token']}&origin_x=72&origin_y=30",
+                timeout=5,
+            ) as r_reloc:
+                wf_reloc = json.loads(r_reloc.read().decode("utf-8"))
+            self.assertAlmostEqual(wf_reloc["origin"]["x"], 72.0, delta=0.5)
+
+            # Motor-vehicle barrier admission (`bind_plate` / `plate_ocr`) MUST be blocked on `courier` pass!
+            req_cour_car = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/patrol/verify-visitor",
+                data=json.dumps(
+                    {"query": cour_pass["pass_code"], "bind_plate": "鄂A88990", "confirm_admit": True, "method": "snap_bind"}
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Parking-Token": "guard_r5_999"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_ped:
+                urllib.request.urlopen(req_cour_car, timeout=5)
+            self.assertEqual(cm_ped.exception.code, 400)
+
+            # 3) Landlord-to-Tenant Scoped Delegation (`L2` Unit-Isolated + Move-Car Phone + 0ms Cascade Revoke)
+            req_td = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/tenant/create",
+                data=json.dumps({"unit_id": "5-1", "valid_days": 90, "max_plates": 1}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_td, timeout=5) as rtd:
+                td_rec = json.loads(rtd.read().decode("utf-8"))["delegation"]
+            ttok = td_rec["tenant_token"]
+
+            req_tself = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/tenant/update-self",
+                data=json.dumps({"tenant_token": ttok, "plate_number": "粤B77889", "tenant_phone": "13911112222"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_tself, timeout=5) as rts:
+                self.assertTrue(json.loads(rts.read().decode("utf-8"))["ok"])
+
+            # Patrol move-car lookup finds tenant's phone directly!
+            t_lookup = ctx.visitor_passes.lookup_plate_for_move_car("粤B77889")
+            self.assertTrue(t_lookup["found"])
+            self.assertEqual(t_lookup["matches"][0]["visitor_phone"], "13911112222")
+
+            # Tenant can issue short_visit for own unit `5-1`, but gets 403 for other unit `3-1` or `family_long`!
+            req_t_ok = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=json.dumps({"unit_id": "5-1", "pass_kind": "short_visit", "tenant_token": ttok}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_t_ok, timeout=5) as rtok:
+                t_issued_pass = json.loads(rtok.read().decode("utf-8"))["pass"]
+
+            for bad_body in (
+                {"unit_id": "3-1", "pass_kind": "short_visit", "tenant_token": ttok},
+                {"unit_id": "5-1", "pass_kind": "family_long", "duration_key": "30d", "tenant_token": ttok},
+            ):
+                req_bad = urllib.request.Request(
+                    f"http://127.0.0.1:{v_port}/api/visitor/create",
+                    data=json.dumps(bad_body).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as cm_forbid:
+                    urllib.request.urlopen(req_bad, timeout=5)
+                self.assertEqual(cm_forbid.exception.code, 403)
+
+            # Landlord 1-click revoke cascades to tenant's issued passes in 0ms!
+            req_trev = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/tenant/revoke",
+                data=json.dumps({"delegation_id": td_rec["delegation_id"]}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_trev, timeout=5) as rtr:
+                self.assertTrue(json.loads(rtr.read().decode("utf-8"))["ok"])
+            self.assertEqual(ctx.visitor_passes.get_by_invite_token(t_issued_pass["invite_token"])["status"], "REVOKED")
+
+            # 4) Gate-Only Camera Separation + Arrival Geofence Status
+            req_pov1 = urllib.request.Request(
+                f"http://127.0.0.1:{m_port}/api/patrol/overview",
+                headers={"X-Parking-Token": "guard_r5_999"},
+            )
+            with urllib.request.urlopen(req_pov1, timeout=5) as rp1:
+                pov1 = json.loads(rp1.read().decode("utf-8"))
+            # Default overhead yard cameras MUST NOT appear in `gate_cameras`!
+            self.assertEqual(pov1["inspection_board"]["gate_cameras"], [])
+
+            ctx.db.save_camera_ingest_config("CAM_SOUTH_01", {"camera_role": "gate_entry", "entry_gate_id": "south"})
+            with urllib.request.urlopen(req_pov1, timeout=5) as rp2:
+                pov2 = json.loads(rp2.read().decode("utf-8"))
+            gate_cids = [c["camera_id"] for c in pov2["inspection_board"]["gate_cameras"]]
+            self.assertEqual(gate_cids, ["CAM_SOUTH_01"])
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{v_port}/api/voice/status", timeout=5) as r_st:
+                st_data = json.loads(r_st.read().decode("utf-8"))
+            self.assertAlmostEqual(st_data["arrival_lat"], 30.5812, places=3)
+            self.assertAlmostEqual(st_data["arrival_lon"], 114.3055, places=3)
+
+            # 5) Static Apple HIG / Figma UI checks
+            root_dir = Path(__file__).resolve().parents[1]
+            v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+            v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+            i_html = (root_dir / "static" / "index.html").read_text(encoding="utf-8")
+            self.assertIn("vgShutterModal", v_html)
+            self.assertIn("vgWayfindingCard", v_html)
+            self.assertIn("vgTenantModal", v_html)
+            self.assertIn("bindSiriVoicePill", v_js)
+            self.assertIn("camCfgRoleSelect", i_html)
+        finally:
+            reg.update_workspace("default", {"clear_patrol_token": True, "arrival_lat": None, "arrival_lon": None})
+            auth_shield.reset_all()
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

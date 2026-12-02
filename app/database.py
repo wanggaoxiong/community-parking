@@ -992,6 +992,25 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_vp_ws_token ON visitor_passes(workspace_id, invite_token);
                 CREATE INDEX IF NOT EXISTS idx_vp_ws_plate ON visitor_passes(workspace_id, plate_number);
 
+                CREATE TABLE IF NOT EXISTS tenant_delegations (
+                    delegation_id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    tenant_token TEXT NOT NULL,
+                    unit_id TEXT NOT NULL,
+                    unit_name TEXT NOT NULL DEFAULT '',
+                    tenant_label TEXT NOT NULL DEFAULT '本户租客',
+                    tenant_phone TEXT NOT NULL DEFAULT '',
+                    plates_json TEXT NOT NULL DEFAULT '[]',
+                    max_plates INTEGER NOT NULL DEFAULT 1,
+                    allow_long_pass INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'ACTIVE',
+                    created_at REAL NOT NULL,
+                    valid_until REAL NOT NULL,
+                    revoked_at REAL
+                );
+                CREATE INDEX IF NOT EXISTS idx_td_ws_token ON tenant_delegations(workspace_id, tenant_token);
+                CREATE INDEX IF NOT EXISTS idx_td_ws_unit ON tenant_delegations(workspace_id, unit_id);
+
                 CREATE TABLE IF NOT EXISTS ad_settings (
                     setting_key TEXT PRIMARY KEY,
                     value_json TEXT NOT NULL DEFAULT '{}',
@@ -1268,6 +1287,10 @@ class Database:
             conn.execute("UPDATE ad_campaigns SET unit_price_fen = CAST(ROUND(unit_price * 100.0) AS INTEGER)")
         if "daily_budget_fen" not in ad_camp_cols:
             conn.execute("ALTER TABLE ad_campaigns ADD COLUMN daily_budget_fen INTEGER NOT NULL DEFAULT 0")
+
+        vp_cols = {r["name"] for r in conn.execute("PRAGMA table_info(visitor_passes)").fetchall()}
+        if vp_cols and "delegated_by_id" not in vp_cols:
+            conn.execute("ALTER TABLE visitor_passes ADD COLUMN delegated_by_id TEXT NOT NULL DEFAULT ''")
 
     def _seed_if_empty(self) -> None:
         with self._lock, self._connect() as conn:

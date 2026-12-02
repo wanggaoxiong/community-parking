@@ -2538,7 +2538,24 @@
 
           <div class="field-grid-2">
             <div class="field">
-              <label for="camCfgBindGroupSelect">绑定 2F 态势平面图车位组（强烈推荐）</label>
+              <label for="camCfgRoleSelect">机位职能角色（门岗相机 vs 院内俯拍车位机）</label>
+              <select id="camCfgRoleSelect">
+                <option value="yard_stall" selected>🅿️ 院内车位俯拍/巡检机（默认 · 不出现在门岗识牌列表）</option>
+                <option value="gate_entry">🚧 门岗入口识牌机（供门岗一键调用抓拍核验放行）</option>
+                <option value="both">🔄 门岗入口 + 顺带车位巡检</option>
+              </select>
+            </div>
+            <div class="field" id="camCfgEntryGateWrap">
+              <label for="camCfgEntryGateSelect">所属大门入口（多入口岗亭精准匹配）</label>
+              <select id="camCfgEntryGateSelect">
+                <option value="">自动 / 通用入口</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field-grid-2">
+            <div class="field">
+              <label for="camCfgBindGroupSelect">绑定 2F 态势平面图车位组（院内车位机推荐）</label>
               <select id="camCfgBindGroupSelect"></select>
               <span class="field-caption">选择平面图上「待绑定」或已有车位带（如 <code>5BV7</code>、<code>10BH2</code>），自动继承车位数与片区。</span>
             </div>
@@ -2732,8 +2749,12 @@
               <input type="text" id="wsAdminTokenInput" style="-webkit-text-security:disc;" placeholder="可选独立后台管理口令" autocomplete="off" spellcheck="false" />
             </div>
             <div class="field">
-              <label for="wsArrivalPlaceInput">到达自动播报地标（选填）</label>
+              <label for="wsArrivalPlaceInput">到达自动播报大门地标（选填）</label>
               <input type="text" id="wsArrivalPlaceInput" placeholder="如：阳光花园东门 / 万科中心南门" />
+            </div>
+            <div class="field">
+              <label for="wsArrivalCoordsInput">大门经纬度（供 Web 车载近门250m自动播报，选填）</label>
+              <input type="text" id="wsArrivalCoordsInput" placeholder="格式：纬度, 经度（如 30.5812, 114.3055）" />
             </div>
           </div>
 

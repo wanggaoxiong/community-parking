@@ -1273,6 +1273,8 @@ class Database:
             ("door_x", "REAL"),
             ("door_y", "REAL"),
             ("door_custom", "INTEGER NOT NULL DEFAULT 0"),
+            ("door_lat", "REAL"),
+            ("door_lon", "REAL"),
         ):
             if col_name not in unit_cols:
                 conn.execute(f"ALTER TABLE units ADD COLUMN {col_name} {col_def}")
@@ -6628,25 +6630,30 @@ class Database:
                     else:
                         dx, dy, d_custom = None, None, 0
 
+                    raw_dlat = up.get("door_lat") if "door_lat" in up else (cur_u.get("door_lat") if cur_u else None)
+                    raw_dlon = up.get("door_lon") if "door_lon" in up else (cur_u.get("door_lon") if cur_u else None)
+                    d_lat = float(raw_dlat) if raw_dlat not in (None, "") else None
+                    d_lon = float(raw_dlon) if raw_dlon not in (None, "") else None
+
                     if cur_u and not replace_units:
                         conn.execute(
                             """
                             UPDATE units
                             SET name = ?, default_gate = ?, map_x = ?, map_y = ?, map_w = ?, map_h = ?,
-                                door_x = ?, door_y = ?, door_custom = ?
+                                door_x = ?, door_y = ?, door_custom = ?, door_lat = ?, door_lon = ?
                             WHERE unit_id = ?
                             """,
-                            (uname, ugate, ux, uy, uw, uh, dx, dy, d_custom, uid),
+                            (uname, ugate, ux, uy, uw, uh, dx, dy, d_custom, d_lat, d_lon, uid),
                         )
                     else:
                         conn.execute(
                             """
                             INSERT OR REPLACE INTO units (
                                 unit_id, name, default_gate, map_x, map_y, map_w, map_h,
-                                door_x, door_y, door_custom
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                door_x, door_y, door_custom, door_lat, door_lon
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
-                            (uid, uname, ugate, ux, uy, uw, uh, dx, dy, d_custom),
+                            (uid, uname, ugate, ux, uy, uw, uh, dx, dy, d_custom, d_lat, d_lon),
                         )
 
         if topology_patch or span_meters is not None:

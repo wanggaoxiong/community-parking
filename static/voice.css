@@ -2392,3 +2392,80 @@ body {
   transform: scale(0.92);
 }
 
+/* ==================== Round-6 Inline Speech Edit, Province Quick Chips, GPS Locate & Guest Isolation ==================== */
+.vg-speech-edit-row {
+  margin-top: 8px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.vg-speech-edit-row .vg-input {
+  flex: 1;
+  background: var(--card);
+}
+
+.vg-prov-quick-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.vg-prov-quick-bar.hidden {
+  display: none !important;
+}
+
+.vg-prov-chip {
+  height: 24px;
+  min-width: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.vg-prov-chip:hover,
+.vg-prov-chip.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.vg-wf-speak-pill {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.36);
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.vg-wf-locate-btn {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 113, 227, 0.32);
+  background: rgba(255, 255, 255, 0.94);
+  color: #0071e3;
+  font-size: 11.5px;
+  font-weight: 800;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.15);
+  cursor: pointer;
+}
+
+.vg-page-tabs.is-two-tabs {
+  grid-template-columns: repeat(2, 1fr);
+}
+

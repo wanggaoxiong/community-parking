@@ -136,6 +136,74 @@ def _calibrate_spoken_alnum(raw: str) -> str:
     return s.translate(_CN_DIGIT_MAP)
 
 
+_PROVINCE_HOMOPHONE_MAP = (
+    ("饿", "鄂"), ("恶", "鄂"), ("鳄", "鄂"),
+    ("月", "粤"), ("越", "粤"), ("乐", "粤"),
+    ("护", "沪"), ("户", "沪"), ("胡", "沪"),
+    ("金", "京"), ("精", "京"),
+    ("玉", "豫"), ("雨", "豫"), ("鱼", "豫"),
+    ("穿", "川"),
+    ("书", "苏"), ("叔", "苏"),
+    ("这", "浙"), ("哲", "浙"),
+    ("路", "鲁"), ("鹿", "鲁"), ("陆", "鲁"),
+    ("香", "湘"), ("乡", "湘"),
+    ("晚", "皖"), ("碗", "皖"),
+    ("敏", "闽"),
+    ("干", "赣"),
+    ("于", "渝"),
+    ("闪", "陕"),
+    ("记", "冀"), ("季", "冀"),
+    ("斤", "津"),
+    ("聊", "辽"),
+    ("急", "吉"),
+    ("嘿", "黑"),
+    ("柜", "贵"),
+)
+_RE_TAIL_NO_PROV = re.compile(r"([A-HJ-NP-Z][A-HJ-NP-Z0-9]{5,6})")
+
+
+def calibrate_plate_from_speech_context(raw: str, has_plate_keyword: bool = False, default_prov: str = "鄂") -> Tuple[str, str, bool]:
+    """
+    Smart Chinese speech plate calibrator:
+    Returns `(full_plate, tail_candidate, uncertain_province)`.
+    Handles browser ASR homophones such as `'车牌号是2A17345' -> ('鄂A17345', 'A17345', True)`,
+    `'月BD12345' -> ('粤BD12345', 'BD12345', True)`, while blocking random non-plate strings like `'2A3Q7'`.
+    """
+    s0 = str(raw or "").strip()
+    if not s0:
+        return "", "", False
+    direct = normalize_cn_plate(s0)
+    if direct:
+        return direct, direct[1:], False
+
+    # 1) Try spoken Chinese province homophone right before `[A-Z][A-Z0-9]{5,6}`
+    s_clean = re.sub(r"[\s·•\-_.,，。！？、!?:：;；]+", "", _calibrate_spoken_alnum(s0))
+    for homo_ch, real_prov in _PROVINCE_HOMOPHONE_MAP:
+        m_h = re.search(rf"{homo_ch}([A-Za-z][A-Za-z0-9]{{5,6}})", s_clean)
+        if m_h:
+            tail = m_h.group(1).upper()
+            cand = f"{real_prov}{tail}"
+            if _RE_STRICT_PLATE.match(cand):
+                return cand, tail, True
+
+    # 2) Browser ASR frequently transcribes Mandarin `鄂 (è)` as `2` or `二` (e.g. `2A17345`! Must have 6~7 chars after `2`!)
+    has_kw = has_plate_keyword or any(k in s0 for k in ("车牌", "牌照", "号是", "车号", "来访", "开"))
+    if has_kw:
+        m_2prov = re.search(r"(?:车牌|牌照|号是|车号|是)?[2二]([A-HJ-NP-Za-hj-np-z][A-HJ-NP-Za-hj-np-z0-9]{5,6})", s_clean)
+        if m_2prov:
+            tail2 = m_2prov.group(1).upper()
+            cand2 = f"{default_prov}{tail2}"
+            if _RE_STRICT_PLATE.match(cand2):
+                return cand2, tail2, True
+
+        # 3) Tail without province (e.g. `车牌是A17345`) -> expose tail candidate for 1-tap province pill completion!
+        m_tail = _RE_TAIL_NO_PROV.search(s_clean.upper())
+        if m_tail:
+            return "", m_tail.group(1), True
+
+    return "", "", False
+
+
 def normalize_cn_plate(raw: str) -> str:
     """Normalize Chinese 7-char / 8-char NEV license plate (requires real CN province char)."""
     raw_s = str(raw or "").strip()
@@ -197,17 +265,18 @@ def extract_code_or_plate_from_speech(raw_query: str) -> Tuple[str, str]:
 def parse_spoken_visitor_invite(raw_speech: str, units: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     Deterministic `<0.5ms` `¥0` parser for host resident 1-sentence voice invitation:
-    e.g. `'明天下午鄂A88990来5栋1单元探亲住7天'` or `'爸妈粤BD12345来3号楼常住一个月'`
+    e.g. `'明天下午鄂A88990来5栋1单元探亲住7天'` or `'今天下午朋友过来访车牌号是2A17345'`
     """
     raw = str(raw_speech or "").strip()
     cal = _calibrate_spoken_alnum(raw)
-    plate = normalize_cn_plate(raw)
+    plate, tail_cand, uncertain_prov = calibrate_plate_from_speech_context(raw)
 
-    # Remove the extracted plate digits before matching building/unit numbers!
+    # Remove the extracted plate / tail digits before matching building/unit numbers!
     text_no_plate = cal
-    if plate:
+    if plate or tail_cand:
+        rem_tok = (plate or tail_cand)[-5:]
         for ch in (raw, cal):
-            text_no_plate = re.sub(re.escape(plate[-4:]), " ", text_no_plate, flags=re.IGNORECASE)
+            text_no_plate = re.sub(re.escape(rem_tok), " ", text_no_plate, flags=re.IGNORECASE)
 
     matched_unit_id = ""
     m_bu = re.search(r"([A-Za-z0-9]{1,3})\s*(?:号楼|栋|幢|座)\s*(?:(\d{1,2})\s*单元)?", text_no_plate)
@@ -262,6 +331,8 @@ def parse_spoken_visitor_invite(raw_speech: str, units: List[Dict[str, Any]]) ->
         "raw_speech": raw,
         "unit_id": matched_unit_id,
         "plate_number": plate,
+        "plate_tail_candidate": tail_cand,
+        "plate_uncertain_province": uncertain_prov,
         "pass_kind": pass_kind,
         "duration_key": duration_key,
         "note": note,
@@ -356,6 +427,155 @@ def build_auto_inspection_board(ctx: Any) -> Dict[str, Any]:
         },
         "zones": zone_cards,
         "gate_cameras": gate_cams,
+    }
+
+
+def solve_gps_to_floorplan_xy(
+    user_lat: float,
+    user_lon: float,
+    accuracy_m: float,
+    smap: Dict[str, Any],
+    units: List[Dict[str, Any]],
+    ws_prof: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Multi-Anchor Gate + Unit Door GPS-to-Floorplan Affine/Similarity Solver + Road Snap:
+    - Collects all geo-anchored gates `(lat, lon -> x, y)` and unit doors `(door_lat, door_lon -> door_x, door_y)`.
+    - With >=2 anchors: solves exact 4-DOF Least-Squares Similarity Transform (rotation + scale + translation).
+    - With 1 anchor: uses span_meters local East/North projection.
+    - Snaps estimated `(x, y)` onto nearest walkable road/footpath so blue dot never floats on roofs!
+    """
+    from app.database import build_road_walk_graph, resolve_unit_door_xy
+
+    topo = smap.get("topology") or {}
+    aspect = max(0.45, min(2.6, float(smap.get("aspect_ratio") or 1.45)))
+    span_m = max(60.0, min(600.0, float((smap.get("meta") or {}).get("span_meters") or 185.0)))
+    gates = topo.get("gates") or []
+
+    anchors: List[Tuple[float, float, float, float, str]] = []
+    for g in gates:
+        if g.get("lat") not in (None, "") and g.get("lon") not in (None, ""):
+            try:
+                anchors.append((float(g["lat"]), float(g["lon"]), float(g.get("x", 47.0)), float(g.get("y", 96.5)), str(g.get("name") or "入口")))
+            except (TypeError, ValueError):
+                pass
+    for u in units or []:
+        if u.get("door_lat") not in (None, "") and u.get("door_lon") not in (None, ""):
+            try:
+                dx, dy = resolve_unit_door_xy(u, topo)
+                anchors.append((float(u["door_lat"]), float(u["door_lon"]), dx, dy, str(u.get("name") or u["unit_id"])))
+            except (TypeError, ValueError):
+                pass
+
+    # Fallback to workspace arrival_lat/lon on primary gate if no explicit per-node anchors yet
+    if not anchors and ws_prof and ws_prof.get("arrival_lat") is not None and ws_prof.get("arrival_lon") is not None:
+        g0 = gates[0] if gates else {"x": 47.0, "y": 96.5, "name": "小区大门"}
+        anchors.append((float(ws_prof["arrival_lat"]), float(ws_prof["arrival_lon"]), float(g0.get("x", 47.0)), float(g0.get("y", 96.5)), str(g0.get("name") or "大门")))
+
+    if not anchors:
+        return {
+            "ok": False,
+            "reason": "no_geo_anchors",
+            "message": "本小区暂未标定大门/单元经纬度，请直接轻触下方大门按钮或图上身边楼号校准位置",
+        }
+
+    lat0, lon0 = anchors[0][0], anchors[0][1]
+    cos_lat = math.cos(math.radians(lat0))
+    to_en_m = lambda la, lo: ((lo - lon0) * 111320.0 * cos_lat, (la - lat0) * 110540.0)
+
+    u_e, u_n = to_en_m(user_lat, user_lon)
+    min_dist_m = min(math.hypot(u_e - to_en_m(a[0], a[1])[0], u_n - to_en_m(a[0], a[1])[1]) for a in anchors)
+    if min_dist_m > 320.0:
+        return {
+            "ok": False,
+            "outside_compound": True,
+            "distance_to_gate_m": int(round(min_dist_m)),
+            "message": f"📍 您当前还在小区外（距最近入口约 {int(round(min_dist_m))}m），请先导航至大门",
+        }
+
+    # Map percentage to local metric plane `(mx_m, my_m)` where +y is downward
+    m_per_x = span_m / 100.0
+    m_per_y = (span_m / aspect) / 100.0
+    if len(anchors) >= 2:
+        # 4-DOF Least-Squares Similarity Fit: `[E, N] -> [X_map_m, Y_map_m]` (note Y_map_m is inverted vs North!)
+        en_pts = [to_en_m(a[0], a[1]) for a in anchors]
+        # Reflect North (`-N`) so `(E, -N)` and `(X_map_m, Y_map_m)` share right-handed orientation!
+        src_pts = [(e, -n) for (e, n) in en_pts]
+        dst_pts = [(a[2] * m_per_x, a[3] * m_per_y) for a in anchors]
+        sc_x = sum(p[0] for p in src_pts) / len(src_pts)
+        sc_y = sum(p[1] for p in src_pts) / len(src_pts)
+        dc_x = sum(p[0] for p in dst_pts) / len(dst_pts)
+        dc_y = sum(p[1] for p in dst_pts) / len(dst_pts)
+        num_a = 0.0
+        num_b = 0.0
+        den = 0.0
+        for (sx, sy), (dx_p, dy_p) in zip(src_pts, dst_pts):
+            dsx, dsy = sx - sc_x, sy - sc_y
+            ddx, ddy = dx_p - dc_x, dy_p - dc_y
+            num_a += dsx * ddx + dsy * ddy
+            num_b += dsx * ddy - dsy * ddx
+            den += dsx * dsx + dsy * dsy
+        if den > 1.0:
+            a_coef = num_a / den
+            b_coef = num_b / den
+            # Clamp implausible scale distortion (`0.4x .. 2.5x`)
+            scale_est = math.hypot(a_coef, b_coef)
+            if scale_est < 0.4 or scale_est > 2.5:
+                a_coef = a_coef / max(1e-6, scale_est)
+                b_coef = b_coef / max(1e-6, scale_est)
+            ux_s, uy_s = u_e - sc_x, (-u_n) - sc_y
+            est_mx = dc_x + a_coef * ux_s - b_coef * uy_s
+            est_my = dc_y + b_coef * ux_s + a_coef * uy_s
+            raw_x = est_mx / m_per_x
+            raw_y = est_my / m_per_y
+        else:
+            raw_x = anchors[0][2] + (u_e / m_per_x)
+            raw_y = anchors[0][3] - (u_n / m_per_y)
+    else:
+        raw_x = anchors[0][2] + (u_e / m_per_x)
+        raw_y = anchors[0][3] - (u_n / m_per_y)
+
+    clamped_x = max(2.0, min(98.0, raw_x))
+    clamped_y = max(2.0, min(98.0, raw_y))
+
+    # Snap onto nearest walkable road / footpath edge so blue dot stays on real paths!
+    rg = build_road_walk_graph(smap)
+    nodes_map = rg["nodes_map"]
+    edges = rg.get("edges") or []
+    snap_x, snap_y = clamped_x, clamped_y
+    if edges and len(nodes_map) >= 2:
+        best_d = 1e9
+        for u_i, v_i, _kind in edges:
+            ax, ay = nodes_map[u_i]
+            bx, by = nodes_map[v_i]
+            vx, vy = bx - ax, by - ay
+            l2 = vx * vx + vy * vy
+            t = 0.0 if l2 <= 1e-9 else max(0.0, min(1.0, ((clamped_x - ax) * vx + (clamped_y - ay) * vy) / l2))
+            px_c, py_c = ax + t * vx, ay + t * vy
+            dm = math.hypot((clamped_x - px_c) * m_per_x, (clamped_y - py_c) * m_per_y)
+            if dm < best_d:
+                best_d = dm
+                snap_x, snap_y = px_c, py_c
+
+    # Identify closest building landmark for human reassurance
+    near_lbl = "院内通道"
+    best_bd = 1e9
+    for u in units or []:
+        bd = math.hypot((snap_x - float(u.get("map_x") or 50)) * m_per_x, (snap_y - float(u.get("map_y") or 50)) * m_per_y)
+        if bd < best_bd:
+            best_bd = bd
+            near_lbl = f"靠近{str(u['unit_id']).split('-')[0]}号楼"
+
+    acc_clean = max(5.0, min(80.0, float(accuracy_m or 15.0)))
+    return {
+        "ok": True,
+        "x": round(snap_x, 2),
+        "y": round(snap_y, 2),
+        "accuracy_m": round(acc_clean, 1),
+        "accuracy_pct_r": round((acc_clean / span_m) * 100.0, 2),
+        "anchor_count": len(anchors),
+        "landmark_label": near_lbl,
+        "low_signal": acc_clean > 28.0,
     }
 
 
@@ -1599,8 +1819,29 @@ def try_handle_visitor_and_inspection_http(
 
             ox_raw = (qs.get("origin_x") or [""])[0].strip()
             oy_raw = (qs.get("origin_y") or [""])[0].strip()
+            ulat_raw = (qs.get("user_lat") or [""])[0].strip()
+            ulon_raw = (qs.get("user_lon") or [""])[0].strip()
+            uacc_raw = (qs.get("accuracy_m") or ["15"])[0].strip()
             orig_xy: Optional[Tuple[float, float]] = None
-            if ox_raw and oy_raw:
+            gps_meta: Optional[Dict[str, Any]] = None
+
+            if ulat_raw and ulon_raw:
+                smap_g = ctx.db.get_site_map(include_backdrop=False)
+                ws_prof_g = ctx.get_public_workspace_profile(include_templates=False)
+                gps_sol = solve_gps_to_floorplan_xy(
+                    float(ulat_raw),
+                    float(ulon_raw),
+                    float(uacc_raw or 15.0),
+                    smap_g,
+                    ctx.db.list_units(),
+                    ws_prof_g,
+                )
+                if not gps_sol.get("ok"):
+                    handler._send_json(gps_sol, 200)
+                    return True
+                orig_xy = (gps_sol["x"], gps_sol["y"])
+                gps_meta = gps_sol
+            elif ox_raw and oy_raw:
                 try:
                     orig_xy = (float(ox_raw), float(oy_raw))
                 except ValueError:
@@ -1613,6 +1854,10 @@ def try_handle_visitor_and_inspection_http(
                 origin_xy=orig_xy,
                 pedestrian_only=ped_only,
             )
+            if gps_meta:
+                wf["origin"]["label"] = gps_meta["landmark_label"]
+                wf["gps_location"] = gps_meta
+                wf["summary_instruction"] = f"📍 {gps_meta['landmark_label']}出发 · " + wf["summary_instruction"].split("，", 1)[-1]
             handler._send_json(wf)
             return True
 

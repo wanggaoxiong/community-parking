@@ -323,10 +323,20 @@
           <div class="vg-voice-fill-card">
             <div class="vg-voice-fill-main">
               <div>
-                <strong>🎤 语音一句话智能填单（回填后可微调）</strong>
-                <p id="vgHostSpeechDemoHint">例：“发个5栋外卖闪送码” 或 “今天鄂A88990来5栋探亲”</p>
+                <strong>🎤 语音或一句话智能填单（识别后可直接改字重解）</strong>
+                <p id="vgHostSpeechDemoHint">例：“今天鄂A88990来5栋探亲” 或 “发个5栋外卖闪送码”</p>
               </div>
               <button type="button" id="vgHostVoiceFillBtn" class="vg-voice-pill">🎤 说话填单</button>
+            </div>
+            <div class="vg-speech-edit-row" id="vgHostSpeechEditRow">
+              <input
+                id="vgHostSpeechEditInput"
+                type="text"
+                class="vg-input vg-input-sm"
+                maxlength="96"
+                placeholder="识别文字会显示在此，可直接修改错别字（如把 2A 改为 鄂A）或手输一句话…"
+              />
+              <button type="button" id="vgReparseSpeechBtn" class="vg-btn vg-btn-soft vg-btn-sm">↻ 解析回填</button>
             </div>
             <div id="vgHostVoiceEcho" class="vg-voice-echo hidden"></div>
           </div>
@@ -362,6 +372,17 @@
             <div class="vg-field-box" id="vgFieldHostPlate">
               <label id="vgHostPlateLabel" for="vgHostPrePlateInput">访客车牌（选填）</label>
               <input id="vgHostPrePlateInput" type="text" class="vg-input vg-input-sm" maxlength="12" placeholder="如 鄂A88990（也可访客自填）" />
+              <div id="vgProvinceQuickBar" class="vg-prov-quick-bar hidden" aria-label="快捷切换车牌省份简称">
+                <button type="button" class="vg-prov-chip" data-prov="鄂">鄂</button>
+                <button type="button" class="vg-prov-chip" data-prov="粤">粤</button>
+                <button type="button" class="vg-prov-chip" data-prov="沪">沪</button>
+                <button type="button" class="vg-prov-chip" data-prov="京">京</button>
+                <button type="button" class="vg-prov-chip" data-prov="川">川</button>
+                <button type="button" class="vg-prov-chip" data-prov="浙">浙</button>
+                <button type="button" class="vg-prov-chip" data-prov="苏">苏</button>
+                <button type="button" class="vg-prov-chip" data-prov="豫">豫</button>
+                <button type="button" class="vg-prov-chip" data-prov="鲁">鲁</button>
+              </div>
             </div>
             <div class="vg-field-box" id="vgFieldHostNote">
               <label for="vgHostNoteInput">来访备注（选填）</label>
@@ -444,12 +465,16 @@
             <!-- Apple Maps / Find My 极简第一视角寻楼导引卡（外卖码默认展开，访客点“🚶 寻单元门”展开） -->
             <div id="vgWayfindingCard" class="vg-wf-card hidden" aria-live="polite">
               <div class="vg-wf-turn-banner">
-                <strong id="vgWfHeadline">↰ 前方左转 · 全程 75m</strong>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <strong id="vgWfHeadline">↰ 前方左转 · 全程 75m</strong>
+                  <button type="button" id="vgWfSpeakRouteBtn" class="vg-wf-speak-pill" title="语音播报单元门行走路线">🔊 播报路线</button>
+                </div>
                 <span id="vgWfSubline">从南门入口直行 35m 后左转，即达 5号楼1单元</span>
               </div>
               <div class="vg-wf-stage">
                 <svg id="vgWfSvg" class="vg-wf-svg" viewBox="0 0 145 100" preserveAspectRatio="xMidYMid meet" aria-label="前往单元门第一视角导视图"></svg>
-                <div class="vg-wf-relocate-pill">📍 轻触图上身边楼栋或下方大门即可校准位置</div>
+                <div class="vg-wf-relocate-pill">📍 轻触身边楼号校准，或点右侧定位</div>
+                <button type="button" id="vgWfLocateMeBtn" class="vg-wf-locate-btn" title="结合大门与单元门坐标测算我当前在院内的位置">⌖ 我在哪</button>
               </div>
               <div id="vgWfGatePills" class="vg-wf-gate-pills" role="group" aria-label="切换当前所在入口"></div>
             </div>

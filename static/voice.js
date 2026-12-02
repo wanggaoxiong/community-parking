@@ -1726,6 +1726,14 @@
     const sel = el("vgUnitSelect");
     const manualRow = el("vgManualUnitRow");
     const manualInput = el("vgManualUnitInput");
+    if (state.lockedSingleUnit) {
+      sel.innerHTML = `<option value="${escapeSvgHtml(state.lockedSingleUnit.unit_id)}">${escapeSvgHtml(
+        state.lockedSingleUnit.label
+      )}</option>`;
+      sel.disabled = true;
+      manualRow.classList.add("hidden");
+      return;
+    }
     sel.innerHTML = "";
 
     let matchedInList = false;
@@ -1866,6 +1874,9 @@
     u.searchParams.set("unit", state.unitId || "8-1");
     u.searchParams.set("repeat", String(state.repeat || 2));
     u.searchParams.set("vehicle", state.vehicle || "sedan");
+    if (state.actorRole && state.actorRole !== "resident") {
+      u.searchParams.set("actor_role", state.actorRole);
+    }
     if (state.tagFilter) {
       u.searchParams.set("tag", state.tagFilter);
     }
@@ -4189,6 +4200,11 @@
           ? `✅ 已绑定车牌 ${d.pass.plate_number || d.pass.plate_masked} · 门岗拍车牌自动放行`
           : "门岗报此 4 位码即可通行；点击下方复制链接发给访客绑车牌与看单元门路线";
         el("vgCreatedPassBox")?.classList.remove("hidden");
+        const spokenCode = String(d.pass.pass_code || "").split("").join(" ");
+        const confirmVoice = d.pass.pedestrian_only
+          ? `已生成${d.pass.unit_name}外卖寻楼码 ${spokenCode}`
+          : `已生成${d.pass.unit_name}来访通行码 ${spokenCode}`;
+        speakText(confirmVoice);
         showToast(`✅ 已生成 ${d.pass.pass_code}`);
       } catch (_e) {
         showToast("网络异常，请重试");
@@ -4229,10 +4245,43 @@
       showToast("🗑️ 已作废该访客通行码");
     });
 
-    // Host 1-Sentence Voice Invitation Auto-Fill (`POST /api/visitor/parse-speech`)
+    // Host 1-Sentence Voice Invitation Auto-Fill + Inline Editable Bar + Province Quick Chips
+    const syncProvQuickChipsActive = (val) => {
+      const firstCh = String(val || "").trim().charAt(0);
+      document.querySelectorAll("#vgProvinceQuickBar .vg-prov-chip").forEach((c) => {
+        c.classList.toggle("is-active", c.getAttribute("data-prov") === firstCh);
+      });
+    };
+
+    el("vgHostPrePlateInput")?.addEventListener("focus", () => {
+      el("vgProvinceQuickBar")?.classList.remove("hidden");
+      syncProvQuickChipsActive(el("vgHostPrePlateInput")?.value);
+    });
+    el("vgHostPrePlateInput")?.addEventListener("input", (ev) => {
+      syncProvQuickChipsActive(ev.target.value);
+    });
+    el("vgProvinceQuickBar")?.addEventListener("click", (ev) => {
+      const chip = ev.target.closest("[data-prov]");
+      const inp = el("vgHostPrePlateInput");
+      if (!chip || !inp) return;
+      const prov = chip.getAttribute("data-prov") || "鄂";
+      const cur = inp.value.trim().toUpperCase();
+      if (!cur) {
+        inp.value = prov;
+      } else if (/^[A-HJ-NP-Z0-9]/.test(cur)) {
+        inp.value = `${prov}${cur.replace(/^[2二]/, "")}`;
+      } else {
+        inp.value = `${prov}${cur.slice(1)}`;
+      }
+      syncProvQuickChipsActive(inp.value);
+      inp.focus();
+    });
+
     const applySpokenHostInvite = async (rawText) => {
       const clean = String(rawText || "").trim();
       if (!clean) return;
+      const editInp = el("vgHostSpeechEditInput");
+      if (editInp) editInp.value = clean;
       const u = applyWsParam(new URL("/api/visitor/parse-speech", window.location.origin));
       const res = await fetch(u.toString(), {
         method: "POST",
@@ -4256,9 +4305,13 @@
         el("vgHostUnitSelect").value = d.unit_id;
         el("vgFieldHostUnit")?.classList.add("is-voice-filled");
       }
-      if (d.plate_number && el("vgHostPrePlateInput")) {
-        el("vgHostPrePlateInput").value = d.plate_number;
+      if ((d.plate_number || d.plate_tail_candidate) && el("vgHostPrePlateInput")) {
+        el("vgHostPrePlateInput").value = d.plate_number || d.plate_tail_candidate;
         el("vgFieldHostPlate")?.classList.add("is-voice-filled");
+        syncProvQuickChipsActive(el("vgHostPrePlateInput").value);
+      }
+      if (d.plate_uncertain_province) {
+        el("vgProvinceQuickBar")?.classList.remove("hidden");
       }
       if (d.note && el("vgHostNoteInput")) {
         el("vgHostNoteInput").value = d.note;
@@ -4266,11 +4319,23 @@
       }
       const echo = el("vgHostVoiceEcho");
       if (echo) {
-        echo.textContent = `✅ 已识别回填：“${clean}” — 核对无误后点下方按钮即可生成（支持手动微调）`;
+        echo.textContent = d.plate_uncertain_province
+          ? `✅ 已智能纠偏回填车牌（若首字省份不同，点下方简称胶囊一键切换，也可在上方框内直接改字）`
+          : `✅ 已识别回填 — 若有偏差可在上方框内改字重解，或直接微调下方菜单`;
         echo.classList.remove("hidden");
       }
-      showToast("✅ 已根据语音自动回填邀约信息，可核对修改");
+      showToast("✅ 已识别回填，支持直接改字或点选省份简称调整");
     };
+
+    el("vgReparseSpeechBtn")?.addEventListener("click", () => {
+      applySpokenHostInvite(el("vgHostSpeechEditInput")?.value || "");
+    });
+    el("vgHostSpeechEditInput")?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        applySpokenHostInvite(ev.target.value || "");
+      }
+    });
 
     bindSiriVoicePill(
       el("vgHostVoiceFillBtn"),
@@ -4349,7 +4414,11 @@
       const oy = py(wf.origin.y);
       const tx = px(wf.target.door_x);
       const ty = py(wf.target.door_y);
-      gBody += `<circle cx="${ox.toFixed(2)}" cy="${oy.toFixed(2)}" r="2.6" fill="#0071e3" stroke="#fff" stroke-width="1"/>`;
+      if (wf.gps_location && wf.gps_location.accuracy_pct_r) {
+        const haloR = Math.max(4, px(wf.gps_location.accuracy_pct_r));
+        gBody += `<circle cx="${ox.toFixed(2)}" cy="${oy.toFixed(2)}" r="${haloR.toFixed(2)}" fill="rgba(0, 113, 227, 0.14)" stroke="rgba(0, 113, 227, 0.35)" stroke-width="0.4"/>`;
+      }
+      gBody += `<circle cx="${ox.toFixed(2)}" cy="${oy.toFixed(2)}" r="2.8" fill="#0071e3" stroke="#fff" stroke-width="1"/>`;
       gBody += `<g transform="translate(${tx.toFixed(2)} ${ty.toFixed(2)}) rotate(${unrot})">
         <circle cx="0" cy="0" r="3.1" fill="#047857" stroke="#fff" stroke-width="1"/>
         <text x="0" y="-4.5" text-anchor="middle" font-size="3.5" font-weight="900" fill="#047857">🎯 单元门</text>
@@ -4380,11 +4449,44 @@
       });
       const r = await fetch(u.toString(), { headers: authHeaders() });
       const d = await r.json();
-      if (r.ok && d.ok) {
-        renderWayfindingCard(d);
-        speakText(d.summary_instruction || d.headline_turn);
+      if (!d.ok) {
+        showToast(d.message || d.error || "请轻触下方大门或身边楼栋校准起点");
+        if (d.message) speakText(d.message);
+        return;
       }
+      renderWayfindingCard(d);
+      speakText(d.summary_instruction || d.headline_turn);
     };
+
+    el("vgWfSpeakRouteBtn")?.addEventListener("click", () => {
+      if (lastWfData) {
+        speakText(lastWfData.summary_instruction || lastWfData.headline_turn);
+      }
+    });
+
+    el("vgWfLocateMeBtn")?.addEventListener("click", () => {
+      if (!navigator.geolocation) {
+        showToast("当前浏览器不支持GPS定位，请轻触图上身边楼栋或下方大门校准");
+        return;
+      }
+      const btn = el("vgWfLocateMeBtn");
+      if (btn) btn.textContent = "⏳ 定位中";
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          if (btn) btn.textContent = "⌖ 我在哪";
+          await fetchWayfindingUpdate({
+            user_lat: pos.coords.latitude.toFixed(6),
+            user_lon: pos.coords.longitude.toFixed(6),
+            accuracy_m: Math.round(pos.coords.accuracy || 15),
+          });
+        },
+        () => {
+          if (btn) btn.textContent = "⌖ 我在哪";
+          showToast("未获取到手机定位权限，可直接点选图上身边楼号或下方入口校准");
+        },
+        { enableHighAccuracy: true, timeout: 6500 }
+      );
+    });
 
     el("vgWfGatePills")?.addEventListener("click", (ev) => {
       const b = ev.target.closest("[data-wf-gate-btn]");
@@ -4422,19 +4524,57 @@
       if (!card.classList.contains("hidden")) {
         card.classList.add("hidden");
       } else if (lastWfData) {
-        card.classList.remove("hidden");
+        renderWayfindingCard(lastWfData);
         speakText(lastWfData.summary_instruction || lastWfData.headline_turn);
       } else {
         fetchWayfindingUpdate({});
       }
     });
 
+    // Strict Guest / Courier Surface Isolation when opened via shared `?visit=<token>` link!
+    const enforceSharedGuestIsolation = (isCourier) => {
+      el("vgVisitorRoleTabs")?.classList.add("hidden");
+      el("vgVisitorHostPanel")?.classList.add("hidden");
+      el("vgVisitorGuardPanel")?.classList.add("hidden");
+      el("vgSharePortalBtn")?.classList.add("hidden");
+      el("vgOpenMobileMapLink")?.classList.add("hidden");
+
+      const topTabs = el("vgPageTabs");
+      if (isCourier) {
+        state.actorRole = "courier";
+        topTabs?.classList.add("hidden");
+        el("vgFreeBadge")?.classList.add("hidden");
+      } else {
+        state.actorRole = "visitor";
+        if (topTabs) {
+          topTabs.classList.remove("hidden");
+          topTabs.classList.add("is-two-tabs");
+          const aiTab = topTabs.querySelector('[data-page="ai"]');
+          const liveTab = topTabs.querySelector('[data-page="live"]');
+          const visTab = topTabs.querySelector('[data-page="visitor"]');
+          aiTab?.classList.add("hidden");
+          if (liveTab) liveTab.textContent = "📍 院内空车位导引";
+          if (visTab) visTab.textContent = "🎫 我的贵宾通行证";
+        }
+        if (activeGuestPass) {
+          state.lockedSingleUnit = {
+            unit_id: activeGuestPass.unit_id,
+            label: `🏠 受访：${activeGuestPass.unit_name}`,
+          };
+          if (el("vgUnitSelect")) {
+            el("vgUnitSelect").innerHTML = `<option value="${escHtmlAd(activeGuestPass.unit_id)}">🏠 受访：${escHtmlAd(activeGuestPass.unit_name)}</option>`;
+            el("vgUnitSelect").disabled = true;
+          }
+        }
+      }
+    };
+
     el("vgPreviewGuestCardBtn")?.addEventListener("click", () => {
       if (!activeCreatedPass) return;
       switchVisitorSubRole("guest");
-      loadGuestInvite(activeCreatedPass.invite_token);
+      loadGuestInvite(activeCreatedPass.invite_token, false);
     });
-    const loadGuestInvite = async (rawTok) => {
+    const loadGuestInvite = async (rawTok, isDedicatedShareLink = false) => {
       let cleanTok = String(rawTok || "").trim();
       const mUrl = cleanTok.match(/[?&]visit=([A-Za-z0-9_-]+)/);
       if (mUrl) cleanTok = mUrl[1];
@@ -4457,6 +4597,9 @@
       el("vgGuestPassCard")?.classList.remove("hidden");
 
       const isCourier = Boolean(p.pedestrian_only);
+      if (isDedicatedShareLink) {
+        enforceSharedGuestIsolation(isCourier);
+      }
       if (el("vgGuestCrest")) {
         el("vgGuestCrest").textContent = isCourier
           ? "EXPRESS WAYFINDING · 骑手极速寻楼卡"
@@ -4485,7 +4628,10 @@
           el("vgGuestParkingHint").textContent = `当前院内余 ${pk.total_effective_free} 位 · 推荐停「${pk.primary.zone_name}」`;
         }
         lastWfData = d.wayfinding || null;
-        el("vgWayfindingCard")?.classList.add("hidden");
+        if (lastWfData) {
+          renderWayfindingCard(lastWfData);
+          el("vgWayfindingCard")?.classList.add("hidden");
+        }
       }
     };
 
@@ -4869,6 +5015,7 @@
         const shareU = applyWsParam(new URL(window.location.pathname || "/", window.location.origin));
         shareU.searchParams.set("tenant", td.tenant_token);
         await refreshTenantListForUnit();
+        speakText(`已为${td.unit_name}生成租客日常寻位与通行授权，有效期${td.remaining_days}天`);
         copyToClipboard(
           `【${td.unit_name} · 租客日常寻位与通行授权】\n打开即可使用本单元实时寻位播报、一键发外卖闪送寻楼卡与短时访客码：${shareU.toString()}`,
           "✅ 已生成并复制租客专属链接，可直接微信发给租客"
@@ -4947,6 +5094,11 @@
         return;
       }
       activeTenantInfo = d.tenant;
+      state.actorRole = "tenant";
+      state.lockedSingleUnit = {
+        unit_id: d.tenant.unit_id,
+        label: `🏠 ${d.tenant.unit_name}`,
+      };
       state.unitId = d.tenant.unit_id;
       localStorage.setItem(LS_UNIT, state.unitId);
       el("vgTenantBanner")?.classList.remove("hidden");
@@ -4954,6 +5106,8 @@
       el("vgTenantMeta").textContent = `授权余 ${d.tenant.remaining_days} 天${
         d.tenant.plates?.length ? ` · 已登记车牌 ${d.tenant.plates.join(",")}` : " · 支持寻位、外卖寻楼码与短时访客码"
       }`;
+      // Hide guard patrol tab & landlord tenant-delegation row in tenant view!
+      document.querySelector('#vgVisitorRoleTabs [data-vrole="guard"]')?.classList.add("hidden");
       // Lock unit selectors to delegated unit & hide landlord-only actions
       if (el("vgUnitSelect")) {
         el("vgUnitSelect").innerHTML = `<option value="${escHtmlAd(d.tenant.unit_id)}">🏠 ${escHtmlAd(d.tenant.unit_name)}</option>`;
@@ -4976,7 +5130,7 @@
     if (activeInviteToken) {
       switchPage("visitor");
       switchVisitorSubRole("guest");
-      loadGuestInvite(activeInviteToken);
+      loadGuestInvite(activeInviteToken, true);
     } else if (urlParams.get("role") === "guard") {
       switchPage("visitor");
       switchVisitorSubRole("guard");

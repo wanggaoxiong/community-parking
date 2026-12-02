@@ -788,6 +788,13 @@
                     <span>单元代号 / 出入口名称（如 9-2 自动识别为 9号楼2单元）</span>
                     <input type="text" id="mapNodeNameInput" class="map-mini-input" placeholder="如 9-2 或 西门入口" maxlength="24" />
                   </label>
+                  <div class="sidebar-mini-field">
+                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                      <span>📍 地理坐标锚点（选填 · 供访客/骑手定位我在哪）</span>
+                      <button id="btnMapCaptureNodeGps" class="link-btn" type="button" title="站在该大门或单元门口时一键读取手机/电脑当前经纬度">采集当前位置</button>
+                    </div>
+                    <input type="text" id="mapNodeGpsInput" class="map-mini-input" placeholder="纬度, 经度（配 ≥2 处即可解算全院定位）" maxlength="44" />
+                  </div>
                   <div id="mapUnitDoorControls" class="unit-door-studio-box">
                     <div class="unit-door-studio-info">
                       <span>🚪 单元门测距锚点</span>

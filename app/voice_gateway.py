@@ -1982,6 +1982,7 @@ class VoiceGatewayService:
         acquire_lock: bool = False,
         lock_owner_key: str = "",
         exclude_groups: Optional[List[str]] = None,
+        actor_role: str = "resident",
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
         with self._lock:
@@ -2031,6 +2032,44 @@ class VoiceGatewayService:
             unit_id=resolved_uid,
             unit_name=resolved_uname,
         )
+        # Role-aware broadcast tailoring (`visitor` / `tenant` / `courier` vs `resident`)
+        role_norm = str(actor_role or "resident").strip().lower()
+        prof_r = self._ws_profile()
+        comm_short_r = str(prof_r.get("short_name") or prof_r.get("name") or cfg.get("community_name") or "本小区").split("·")[0].strip()
+        raw_prim_r = rec.get("primary")
+        if role_norm == "visitor" and eff_lang != "en-US":
+            if isinstance(raw_prim_r, dict):
+                w_m = round(float(raw_prim_r.get("walk_meters") or raw_prim_r.get("distance_m") or 35))
+                single_text = (
+                    f"尊敬的{resolved_uname}贵宾您好，欢迎光临{comm_short_r}。"
+                    f"推荐您停往{raw_prim_r.get('zone_name')}，还有{raw_prim_r.get('effective_free', 1)}个空车位，"
+                    f"停好后步行至{resolved_uname}约{w_m}米。"
+                )
+                repeat_text = f"贵宾推荐停{raw_prim_r.get('zone_name')}，步行至单元门约{w_m}米。"
+            else:
+                single_text = f"尊敬的{resolved_uname}贵宾您好，欢迎光临{comm_short_r}。当前院内地面车位已满，建议留意周边临停导引。"
+                repeat_text = "当前院内地面车位暂满。"
+            display_text = single_text
+        elif role_norm == "tenant" and eff_lang != "en-US":
+            if isinstance(raw_prim_r, dict):
+                w_m = round(float(raw_prim_r.get("walk_meters") or raw_prim_r.get("distance_m") or 35))
+                single_text = (
+                    f"欢迎回到{resolved_uname}，当前最近空车位在{raw_prim_r.get('zone_name')}，"
+                    f"余{raw_prim_r.get('effective_free', 1)}位，步行上楼约{w_m}米。"
+                )
+                repeat_text = f"推荐停{raw_prim_r.get('zone_name')}，步行约{w_m}米。"
+            else:
+                single_text = f"您好，返回{resolved_uname}请注意，当前院内车位暂满，建议选择周边错峰临停。"
+                repeat_text = "当前院内车位暂满。"
+            display_text = single_text
+        elif role_norm == "courier":
+            from app.visitor_pass import build_sanitized_wayfinding_payload
+
+            wf_c = build_sanitized_wayfinding_payload(self.ctx, target_unit_id=resolved_uid, pedestrian_only=True)
+            single_text = f"骑手您好，送往{resolved_uname}：{wf_c['summary_instruction']}。"
+            repeat_text = f"{wf_c['headline_turn']}。"
+            display_text = single_text
+
         speech_text = self.format_repeated_speech(
             single_text, rep, repeat_core=repeat_text, voice_lang=eff_lang
         )
@@ -6214,6 +6253,7 @@ def make_voice_http_handler(root_ctx: Any):
                     want_map = ((qs.get("include_map") or ["0"])[0]).lower() in ("1", "true", "yes")
                     excl_raw_v = (qs.get("exclude_groups") or [""])[0].strip()
                     excl_list_v = [x.strip() for x in excl_raw_v.split(",") if x.strip()] if excl_raw_v else None
+                    actor_role_q = str((qs.get("actor_role") or qs.get("role") or ["resident"])[0]).strip().lower()
                     res = vg.build_voice_brief(
                         unit_id=unit_id,
                         repeat=rep,
@@ -6225,6 +6265,7 @@ def make_voice_http_handler(root_ctx: Any):
                         acquire_lock=want_lock,
                         lock_owner_key=f"siri:{uid}",
                         exclude_groups=excl_list_v,
+                        actor_role=actor_role_q,
                     )
                     ads_mgr_b = getattr(ctx, "ads", None)
                     ua_b = str(self.headers.get("User-Agent") or "")
@@ -7050,10 +7091,11 @@ code{{display:block;background:#0f172a;padding:10px;border-radius:8px;word-break
                 html_txt = re.sub(r'/voice\.css(?:\?v=[^"]*)?', f"/voice.css?v={ver}", html_txt)
                 html_txt = re.sub(r'/voice\.js(?:\?v=[^"]*)?', f"/voice.js?v={ver}", html_txt)
 
-                # Dynamic WeChat / IM OpenGraph card injection for `?visit=<invite_token>` or community share
+                # Dynamic WeChat / IM OpenGraph card injection for `?visit=<invite_token>`, `?tenant=<token>`, or community share
                 parsed_u = urlparse(self.path)
                 parsed_q = parse_qs(parsed_u.query)
                 visit_tok = (parsed_q.get("visit") or parsed_q.get("invite_token") or [""])[0].strip()
+                tenant_tok = (parsed_q.get("tenant") or parsed_q.get("tenant_token") or [""])[0].strip()
                 _resolved_p, ctx_curr = self._resolve_ws(parsed_u.path, parsed_q)
                 comm_short = ctx_curr.community_name().split("·")[0].strip()
                 og_title = f"{comm_short} · 实时寻位伴航与来访通行"
@@ -7061,8 +7103,17 @@ code{{display:block;background:#0f172a;padding:10px;border-radius:8px;word-break
                 if visit_tok and hasattr(ctx_curr, "visitor_passes"):
                     v_rec = ctx_curr.visitor_passes.get_by_invite_token(visit_tok)
                     if v_rec:
-                        og_title = f"🎫 {comm_short} · {v_rec['unit_name']} 贵宾来访通行证"
-                        og_desc = f"{v_rec.get('kind_label') or '来访通行'}（放行码 {v_rec['pass_code']}）· 点击绑车牌享门岗快捷核验与院内空位语音导引"
+                        if v_rec.get("pedestrian_only"):
+                            og_title = f"🛵 {comm_short} · {v_rec['unit_name']} 骑手极速寻楼卡"
+                            og_desc = f"门岗口令 {v_rec['pass_code']} · 点开即看进门左拐/右拐第一视角单元门路线"
+                        else:
+                            og_title = f"🎫 {comm_short} · {v_rec['unit_name']} 贵宾来访通行证"
+                            og_desc = f"放行码 {v_rec['pass_code']} · 点击绑车牌享门岗识别放行与院内空位/单元门语音导引"
+                elif tenant_tok and hasattr(ctx_curr, "visitor_passes"):
+                    t_rec = ctx_curr.visitor_passes.get_tenant_by_token(tenant_tok)
+                    if t_rec:
+                        og_title = f"🔑 {comm_short} · {t_rec['unit_name']} 租客专享工作台"
+                        og_desc = "打开即用本单元实时寻位播报、外卖闪送寻楼码与访客登记"
                 esc_t = html_txt and html.escape(og_title, quote=True)
                 esc_d = html_txt and html.escape(og_desc, quote=True)
                 og_block = (

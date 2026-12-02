@@ -5166,6 +5166,19 @@ function syncSiteMapStudioControls() {
     nodeNameInput.value = val;
     nodeNameInput.disabled = !state.siteMap.selectedNodeKind;
   }
+  const nodeGpsInput = document.getElementById("mapNodeGpsInput");
+  if (nodeGpsInput && document.activeElement !== nodeGpsInput) {
+    let gpsStr = "";
+    if (state.siteMap.selectedNodeKind === "unit") {
+      const u = (state.siteMap.draftUnits || []).find((x) => x.unit_id === state.siteMap.selectedNodeId);
+      if (u && u.door_lat != null && u.door_lon != null) gpsStr = `${u.door_lat}, ${u.door_lon}`;
+    } else if (state.siteMap.selectedNodeKind === "gate") {
+      const g = (state.siteMap.draftGates || []).find((x) => x.gate_id === state.siteMap.selectedNodeId);
+      if (g && g.lat != null && g.lon != null) gpsStr = `${g.lat}, ${g.lon}`;
+    }
+    nodeGpsInput.value = gpsStr;
+    nodeGpsInput.disabled = !state.siteMap.selectedNodeKind;
+  }
 }
 
 function layoutGroupSpotsLinear(groupSpots, styleMode = null) {
@@ -7891,6 +7904,61 @@ function bindSiteMapControls() {
     }
     syncSiteMapStudioControls();
     if (state.overview) renderAbstractSvgMap(state.overview);
+  });
+
+  const applyNodeGpsString = (rawGps) => {
+    if (!state.siteMap.selectedNodeKind) return;
+    pushSiteMapUndo();
+    const clean = String(rawGps || "").trim();
+    let latVal = null;
+    let lonVal = null;
+    if (clean) {
+      const parts = clean.split(/[,，\s]+/).map(Number);
+      if (parts.length >= 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+        latVal = +parts[0].toFixed(6);
+        lonVal = +parts[1].toFixed(6);
+      }
+    }
+    if (state.siteMap.selectedNodeKind === "unit") {
+      const u = (state.siteMap.draftUnits || []).find((x) => x.unit_id === state.siteMap.selectedNodeId);
+      if (u) {
+        u.door_lat = latVal;
+        u.door_lon = lonVal;
+      }
+    } else if (state.siteMap.selectedNodeKind === "gate") {
+      const g = (state.siteMap.draftGates || []).find((x) => x.gate_id === state.siteMap.selectedNodeId);
+      if (g) {
+        g.lat = latVal;
+        g.lon = lonVal;
+      }
+    }
+    syncSiteMapStudioControls();
+  };
+
+  document.getElementById("mapNodeGpsInput")?.addEventListener("change", (e) => {
+    applyNodeGpsString(e.target.value);
+  });
+
+  document.getElementById("btnMapCaptureNodeGps")?.addEventListener("click", () => {
+    if (!state.siteMap.selectedNodeKind) {
+      showAppleToast("请先在图上点选一个大门出入口或楼栋单元", "info");
+      return;
+    }
+    if (!navigator.geolocation) {
+      showAppleToast("当前浏览器不支持读取定位，请手动粘贴纬度,经度", "error");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const s = `${pos.coords.latitude.toFixed(6)}, ${pos.coords.longitude.toFixed(6)}`;
+        const inp = document.getElementById("mapNodeGpsInput");
+        if (inp) inp.value = s;
+        applyNodeGpsString(s);
+        showAppleToast(`📍 已采集坐标 (${s})，点右上角保存平面图即可生效`);
+      },
+      () => showAppleToast("读取定位失败，请允许定位权限或手动输入坐标", "error"),
+      { enableHighAccuracy: true, timeout: 6000 }
+    );
   });
 
   document.getElementById("btnMapDeleteNode")?.addEventListener("click", () => {

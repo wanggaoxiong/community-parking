@@ -9814,6 +9814,101 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 s.shutdown()
                 s.server_close()
 
+    def test_prod_council_round6_homophone_2A_plate_multi_anchor_gps_role_voices_and_guest_isolation(self) -> None:
+        """Round-6 permanent regression gates: '2A17345'->'鄂A17345' homophone, Gate+Unit GPS solver, role voices & guest isolation."""
+        from app.security_shield import auth_shield
+
+        auth_shield.reset_all()
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+
+        adm_srv = create_http_server("127.0.0.1", 0, ctx)
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        v_port = voice_srv.server_address[1]
+
+        try:
+            # 1) Exact user HITL case: '今天下午会有朋友过来访他的车牌号是2A17345。' -> '鄂A17345' + uncertain_province=True
+            for raw_txt, exp_plate, exp_tail in (
+                ("今天下午会有朋友过来访他的车牌号是2A17345。", "鄂A17345", "A17345"),
+                ("明天月BD12345来5栋探亲", "粤BD12345", "BD12345"),
+                ("朋友车牌是A99887来坐坐", "", "A99887"),
+            ):
+                req_p = urllib.request.Request(
+                    f"http://127.0.0.1:{v_port}/api/visitor/parse-speech",
+                    data=json.dumps({"text": raw_txt}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_p, timeout=5) as rp:
+                    dp = json.loads(rp.read().decode("utf-8"))
+                self.assertEqual(dp["plate_number"], exp_plate)
+                self.assertEqual(dp["plate_tail_candidate"], exp_tail)
+                self.assertTrue(dp["plate_uncertain_province"])
+
+            # 2) Multi-Anchor Gate + Unit Door GPS-to-Floorplan Similarity Solver + Road Snap
+            smap = ctx.db.get_site_map(include_backdrop=False)
+            gates = list((smap.get("topology") or {}).get("gates") or [])
+            gates[0]["lat"] = 30.580000
+            gates[0]["lon"] = 114.300000
+            units = ctx.db.list_units()
+            u5 = next(u for u in units if u["unit_id"] == "5-1")
+            u5["door_lat"] = 30.581200
+            u5["door_lon"] = 114.299700
+            ctx.db.apply_sitemap_layout(units_payload=[u5], topology_patch={"gates": gates})
+
+            vp = ctx.visitor_passes.create_pass(unit_id="5-1", unit_name=u5["name"], pass_kind="courier", duration_key="45m")
+            # Midpoint inside compound -> solved via 2 anchors & road-snapped!
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/visitor/wayfinding?invite_token={vp['invite_token']}&user_lat=30.580600&user_lon=114.299850&accuracy_m=12",
+                timeout=5,
+            ) as r_in:
+                wf_in = json.loads(r_in.read().decode("utf-8"))
+            self.assertTrue(wf_in["ok"])
+            self.assertGreaterEqual(wf_in["gps_location"]["anchor_count"], 2)
+            self.assertIn("靠近", wf_in["gps_location"]["landmark_label"])
+
+            # 600m outside compound -> cleanly reports `outside_compound=True`
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/visitor/wayfinding?invite_token={vp['invite_token']}&user_lat=30.586500&user_lon=114.305000&accuracy_m=10",
+                timeout=5,
+            ) as r_out:
+                wf_out = json.loads(r_out.read().decode("utf-8"))
+            self.assertFalse(wf_out["ok"])
+            self.assertTrue(wf_out.get("outside_compound"))
+
+            # 3) Role-Tailored Voice Broadcasts (`visitor` vs `tenant` vs `courier`)
+            for role_k, expect_sub in (
+                ("visitor", "贵宾您好"),
+                ("tenant", "欢迎回到"),
+                ("courier", "骑手您好"),
+            ):
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{v_port}/api/voice/brief?unit=5-1&actor_role={role_k}&format=json",
+                    timeout=5,
+                ) as r_vb:
+                    vb = json.loads(r_vb.read().decode("utf-8"))
+                self.assertIn(expect_sub, vb["single_text"])
+
+            # 4) UI Isolation & Editable Speech / GPS Locate Gates
+            root_dir = Path(__file__).resolve().parents[1]
+            v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+            v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+            i_html = (root_dir / "static" / "index.html").read_text(encoding="utf-8")
+            self.assertIn("vgHostSpeechEditInput", v_html)
+            self.assertIn("vgProvinceQuickBar", v_html)
+            self.assertIn("vgWfLocateMeBtn", v_html)
+            self.assertIn("enforceSharedGuestIsolation", v_js)
+            self.assertIn("renderWayfindingCard(lastWfData)", v_js)
+            self.assertIn("mapNodeGpsInput", i_html)
+        finally:
+            auth_shield.reset_all()
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

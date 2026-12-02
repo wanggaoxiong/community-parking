@@ -1,10 +1,29 @@
 /* Community Parking Welfare System - Cupertino HIG Frontend Controller */
+(function maybeResetAdminLocalIdentity() {
+  try {
+    const p = new URLSearchParams(window.location.search);
+    if (p.get("reset_local_identity") === "1") {
+      Object.keys(localStorage).forEach((k) => {
+        if (k.startsWith("parking_") || k.startsWith("cp_")) localStorage.removeItem(k);
+      });
+      Object.keys(sessionStorage).forEach((k) => {
+        if (k.startsWith("parking_") || k.startsWith("cp_")) sessionStorage.removeItem(k);
+      });
+      p.delete("reset_local_identity");
+      const cleanQs = p.toString();
+      window.history.replaceState(null, "", window.location.pathname + (cleanQs ? `?${cleanQs}` : "") + window.location.hash);
+    }
+  } catch (_) {}
+})();
+
 const VEHICLE_MODELS_CLIENT = {
-  sedan: { key: "sedan", label: "标准竖停轿车", code: "V", w: 1.75, h: 3.25, compact_only: 0, angleOffset: 0 },
-  parallel: { key: "parallel", label: "横向顺停轿车", code: "H", w: 3.75, h: 1.85, compact_only: 0, angleOffset: 0 },
-  suv: { key: "suv", label: "SUV宽体车位", code: "V", w: 2.05, h: 3.65, compact_only: 0, angleOffset: 0 },
-  compact: { key: "compact", label: "紧凑小车位", code: "V", w: 1.55, h: 2.85, compact_only: 1, angleOffset: 0 },
-  angled: { key: "angled", label: "45°斜列式车位", code: "V", w: 1.80, h: 3.30, compact_only: 0, angleOffset: 45 },
+  sedan: { key: "sedan", label: "标准竖停位", code: "V", w: 1.75, h: 3.25, spot_type: "standard", compact_only: 0, angleOffset: 0 },
+  parallel: { key: "parallel", label: "侧方顺停位", code: "H", w: 3.75, h: 1.85, spot_type: "standard", compact_only: 0, angleOffset: 0 },
+  suv: { key: "suv", label: "SUV宽体位", code: "V", w: 2.05, h: 3.65, spot_type: "standard", compact_only: 0, angleOffset: 0 },
+  compact: { key: "compact", label: "紧凑小车位", code: "V", w: 1.55, h: 2.85, spot_type: "standard", compact_only: 1, angleOffset: 0 },
+  angled: { key: "angled", label: "45°斜列位", code: "V", w: 1.80, h: 3.30, spot_type: "standard", compact_only: 0, angleOffset: 45 },
+  elastic: { key: "elastic", label: "无划线顺停区", code: "E", w: 7.80, h: 1.95, spot_type: "elastic_strip", compact_only: 0, angleOffset: 0 },
+  nopark: { key: "nopark", label: "非停车禁停监测区", code: "N", w: 4.60, h: 2.05, spot_type: "no_parking_zone", compact_only: 0, angleOffset: 0 },
 };
 
 function parseSingleGroupTokenClient(rawToken) {
@@ -405,6 +424,7 @@ function switchMainTab(tabName) {
   if (resolved === "calibrate") renderCalibCanvas();
   if (resolved === "lab" && !state.lab.busy) refreshLabCameraHint();
   if (resolved === "ads") refreshAdsDashboard();
+  if (resolved === "governance") refreshGovernanceTelemetryPanel();
 }
 
 function showAppleToast(message, tone = "success", durationMs = 3800) {
@@ -743,9 +763,10 @@ function bindModelModal() {
 
   document.getElementById("btnToggleKeyVis").addEventListener("click", () => {
     const inp = document.getElementById("vlmApiKey");
-    const isPwd = inp.type === "password";
-    inp.type = isPwd ? "text" : "password";
-    document.getElementById("btnToggleKeyVis").textContent = isPwd ? "隐藏" : "显示";
+    const isMasked = inp.style.webkitTextSecurity === "disc" || inp.type === "password";
+    inp.type = "text";
+    inp.style.webkitTextSecurity = isMasked ? "none" : "disc";
+    document.getElementById("btnToggleKeyVis").textContent = isMasked ? "隐藏" : "显示";
   });
 
   document.getElementById("vlmPresetSelect").addEventListener("change", (e) => {
@@ -790,35 +811,49 @@ function bindModelModal() {
     }
   });
 
-  document.getElementById("btnSaveConfig").addEventListener("click", async () => {
-    const firstFrameEl = document.getElementById("cfgFirstFrameVlmAnchor");
-    const dynRoiEl = document.getElementById("cfgDynamicRoiEnabled");
-    const hybridPctEl = document.getElementById("cfgHybridConfPct");
-    const rawPct = Number(hybridPctEl?.value || 85);
-    const clampedThr = Math.max(0.5, Math.min(0.99, (Number.isFinite(rawPct) ? rawPct : 85) / 100));
-    const payload = {
-      debounce_seconds: Number(document.getElementById("cfgDebounceSec").value || 3),
-      soft_lock_ttl_seconds: Number(document.getElementById("cfgSoftLockSec").value || 40),
-      hybrid_vlm_confidence_threshold: Number(clampedThr.toFixed(2)),
-      first_frame_vlm_anchor: firstFrameEl ? Boolean(firstFrameEl.checked) : false,
-      dynamic_roi_enabled: dynRoiEl ? Boolean(dynRoiEl.checked) : true,
-      vlm: collectVlmFormValues(),
-      voice_gateway: collectVoiceGatewayFormValues(),
-    };
-    const updated = await api("/api/config", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-    document.getElementById("vlmApiKey").value = "";
-    const vgTokEl = document.getElementById("vgCfgAccessToken");
-    if (vgTokEl) vgTokEl.value = "";
-    const vgClrEl = document.getElementById("vgCfgClearAccessToken");
-    if (vgClrEl) vgClrEl.checked = false;
-    populateConfigUI(updated);
-    document.getElementById("cfgSaveMsg").textContent = "设置已保存并立即生效";
-    setTimeout(() => {
-      closeModelModal();
-    }, 650);
+  document.getElementById("btnSaveConfig").addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    const origTxt = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "⏳ 保存中…";
+    try {
+      const firstFrameEl = document.getElementById("cfgFirstFrameVlmAnchor");
+      const dynRoiEl = document.getElementById("cfgDynamicRoiEnabled");
+      const hybridPctEl = document.getElementById("cfgHybridConfPct");
+      const rawPct = Number(hybridPctEl?.value || 85);
+      const clampedThr = Math.max(0.5, Math.min(0.99, (Number.isFinite(rawPct) ? rawPct : 85) / 100));
+      const payload = {
+        debounce_seconds: Number(document.getElementById("cfgDebounceSec").value || 3),
+        soft_lock_ttl_seconds: Number(document.getElementById("cfgSoftLockSec").value || 40),
+        hybrid_vlm_confidence_threshold: Number(clampedThr.toFixed(2)),
+        first_frame_vlm_anchor: firstFrameEl ? Boolean(firstFrameEl.checked) : false,
+        dynamic_roi_enabled: dynRoiEl ? Boolean(dynRoiEl.checked) : true,
+        vlm: collectVlmFormValues(),
+        voice_gateway: collectVoiceGatewayFormValues(),
+        property_notify: {
+          webhook_url: document.getElementById("cfgPropertyWebhookUrl")?.value?.trim() || "",
+        },
+      };
+      const updated = await api("/api/config", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      document.getElementById("vlmApiKey").value = "";
+      const vgTokEl = document.getElementById("vgCfgAccessToken");
+      if (vgTokEl) vgTokEl.value = "";
+      const vgClrEl = document.getElementById("vgCfgClearAccessToken");
+      if (vgClrEl) vgClrEl.checked = false;
+      populateConfigUI(updated);
+      document.getElementById("cfgSaveMsg").textContent = "✅ 设置已保存并立即生效";
+      setTimeout(() => {
+        closeModelModal();
+      }, 650);
+    } catch (err) {
+      document.getElementById("cfgSaveMsg").textContent = `❌ 保存失败：${err.message}`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origTxt;
+    }
   });
 }
 
@@ -833,20 +868,28 @@ function collectVoiceGatewayFormValues() {
     arrival_place: document.getElementById("vgCfgArrivalPlace")?.value?.trim() || "",
     icloud_shortcut_url: document.getElementById("vgCfgIcloudShortcutUrl")?.value?.trim() || "",
     llm_qa_enabled: Boolean(document.getElementById("vgCfgLlmQaEnabled")?.checked),
-    weixin_enabled: false,
+    asr_mode: document.getElementById("vgCfgAsrMode")?.value || "hybrid",
+    asr_model: document.getElementById("vgCfgAsrModel")?.value?.trim() || "gpt-4o-transcribe",
   };
 }
 
 function collectVlmFormValues() {
-  return {
+  const backupUrl = document.getElementById("vlmBackupEndpointUrl")?.value?.trim() || "";
+  const asrModelVal = document.getElementById("vgCfgAsrModel")?.value?.trim() || "gpt-4o-transcribe";
+  const out = {
     mode: document.getElementById("vlmModeSelect").value,
     preset: document.getElementById("vlmPresetSelect").value,
     base_url: document.getElementById("vlmBaseUrl").value.trim(),
     model: document.getElementById("vlmModel").value.trim(),
+    asr_model: asrModelVal,
     api_version: document.getElementById("vlmApiVersion").value.trim(),
     auth_mode: document.getElementById("vlmAuthMode").value,
     api_key: document.getElementById("vlmApiKey").value.trim(),
+    endpoints: backupUrl
+      ? [{ id: "backup_1", name: "备用节点", base_url: backupUrl, model: document.getElementById("vlmModel").value.trim() || "gpt-4o", asr_model: asrModelVal, enabled: true }]
+      : [],
   };
+  return out;
 }
 
 function populateConfigUI(cfg) {
@@ -895,6 +938,19 @@ function populateConfigUI(cfg) {
   if (vgIcloudUrl) vgIcloudUrl.value = vg.icloud_shortcut_url || "";
   const vgLlmChk = document.getElementById("vgCfgLlmQaEnabled");
   if (vgLlmChk) vgLlmChk.checked = vg.llm_qa_enabled !== false;
+  const vgAsrModeEl = document.getElementById("vgCfgAsrMode");
+  if (vgAsrModeEl) vgAsrModeEl.value = vg.asr_mode || "hybrid";
+  const vgAsrModelEl = document.getElementById("vgCfgAsrModel");
+  if (vgAsrModelEl) vgAsrModelEl.value = vg.asr_model || v.asr_model || "gpt-4o-transcribe";
+  const bkUrlEl = document.getElementById("vlmBackupEndpointUrl");
+  if (bkUrlEl) {
+    const eps = Array.isArray(v.endpoints) ? v.endpoints : [];
+    bkUrlEl.value = eps[0]?.base_url || "";
+  }
+  const propWhEl = document.getElementById("cfgPropertyWebhookUrl");
+  if (propWhEl) {
+    propWhEl.value = cfg.property_notify?.webhook_url || "";
+  }
   const vgOpenLink = document.getElementById("vgOpenPortalLink");
   if (vgOpenLink) {
     const voicePort = cfg.voice_http_port || 18791;
@@ -1843,7 +1899,7 @@ function startInteractiveCameraPlacement(cameraId) {
       spec.orientation === "horizontal" ? "横向" : "纵向"
     } ${spec.count} 车位并立即绑定），或直接点击已有车位组关联`;
   }
-  document.getElementById("siteMapCard")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  document.getElementById("siteMapStudioCard")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 function placeUnboundCameraOnFloorPlan(cameraId) {
@@ -3462,7 +3518,7 @@ function bindSpatialGovernanceAndModals() {
       try {
         await unbindSpotGroupCamera(unbindBtn.dataset.groupCode);
       } catch (err) {
-        alert(`解绑失败：${err.message}`);
+        showAppleToast(`解绑失败：${err.message}`, "error");
       } finally {
         unbindBtn.disabled = false;
       }
@@ -3476,18 +3532,18 @@ function bindSpatialGovernanceAndModals() {
     const delGrpBtn = e.target.closest(".js-delete-spot-group");
     if (delGrpBtn) {
       const gCode = delGrpBtn.dataset.groupCode;
-      delGrpBtn.disabled = true;
-      try {
-        await api("/api/sitemap/delete-group", {
-          method: "POST",
-          body: JSON.stringify({ group_code: gCode, camera_action: "keep" }),
-        });
-        await refreshOverview();
-      } catch (err) {
-        alert(`删除车位组失败：${err.message}`);
-      } finally {
-        delGrpBtn.disabled = false;
-      }
+      const cardEl = delGrpBtn.closest(".bento-card, .group-row-item") || delGrpBtn;
+      scheduleDestructiveActionWithUndo(
+        `已暂移车位组「${gCode}」`,
+        cardEl,
+        async () => {
+          await api("/api/sitemap/delete-group", {
+            method: "POST",
+            body: JSON.stringify({ group_code: gCode, camera_action: "keep" }),
+          });
+          await refreshOverview();
+        }
+      );
       return;
     }
     const addUnitBtn = e.target.closest(".js-bldg-add-unit");
@@ -3527,7 +3583,7 @@ function bindSpatialGovernanceAndModals() {
       });
       await refreshOverview();
     } catch (err) {
-      alert(`调整所属片区失败：${err.message}`);
+      showAppleToast(`调整所属片区失败：${err.message}`, "error");
       await refreshOverview();
     } finally {
       zSel.disabled = false;
@@ -3576,7 +3632,7 @@ function bindSpatialGovernanceAndModals() {
       try {
         await unbindSpotGroupCamera(unbindBtn.dataset.groupCode);
       } catch (err) {
-        alert(`解绑失败：${err.message}`);
+        showAppleToast(`解绑失败：${err.message}`, "error");
       } finally {
         unbindBtn.disabled = false;
       }
@@ -3603,15 +3659,15 @@ function bindSpatialGovernanceAndModals() {
     const delBtn = e.target.closest(".js-zone-card-delete");
     if (delBtn) {
       const zid = delBtn.dataset.zoneId;
-      delBtn.disabled = true;
-      try {
-        await api(`/api/zones/${encodeURIComponent(zid)}`, { method: "DELETE" });
-        await refreshOverview();
-      } catch (err) {
-        alert(`删除片区失败：${err.message}`);
-      } finally {
-        delBtn.disabled = false;
-      }
+      const cardEl = delBtn.closest(".bento-card, .zone-bento-card") || delBtn;
+      scheduleDestructiveActionWithUndo(
+        `已暂移片区「${zid}」`,
+        cardEl,
+        async () => {
+          await api(`/api/zones/${encodeURIComponent(zid)}`, { method: "DELETE" });
+          await refreshOverview();
+        }
+      );
     }
   });
 }
@@ -3790,12 +3846,23 @@ async function switchActiveWorkspace(nextWsId) {
   } catch (_) {}
   state.siteMap.backdropDataUrl = null;
   state.siteMap.backdropLoaded = false;
+  state.lastRecommendedZoneId = null;
+  state.lastRecommendedRoute = null;
+  state.lastDoorWalkPath = null;
+  document.getElementById("voiceResultBox")?.classList.add("hidden");
+  if (typeof camHubState !== "undefined" && camHubState && camHubState.previewSnapshots) {
+    camHubState.previewSnapshots = {};
+  }
   state.calib.cameraId = "";
+  state.calib.dirty = false;
   await refreshWorkspacesCatalog();
   await refreshOverview();
   const cam0 = state.overview?.cameras?.[0]?.camera_id || "";
   if (cam0) {
     await loadCameraSpotsForCalib(cam0);
+  }
+  if (typeof refreshAdsDashboard === "function" && !document.getElementById("tab-ads")?.classList.contains("hidden")) {
+    await refreshAdsDashboard();
   }
   showAppleToast(`已切换至工作空间：${state.overview?.community_name || cleanId}`);
 }
@@ -3844,6 +3911,8 @@ function populateWorkspaceModalFields(mode) {
     document.getElementById("wsGreetingTplInput").value = defPreset.greeting_template || "";
     document.getElementById("wsFullTplInput").value = defPreset.full_template || "";
     document.getElementById("wsArrivalPlaceInput").value = "";
+    const coordsInpCreate = document.getElementById("wsArrivalCoordsInput");
+    if (coordsInpCreate) coordsInpCreate.value = "";
     document.getElementById("wsViewerTokPill").textContent = "选填";
     document.getElementById("wsAdminTokPill").textContent = "选填";
   } else {
@@ -3858,20 +3927,35 @@ function populateWorkspaceModalFields(mode) {
     document.getElementById("wsGreetingTplInput").value = curWs.greeting_template || "";
     document.getElementById("wsFullTplInput").value = curWs.full_template || "";
     document.getElementById("wsArrivalPlaceInput").value = curWs.arrival_place || "";
+    const coordsInpEdit = document.getElementById("wsArrivalCoordsInput");
+    if (coordsInpEdit) {
+      coordsInpEdit.value =
+        typeof curWs.arrival_lat === "number" && typeof curWs.arrival_lon === "number"
+          ? `${curWs.arrival_lat}, ${curWs.arrival_lon}`
+          : "";
+    }
     document.getElementById("wsViewerTokPill").textContent = curWs.has_access_token
       ? `已设 (${curWs.access_token_masked})`
       : "免口令";
     document.getElementById("wsAdminTokPill").textContent = curWs.has_admin_token
       ? `已设 (${curWs.admin_token_masked})`
       : "未设置";
+    const ptPill = document.getElementById("wsPatrolTokPill");
+    if (ptPill) {
+      ptPill.textContent = curWs.has_patrol_token ? `已设 (${curWs.patrol_token_masked})` : "同管理口令";
+    }
     const urls = buildWorkspaceExclusiveUrls(wsId);
     document.getElementById("wsLink18790").textContent = urls.url18790;
     document.getElementById("wsLink18791").textContent = urls.url18791;
   }
   document.getElementById("wsAccessTokenInput").value = "";
   document.getElementById("wsAdminTokenInput").value = "";
+  const ptInp = document.getElementById("wsPatrolTokenInput");
+  if (ptInp) ptInp.value = "";
   document.getElementById("wsClearAccessTokenChk").checked = false;
   document.getElementById("wsClearAdminTokenChk").checked = false;
+  const ptClr = document.getElementById("wsClearPatrolTokenChk");
+  if (ptClr) ptClr.checked = false;
   document.getElementById("wsModalFeedback").textContent = "";
   updateWorkspaceLiveBroadcastPreview();
 }
@@ -3973,7 +4057,11 @@ function bindWorkspaceModal() {
     showAppleToast("已复制本场所专属 :18791 快捷指令链接");
   });
 
-  document.getElementById("btnSaveWorkspaceModal")?.addEventListener("click", async () => {
+  document.getElementById("btnSaveWorkspaceModal")?.addEventListener("click", async (ev) => {
+    const saveBtn = ev.currentTarget;
+    const origSaveTxt = saveBtn.textContent;
+    saveBtn.disabled = true;
+    saveBtn.textContent = "⏳ 保存中…";
     const fb = document.getElementById("wsModalFeedback");
     fb.textContent = "";
     const payload = {
@@ -3985,9 +4073,20 @@ function bindWorkspaceModal() {
       greeting_template: document.getElementById("wsGreetingTplInput").value.trim(),
       full_template: document.getElementById("wsFullTplInput").value.trim(),
       arrival_place: document.getElementById("wsArrivalPlaceInput").value.trim(),
+      ...(() => {
+        const rawC = document.getElementById("wsArrivalCoordsInput")?.value?.trim() || "";
+        if (!rawC) return { arrival_lat: null, arrival_lon: null };
+        const parts = rawC.split(/[,，\s]+/).map(Number);
+        if (parts.length >= 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+          return { arrival_lat: parts[0], arrival_lon: parts[1] };
+        }
+        return {};
+      })(),
       access_token: document.getElementById("wsAccessTokenInput").value.trim(),
+      patrol_token: document.getElementById("wsPatrolTokenInput")?.value?.trim() || "",
       admin_token: document.getElementById("wsAdminTokenInput").value.trim(),
       clear_access_token: document.getElementById("wsClearAccessTokenChk").checked,
+      clear_patrol_token: Boolean(document.getElementById("wsClearPatrolTokenChk")?.checked),
       clear_admin_token: document.getElementById("wsClearAdminTokenChk").checked,
     };
     try {
@@ -4018,7 +4117,10 @@ function bindWorkspaceModal() {
         showAppleToast("工作空间设置与自定义播报语已生效");
       }
     } catch (err) {
-      fb.textContent = err.message || "保存失败";
+      fb.textContent = `❌ ${err.message || "保存失败"}`;
+    } finally {
+      saveBtn.disabled = false;
+      saveBtn.textContent = origSaveTxt;
     }
   });
 
@@ -4111,6 +4213,15 @@ function syncMapWorkspaceLayout() {
   const onDriverTab = document.getElementById("tab-driver")?.classList.contains("active") !== false;
 
   document.body.classList.toggle("studio-wide", onDriverTab && (isEdit || isSplit || isCollapsed));
+  document.body.classList.toggle("map-editing-active", onDriverTab && isEdit);
+  if (!isEdit || !onDriverTab) {
+    document.body.classList.remove("map-studio-fullscreen");
+    const fsBtn = document.getElementById("btnMapStudioFullscreen");
+    if (fsBtn) {
+      fsBtn.classList.remove("active");
+      fsBtn.textContent = "⛶ 沉浸全屏";
+    }
+  }
 
   const bento = document.getElementById("driverBentoGrid");
   const driverCard = document.getElementById("driverGuidanceCard");
@@ -4218,7 +4329,7 @@ function getSiteMapMetrics(smap) {
 }
 
 function applySiteMapViewBox(svg, worldW, worldH) {
-  const zoom = Math.min(5.5, Math.max(1.0, Number(state.siteMap.zoom || 1.0)));
+  const zoom = Math.min(5.5, Math.max(0.5, Number(state.siteMap.zoom || 1.0)));
   const visW = worldW / zoom;
   const visH = worldH / zoom;
   let cx = state.siteMap.camCenterX;
@@ -4260,7 +4371,7 @@ function zoomSiteMapAt(factor, anchorWorld = null) {
   const svg = document.getElementById("communitySvg");
   const { worldW, worldH } = getSiteMapMetrics(state.overview.site_map);
   const oldZoom = state.siteMap.zoom || 1.0;
-  const newZoom = Math.min(5.5, Math.max(1.0, +(oldZoom * factor).toFixed(3)));
+  const newZoom = Math.min(5.5, Math.max(0.5, +(oldZoom * factor).toFixed(3)));
   if (Math.abs(newZoom - oldZoom) < 0.001) return;
 
   const oldCx = state.siteMap.camCenterX ?? worldW / 2;
@@ -4269,6 +4380,9 @@ function zoomSiteMapAt(factor, anchorWorld = null) {
     const [wx, wy] = anchorWorld;
     state.siteMap.camCenterX = wx - (wx - oldCx) * (oldZoom / newZoom);
     state.siteMap.camCenterY = wy - (wy - oldCy) * (oldZoom / newZoom);
+  } else if (newZoom <= 1.001) {
+    state.siteMap.camCenterX = worldW / 2;
+    state.siteMap.camCenterY = worldH / 2;
   }
   state.siteMap.zoom = newZoom;
   applySiteMapViewBox(svg, worldW, worldH);
@@ -4619,6 +4733,9 @@ function setDesignatedPlaceMode(mode) {
 }
 
 function getSpotModelPreset(sp) {
+  if (sp?.spot_type === "elastic_strip" || sp?.vehicle_model === "elastic") {
+    return VEHICLE_MODELS_CLIENT.elastic;
+  }
   const key =
     sp?.vehicle_model ||
     (Number(sp?.map_w || 1.75) > Number(sp?.map_h || 3.25) * 1.2
@@ -4777,20 +4894,13 @@ function syncSiteMapStudioControls() {
     }
   }
 
-  // Sync vehicle count pills with state.siteMap.spotPlaceCountMode & #spotPlaceCountInput
-  const curPlaceCount = Math.max(
-    1,
-    Math.min(40, Number(document.getElementById("spotPlaceCountInput")?.value || 1))
-  );
+  // Sync clean 2-segment count switch (`auto` vs `fixed`) & conditional `- [N] +` stepper
   const isAutoCount = (state.siteMap.spotPlaceCountMode || "auto") === "auto";
   document.querySelectorAll("#spotCountPills .spot-count-pill").forEach((pill) => {
-    if (pill.dataset.countMode === "auto") {
-      pill.classList.toggle("active", isAutoCount);
-    } else {
-      const pVal = Number(pill.dataset.countVal || 0);
-      pill.classList.toggle("active", !isAutoCount && pVal === curPlaceCount);
-    }
+    const modeAttr = pill.dataset.countMode || "fixed";
+    pill.classList.toggle("active", modeAttr === "auto" ? isAutoCount : !isAutoCount);
   });
+  document.getElementById("spotFixedCountStepper")?.classList.toggle("hidden", isAutoCount);
 
   const delBtn = document.getElementById("btnMapDeleteSpot");
   if (delBtn) {
@@ -5055,6 +5165,19 @@ function syncSiteMapStudioControls() {
     }
     nodeNameInput.value = val;
     nodeNameInput.disabled = !state.siteMap.selectedNodeKind;
+  }
+  const nodeGpsInput = document.getElementById("mapNodeGpsInput");
+  if (nodeGpsInput && document.activeElement !== nodeGpsInput) {
+    let gpsStr = "";
+    if (state.siteMap.selectedNodeKind === "unit") {
+      const u = (state.siteMap.draftUnits || []).find((x) => x.unit_id === state.siteMap.selectedNodeId);
+      if (u && u.door_lat != null && u.door_lon != null) gpsStr = `${u.door_lat}, ${u.door_lon}`;
+    } else if (state.siteMap.selectedNodeKind === "gate") {
+      const g = (state.siteMap.draftGates || []).find((x) => x.gate_id === state.siteMap.selectedNodeId);
+      if (g && g.lat != null && g.lon != null) gpsStr = `${g.lat}, ${g.lon}`;
+    }
+    nodeGpsInput.value = gpsStr;
+    nodeGpsInput.disabled = !state.siteMap.selectedNodeKind;
   }
 }
 
@@ -5967,10 +6090,34 @@ function bindSiteMapControls() {
           setDesignatedPlaceMode("spots");
         }
       } else {
-        const v = Number(pill.dataset.countVal || 1);
-        setSpotPlaceCountAndMode(v, "fixed");
+        const curV = Math.max(1, Math.min(40, Number(document.getElementById("spotPlaceCountInput")?.value || 4)));
+        setSpotPlaceCountAndMode(curV, "fixed");
       }
     });
+  });
+
+  document.getElementById("btnSpotCountMinus")?.addEventListener("click", () => {
+    const inp = document.getElementById("spotPlaceCountInput");
+    const cur = Math.max(1, Math.min(40, Number(inp?.value || 4)));
+    setSpotPlaceCountAndMode(Math.max(1, cur - 1), "fixed");
+  });
+  document.getElementById("btnSpotCountPlus")?.addEventListener("click", () => {
+    const inp = document.getElementById("spotPlaceCountInput");
+    const cur = Math.max(1, Math.min(40, Number(inp?.value || 4)));
+    setSpotPlaceCountAndMode(Math.min(40, cur + 1), "fixed");
+  });
+
+  document.getElementById("btnUploadSiteMapInlineEdit")?.addEventListener("click", () => {
+    document.getElementById("btnUploadSiteMap")?.click();
+  });
+  document.getElementById("btnToggleMapBackdropEdit")?.addEventListener("click", () => {
+    document.getElementById("btnToggleMapBackdrop")?.click();
+  });
+  document.getElementById("btnMapStudioFullscreen")?.addEventListener("click", (ev) => {
+    const on = document.body.classList.toggle("map-studio-fullscreen");
+    const b = ev.currentTarget;
+    b.classList.toggle("active", on);
+    b.textContent = on ? "✕ 退出全屏" : "⛶ 沉浸全屏";
   });
 
   document.getElementById("spotPlaceCountInput")?.addEventListener("input", (e) => {
@@ -6679,6 +6826,8 @@ function bindSiteMapControls() {
     const metrics = getSiteMapMetrics(state.overview.site_map);
     const cfg = getDesignatedPlaceConfig(sourceMode, overrideModelKey);
     const preset = VEHICLE_MODELS_CLIENT[cfg.modelKey] || VEHICLE_MODELS_CLIENT.sedan;
+    const isElastic = preset.spot_type === "elastic_strip";
+    const isNoPark = preset.spot_type === "no_parking_zone";
     const w = preset.w;
     const h = preset.h;
     const isParallel = w > h * 1.2;
@@ -6692,6 +6841,53 @@ function bindSiteMapControls() {
     const spanDist = endWorld
       ? Math.hypot(endWorld[0] - anchorWorld[0], endWorld[1] - anchorWorld[1])
       : 0;
+
+    // Special Mode: Unlined Roadside Curb Strip (`elastic_strip`) OR No-Parking Fire-Lane Zone (`no_parking_zone`)
+    if (isElastic || isNoPark) {
+      if (endWorld && spanDist >= 1.2) {
+        const bx = Math.min(metrics.worldW - 1.2, Math.max(1.2, endWorld[0]));
+        const by = Math.min(metrics.worldH - 1.2, Math.max(1.2, endWorld[1]));
+        const vecDeg = (Math.atan2(by - ay, bx - ax) * 180) / Math.PI;
+        const estCap = isNoPark
+          ? 0
+          : cfg.countMode === "auto"
+          ? Math.max(1, Math.min(30, Math.round(spanDist / 3.8)))
+          : Math.max(1, cfg.count);
+        const stripW = +Math.max(3.8, spanDist).toFixed(2);
+        return [
+          {
+            wx: (ax + bx) / 2,
+            wy: (ay + by) / 2,
+            w: stripW,
+            h: preset.h,
+            angle: normalizeDeg(vecDeg + (state.siteMap.placeReverseDir ? 180 : 0)),
+            isElastic,
+            isNoPark,
+            capacity: estCap,
+            preset,
+            cfg,
+          },
+        ];
+      }
+      const nearE = findNearestRouteOrRoadTangent(ax, ay, metrics);
+      const tanDegE = nearE && nearE.dist < 32 ? nearE.angleDeg : 0;
+      const capE = isNoPark ? 0 : cfg.countMode === "auto" ? 3 : Math.max(1, cfg.count);
+      const stripWE = isNoPark ? preset.w : +(Math.max(4.0, capE * 3.7)).toFixed(2);
+      return [
+        {
+          wx: ax,
+          wy: ay,
+          w: stripWE,
+          h: preset.h,
+          angle: normalizeDeg(tanDegE + (state.siteMap.placeReverseDir ? 180 : 0)),
+          isElastic,
+          isNoPark,
+          capacity: capE,
+          preset,
+          cfg,
+        },
+      ];
+    }
 
     const items = [];
     if (endWorld && spanDist >= 1.0) {
@@ -6937,7 +7133,14 @@ function bindSiteMapControls() {
     const createdIds = [];
     previewItems.forEach((it, idx) => {
       const seqNum = sameGroupExisting + idx + 1;
-      const labelStr = gCodeNorm
+      const isElasticSpot = Boolean(it.isElastic || preset.spot_type === "elastic_strip");
+      const isNoParkSpot = Boolean(it.isNoPark || preset.spot_type === "no_parking_zone");
+      const capVal = isNoParkSpot ? 0 : isElasticSpot ? Math.max(1, Number(it.capacity || 3)) : 1;
+      const labelStr = isNoParkSpot
+        ? "禁停区"
+        : isElasticSpot
+        ? `${gCodeNorm || "顺停"}`
+        : gCodeNorm
         ? `${gCodeNorm}-${String(seqNum).padStart(2, "0")}`
         : String(seqNum).padStart(2, "0");
       const newId = `SP_${(gCodeNorm || cfg.camId || "M")
@@ -6951,10 +7154,10 @@ function bindSiteMapControls() {
         zone_id: zoneId,
         zone_name: zoneName,
         label: labelStr,
-        spot_type: "standard",
+        spot_type: isNoParkSpot ? "no_parking_zone" : isElasticSpot ? "elastic_strip" : "standard",
         compact_only: preset.compact_only ? 1 : 0,
-        capacity: 1,
-        free_units: 1,
+        capacity: capVal,
+        free_units: cfg.camId === "UNASSIGNED" ? 0 : capVal,
         status: cfg.camId === "UNASSIGNED" ? "UNKNOWN" : "FREE",
         effective_status: cfg.camId === "UNASSIGNED" ? "UNKNOWN" : "FREE",
         obstacle_type: "none",
@@ -7703,6 +7906,61 @@ function bindSiteMapControls() {
     if (state.overview) renderAbstractSvgMap(state.overview);
   });
 
+  const applyNodeGpsString = (rawGps) => {
+    if (!state.siteMap.selectedNodeKind) return;
+    pushSiteMapUndo();
+    const clean = String(rawGps || "").trim();
+    let latVal = null;
+    let lonVal = null;
+    if (clean) {
+      const parts = clean.split(/[,，\s]+/).map(Number);
+      if (parts.length >= 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+        latVal = +parts[0].toFixed(6);
+        lonVal = +parts[1].toFixed(6);
+      }
+    }
+    if (state.siteMap.selectedNodeKind === "unit") {
+      const u = (state.siteMap.draftUnits || []).find((x) => x.unit_id === state.siteMap.selectedNodeId);
+      if (u) {
+        u.door_lat = latVal;
+        u.door_lon = lonVal;
+      }
+    } else if (state.siteMap.selectedNodeKind === "gate") {
+      const g = (state.siteMap.draftGates || []).find((x) => x.gate_id === state.siteMap.selectedNodeId);
+      if (g) {
+        g.lat = latVal;
+        g.lon = lonVal;
+      }
+    }
+    syncSiteMapStudioControls();
+  };
+
+  document.getElementById("mapNodeGpsInput")?.addEventListener("change", (e) => {
+    applyNodeGpsString(e.target.value);
+  });
+
+  document.getElementById("btnMapCaptureNodeGps")?.addEventListener("click", () => {
+    if (!state.siteMap.selectedNodeKind) {
+      showAppleToast("请先在图上点选一个大门出入口或楼栋单元", "info");
+      return;
+    }
+    if (!navigator.geolocation) {
+      showAppleToast("当前浏览器不支持读取定位，请手动粘贴纬度,经度", "error");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const s = `${pos.coords.latitude.toFixed(6)}, ${pos.coords.longitude.toFixed(6)}`;
+        const inp = document.getElementById("mapNodeGpsInput");
+        if (inp) inp.value = s;
+        applyNodeGpsString(s);
+        showAppleToast(`📍 已采集坐标 (${s})，点右上角保存平面图即可生效`);
+      },
+      () => showAppleToast("读取定位失败，请允许定位权限或手动输入坐标", "error"),
+      { enableHighAccuracy: true, timeout: 6000 }
+    );
+  });
+
   document.getElementById("btnMapDeleteNode")?.addEventListener("click", () => {
     if (state.siteMap.selectedNodeKind === "unit") {
       const units = state.siteMap.draftUnits || [];
@@ -7775,7 +8033,7 @@ function bindSiteMapControls() {
       await refreshOverview();
       showAppleToast("✅ 已保存 2F 态势路网与平面微调（步行测距矩阵已自动重算）");
     } catch (err) {
-      alert(`保存平面图微调失败：${err.message}`);
+      showAppleToast(`保存平面图微调失败：${err.message}`, "error");
     } finally {
       btnSave.disabled = false;
     }
@@ -9239,7 +9497,7 @@ async function uploadAndGenerateSiteMap(dataUrl) {
       enterSiteMapEditMode();
     }
   } catch (err) {
-    alert(`平面图生成失败：${err.message}`);
+    showAppleToast(`平面图生成失败：${err.message}`, "error");
   } finally {
     loading.classList.add("hidden");
     btnUpload.disabled = false;
@@ -9349,8 +9607,8 @@ function renderAbstractSvgMap(data) {
   // Helper for directional flow chevrons on unified 2F roads & routes (arc-length spaced)
   const renderChevronAlongSegments = (ptsArr, color, scaleMul = 1.0, twoWay = false) => {
     let chevHtml = "";
-    const stepWorld = 10.5;
-    let nextAt = 4.5;
+    const stepWorld = 16.0;
+    let nextAt = 6.0;
     let accum = 0;
     for (let i = 0; i < ptsArr.length - 1; i++) {
       const [x1, y1] = ptsArr[i];
@@ -9361,30 +9619,20 @@ function renderAbstractSvgMap(data) {
       if (segLen < 0.05) continue;
       const ang = (Math.atan2(dy, dx) * 180) / Math.PI;
       while (nextAt <= accum + segLen) {
-        const t = Math.max(0.08, Math.min(0.92, (nextAt - accum) / segLen));
+        const t = Math.max(0.12, Math.min(0.88, (nextAt - accum) / segLen));
         const cx = x1 + dx * t;
         const cy = y1 + dy * t;
-        const s = 0.72 * scaleMul;
-        chevHtml += `<g transform="translate(${cx.toFixed(2)} ${cy.toFixed(2)}) rotate(${ang.toFixed(
-          1
-        )})">
-          <polygon points="${(1.25 * s).toFixed(2)},0 ${(-0.85 * s).toFixed(2)},${(
-          -0.85 * s
-        ).toFixed(2)} ${(-0.38 * s).toFixed(2)},0 ${(-0.85 * s).toFixed(2)},${(
-          0.85 * s
-        ).toFixed(2)}" fill="${color}"/>
+        const s = 0.82 * scaleMul;
+        chevHtml += `<g transform="translate(${cx.toFixed(2)} ${cy.toFixed(2)}) rotate(${ang.toFixed(1)})">
+          <polyline points="${(-0.55 * s).toFixed(2)},${(-0.52 * s).toFixed(2)} ${(0.38 * s).toFixed(2)},0 ${(-0.55 * s).toFixed(2)},${(0.52 * s).toFixed(2)}"
+                    fill="none" stroke="${color}" stroke-width="${(0.32 * s).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>
         </g>`;
-        if (twoWay && segLen > 7.5) {
+        if (twoWay && segLen > 9.0) {
           const cx2 = x1 + dx * Math.min(0.86, t + 0.16);
           const cy2 = y1 + dy * Math.min(0.86, t + 0.16);
-          chevHtml += `<g transform="translate(${cx2.toFixed(2)} ${cy2.toFixed(2)}) rotate(${(
-            ang + 180
-          ).toFixed(1)})">
-            <polygon points="${(1.05 * s).toFixed(2)},0 ${(-0.75 * s).toFixed(2)},${(
-            -0.75 * s
-          ).toFixed(2)} ${(-0.32 * s).toFixed(2)},0 ${(-0.75 * s).toFixed(2)},${(
-            0.75 * s
-          ).toFixed(2)}" fill="${color}" opacity="0.82"/>
+          chevHtml += `<g transform="translate(${cx2.toFixed(2)} ${cy2.toFixed(2)}) rotate(${(ang + 180).toFixed(1)})" opacity="0.82">
+            <polyline points="${(-0.50 * s).toFixed(2)},${(-0.48 * s).toFixed(2)} ${(0.34 * s).toFixed(2)},0 ${(-0.50 * s).toFixed(2)},${(0.48 * s).toFixed(2)}"
+                      fill="none" stroke="${color}" stroke-width="${(0.30 * s).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>
           </g>`;
         }
         nextAt += stepWorld;
@@ -9394,7 +9642,7 @@ function renderAbstractSvgMap(data) {
     return chevHtml;
   };
 
-  // 1. Unified 2F Vehicular Roads Layer (Road Surface + Flow Chevrons + Editor Handles)
+  // 1. Unified 2F Vehicular Roads Layer (Apple Maps 3-Layer Road Deck + Clean Feather Chevrons)
   roads.forEach((r, rIdx) => {
     const ptsArr = (r.points || []).map(([rx, ry]) => [px(rx), py(ry)]);
     if (ptsArr.length < 2) return;
@@ -9403,21 +9651,16 @@ function renderAbstractSvgMap(data) {
     const isSelRoad = isEditing && subTool === "roads" && rIdx === state.siteMap.selectedRoadIdx;
     const isTwoWay = r.one_way === false || r.direction === "twoway";
 
+    const casingStroke = isSelRoad ? "rgba(0, 113, 227, 0.55)" : "rgba(30, 41, 59, 0.22)";
     const roadFillStroke = state.siteMap.showBackdrop
       ? isSelRoad
-        ? "rgba(0, 113, 227, 0.34)"
-        : "rgba(148, 163, 184, 0.38)"
+        ? "rgba(219, 234, 254, 0.86)"
+        : "rgba(248, 250, 252, 0.78)"
       : isSelRoad
-      ? "rgba(0, 113, 227, 0.24)"
+      ? "#DBEAFE"
       : "#E2E8F0";
 
-    const centerDashStroke = isSelRoad
-      ? "#0071E3"
-      : state.siteMap.showBackdrop
-      ? "rgba(2, 132, 199, 0.62)"
-      : "rgba(14, 165, 233, 0.45)";
-
-    const chevColor = isSelRoad ? "#0071E3" : "rgba(2, 132, 199, 0.80)";
+    const chevColor = isSelRoad ? "#0071E3" : "rgba(3, 105, 161, 0.75)";
     const selectAttr =
       isEditing && subTool === "roads"
         ? `data-road-select="${rIdx}" style="cursor:pointer"`
@@ -9425,35 +9668,42 @@ function renderAbstractSvgMap(data) {
 
     html += `
       <g ${selectAttr}>
+        <polyline points="${ptsStr}" fill="none" stroke="${casingStroke}"
+                  stroke-width="${(rw + 0.52).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>
         <polyline points="${ptsStr}" fill="none" stroke="${roadFillStroke}"
-                  stroke-width="${rw}" stroke-linecap="round" stroke-linejoin="round"/>
-        <polyline points="${ptsStr}" fill="none" stroke="${centerDashStroke}"
-                  stroke-width="${isSelRoad ? 0.52 : 0.40}" stroke-dasharray="1.6,1.3"/>
-        ${renderChevronAlongSegments(ptsArr, chevColor, isSelRoad ? 1.12 : 0.92, isTwoWay)}
+                  stroke-width="${rw.toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>
+        ${
+          isTwoWay
+            ? `<polyline points="${ptsStr}" fill="none" stroke="rgba(100, 116, 139, 0.38)" stroke-width="0.28" stroke-dasharray="1.4,1.4"/>`
+            : ""
+        }
+        ${renderChevronAlongSegments(ptsArr, chevColor, isSelRoad ? 1.08 : 0.92, isTwoWay)}
       </g>
     `;
 
     if (isEditing && subTool === "roads") {
-      // Midpoint '+' insertion handles
-      for (let i = 0; i < ptsArr.length - 1; i++) {
-        const mxW = +((ptsArr[i][0] + ptsArr[i + 1][0]) / 2).toFixed(2);
-        const myW = +((ptsArr[i][1] + ptsArr[i + 1][1]) / 2).toFixed(2);
-        const mr = +(0.95 * invScale).toFixed(2);
-        html += `
-          <g class="road-mid-handle" data-drag-kind="road-mid" data-road-idx="${rIdx}" data-seg-idx="${i}">
-            <circle cx="${mxW}" cy="${myW}" r="${mr}" fill="#FFFFFF" stroke="#0071E3" stroke-width="${(
-          0.32 * invScale
-        ).toFixed(2)}" opacity="${isSelRoad ? 0.96 : 0.65}"/>
-            <text x="${mxW}" y="${(myW + 0.36 * invScale).toFixed(2)}" font-size="${(
-          1.15 * invScale
-        ).toFixed(2)}" fill="#0071E3" font-weight="700" text-anchor="middle">＋</text>
-          </g>
-        `;
+      // Show midpoint '+' insertion handles ONLY on the selected road to keep canvas clean
+      if (isSelRoad) {
+        for (let i = 0; i < ptsArr.length - 1; i++) {
+          const mxW = +((ptsArr[i][0] + ptsArr[i + 1][0]) / 2).toFixed(2);
+          const myW = +((ptsArr[i][1] + ptsArr[i + 1][1]) / 2).toFixed(2);
+          const mr = +(0.88 * invScale).toFixed(2);
+          html += `
+            <g class="road-mid-handle" data-drag-kind="road-mid" data-road-idx="${rIdx}" data-seg-idx="${i}">
+              <circle cx="${mxW}" cy="${myW}" r="${mr}" fill="#FFFFFF" stroke="#0071E3" stroke-width="${(
+            0.30 * invScale
+          ).toFixed(2)}" opacity="0.94"/>
+              <text x="${mxW}" y="${(myW + 0.34 * invScale).toFixed(2)}" font-size="${(
+            1.05 * invScale
+          ).toFixed(2)}" fill="#0071E3" font-weight="700" text-anchor="middle">＋</text>
+            </g>
+          `;
+        }
       }
       // Vertex handles (start node highlighted emerald so direction is immediately clear)
       ptsArr.forEach(([vx, vy], pIdx) => {
         const isSelPt = isSelRoad && pIdx === state.siteMap.selectedRoadPtIdx;
-        const vr = +((isSelPt ? 1.35 : 1.08) * invScale).toFixed(2);
+        const vr = +((isSelPt ? 1.30 : isSelRoad ? 1.02 : 0.78) * invScale).toFixed(2);
         const ptFill =
           pIdx === 0 && !isTwoWay
             ? "#16A34A"
@@ -9465,7 +9715,7 @@ function renderAbstractSvgMap(data) {
         html += `
           <circle cx="${vx}" cy="${vy}" r="${vr}"
                   fill="${ptFill}"
-                  stroke="#FFFFFF" stroke-width="${(0.38 * invScale).toFixed(2)}"
+                  stroke="#FFFFFF" stroke-width="${(0.34 * invScale).toFixed(2)}"
                   class="draggable-node" data-drag-kind="road-pt" data-road-idx="${rIdx}" data-pt-idx="${pIdx}">
             <title>${pIdx === 0 && !isTwoWay ? "单向驶入起点" : `车行道折点 #${pIdx + 1}`}（右键删除）</title>
           </circle>
@@ -9482,55 +9732,58 @@ function renderAbstractSvgMap(data) {
       : draftWorld;
     const pStr = previewPts.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(" ");
     html += `
-      <polyline points="${pStr}" fill="none" stroke="rgba(0,113,227,0.45)" stroke-width="3.6" stroke-linecap="round" stroke-dasharray="1.8,1.2"/>
-      ${renderChevronAlongSegments(previewPts, "#0071E3", 1.05, false)}
+      <polyline points="${pStr}" fill="none" stroke="rgba(0,113,227,0.28)" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <polyline points="${pStr}" fill="none" stroke="#0071E3" stroke-width="0.45" stroke-linecap="round" stroke-dasharray="1.4,1.0"/>
+      ${renderChevronAlongSegments(previewPts, "#0071E3", 1.02, false)}
     `;
     draftWorld.forEach(([vx, vy], i) => {
       html += `<circle cx="${vx.toFixed(2)}" cy="${vy.toFixed(2)}" r="${(
-        1.1 * invScale
-      ).toFixed(2)}" fill="${i === 0 ? "#16A34A" : "#0071E3"}" stroke="#FFFFFF" stroke-width="0.35"/>`;
+        1.05 * invScale
+      ).toFixed(2)}" fill="${i === 0 ? "#16A34A" : "#0071E3"}" stroke="#FFFFFF" stroke-width="0.34"/>`;
     });
   }
 
-  // 1.3 2F Courtyard Pedestrian Walkways Layer (Walk-only footpaths + magnetic snap handles)
+  // 1.3 2F Courtyard Pedestrian Walkways Layer (Contrast White Casing + Emerald Stepping Dots)
   walkways.forEach((wk, wIdx) => {
     const ptsArr = (wk.points || []).map(([wx, wy]) => [px(wx), py(wy)]);
     if (ptsArr.length < 2) return;
     const ptsStr = ptsArr.map(([x, y]) => `${x},${y}`).join(" ");
     const isSelWk =
       isEditing && subTool === "walkways" && wIdx === state.siteMap.selectedWalkwayIdx;
-    const haloStroke = isSelWk ? "rgba(16, 185, 129, 0.28)" : "rgba(16, 185, 129, 0.15)";
-    const dashStroke = isSelWk ? "#059669" : "#10B981";
+    const casingStroke = isSelWk ? "rgba(255, 255, 255, 0.96)" : "rgba(255, 255, 255, 0.88)";
+    const dashStroke = isSelWk ? "#047857" : "#0D9488";
     const selectAttr =
       isEditing && subTool === "walkways"
         ? `data-walkway-select="${wIdx}" style="cursor:pointer"`
         : "";
     html += `
       <g ${selectAttr}>
-        <polyline points="${ptsStr}" fill="none" stroke="${haloStroke}" stroke-width="${
-      isSelWk ? 2.15 : 1.55
+        <polyline points="${ptsStr}" fill="none" stroke="${casingStroke}" stroke-width="${
+      isSelWk ? 1.55 : 1.24
     }" stroke-linecap="round" stroke-linejoin="round"/>
         <polyline points="${ptsStr}" fill="none" stroke="${dashStroke}" stroke-width="${
-      isSelWk ? 0.62 : 0.46
-    }" stroke-dasharray="1.05,0.85" stroke-linecap="round" stroke-linejoin="round"/>
+      isSelWk ? 0.72 : 0.58
+    }" stroke-dasharray="0.22,1.06" stroke-linecap="round" stroke-linejoin="round"/>
       </g>
     `;
 
     if (isEditing && subTool === "walkways") {
-      for (let i = 0; i < ptsArr.length - 1; i++) {
-        const mxW = +((ptsArr[i][0] + ptsArr[i + 1][0]) / 2).toFixed(2);
-        const myW = +((ptsArr[i][1] + ptsArr[i + 1][1]) / 2).toFixed(2);
-        const mr = +(0.90 * invScale).toFixed(2);
-        html += `
-          <g class="road-mid-handle" data-drag-kind="walkway-mid" data-walkway-idx="${wIdx}" data-seg-idx="${i}">
-            <circle cx="${mxW}" cy="${myW}" r="${mr}" fill="#FFFFFF" stroke="#10B981" stroke-width="${(
-          0.30 * invScale
-        ).toFixed(2)}" opacity="${isSelWk ? 0.96 : 0.68}"/>
-            <text x="${mxW}" y="${(myW + 0.35 * invScale).toFixed(2)}" font-size="${(
-          1.10 * invScale
-        ).toFixed(2)}" fill="#059669" font-weight="700" text-anchor="middle">＋</text>
-          </g>
-        `;
+      if (isSelWk) {
+        for (let i = 0; i < ptsArr.length - 1; i++) {
+          const mxW = +((ptsArr[i][0] + ptsArr[i + 1][0]) / 2).toFixed(2);
+          const myW = +((ptsArr[i][1] + ptsArr[i + 1][1]) / 2).toFixed(2);
+          const mr = +(0.86 * invScale).toFixed(2);
+          html += `
+            <g class="road-mid-handle" data-drag-kind="walkway-mid" data-walkway-idx="${wIdx}" data-seg-idx="${i}">
+              <circle cx="${mxW}" cy="${myW}" r="${mr}" fill="#FFFFFF" stroke="#10B981" stroke-width="${(
+            0.30 * invScale
+          ).toFixed(2)}" opacity="0.95"/>
+              <text x="${mxW}" y="${(myW + 0.34 * invScale).toFixed(2)}" font-size="${(
+            1.05 * invScale
+          ).toFixed(2)}" fill="#059669" font-weight="700" text-anchor="middle">＋</text>
+            </g>
+          `;
+        }
       }
       ptsArr.forEach(([vx, vy], pIdx) => {
         const isSelPt = isSelWk && pIdx === state.siteMap.selectedWalkwayPtIdx;
@@ -9729,11 +9982,14 @@ function renderAbstractSvgMap(data) {
 
     const effSt = sp.effective_status || sp.status || "FREE";
     const obsType = sp.obstacle_type || "none";
-    let fill = "#24B83B";
-    if (effSt === "FREE" && obsType === "movable") fill = "#0D9488";
+    const isElasticStrip = sp.spot_type === "elastic_strip";
+    const isNoParkZone = sp.spot_type === "no_parking_zone";
+    let fill = "#10B981";
+    if (isNoParkZone) fill = effSt === "OCCUPIED" ? "rgba(220, 38, 38, 0.36)" : "rgba(220, 38, 38, 0.12)";
+    else if (effSt === "FREE" && obsType === "movable") fill = "#0D9488";
     else if (effSt === "FREE" && obsType === "pedestrian") fill = "#0284C7";
-    else if (effSt === "OCCUPIED") fill = "#F03226";
-    else if (effSt === "BLOCKED") fill = "#F58A00";
+    else if (effSt === "OCCUPIED") fill = "#64748B";
+    else if (effSt === "BLOCKED") fill = "#D97706";
     else if (effSt === "UNKNOWN") fill = "#64748B";
 
     const isRecZone =
@@ -9752,7 +10008,7 @@ function renderAbstractSvgMap(data) {
 
     const isUnassigned = !sp.camera_id || sp.camera_id === "UNASSIGNED";
     const statusCn = isUnassigned
-      ? "待接入摄像头(规划态)"
+      ? "待接入摄像头(规划蓝图态)"
       : effSt === "FREE" && obsType === "movable"
       ? "可移轻物(可停)"
       : effSt === "FREE" && obsType === "pedestrian"
@@ -9765,8 +10021,8 @@ function renderAbstractSvgMap(data) {
       ? "死锁禁停"
       : "待抓拍/离线";
 
-    if (isUnassigned) {
-      fill = "#475569";
+    if (isUnassigned && !isNoParkZone) {
+      fill = isElasticStrip ? "rgba(13, 148, 136, 0.20)" : "rgba(37, 99, 235, 0.18)";
     }
 
     const spTags = Array.isArray(sp.tags) ? sp.tags : [];
@@ -9812,15 +10068,23 @@ function renderAbstractSvgMap(data) {
     const outerStroke = isSelSpot || isTagPopSel
       ? "#0071E3"
       : isSelGroup
-      ? "rgba(0, 113, 227, 0.85)"
+      ? "rgba(0, 113, 227, 0.88)"
       : isEvSpot
       ? "#059669"
       : isUnassigned
-      ? "#F59E0B"
-      : "rgba(15, 23, 42, 0.36)";
-    const outerStrokeW = isSelSpot || isTagPopSel ? 0.38 : isSelGroup ? 0.28 : isEvSpot ? 0.28 : isUnassigned ? 0.26 : 0.20;
-    const outerDash = isUnassigned && !isSelSpot && !isTagPopSel ? `stroke-dasharray="0.65,0.4"` : "";
+      ? isElasticStrip
+        ? "#0D9488"
+        : "#2563EB"
+      : "rgba(15, 23, 42, 0.32)";
+    const outerStrokeW = isSelSpot || isTagPopSel ? 0.36 : isSelGroup ? 0.28 : isUnassigned ? 0.26 : 0.18;
+    const outerDash = isElasticStrip
+      ? `stroke-dasharray="0.85,0.48"`
+      : isUnassigned && !isSelSpot && !isTagPopSel
+      ? `stroke-dasharray="0.62,0.36"`
+      : "";
     const dimOpacityAttr = !filterMatched ? `opacity="0.22"` : "";
+    const stallRx = isElasticStrip ? Math.min(1.05, h * 0.45).toFixed(2) : "0.38";
+    const lblTextColor = isUnassigned ? (isElasticStrip ? "#0F766E" : "#1E3A8A") : "#FFFFFF";
 
     html += `<g transform="translate(${sx.toFixed(2)} ${sy.toFixed(2)}) rotate(${angle.toFixed(
       1
@@ -9846,76 +10110,70 @@ function renderAbstractSvgMap(data) {
       )}" rx="0.65" fill="rgba(40, 205, 65, 0.28)" stroke="#28CD41" stroke-width="0.30"/>`;
     }
 
-    // Crisp stall rectangle with high-contrast keyline + subtle inner white rim
+    // Crisp architectural stall / curb bay
     html += `
       <rect x="${(-w / 2).toFixed(2)}" y="${(-h / 2).toFixed(2)}" width="${w.toFixed(
       2
-    )}" height="${h.toFixed(2)}" rx="0.36"
+    )}" height="${h.toFixed(2)}" rx="${stallRx}"
             fill="${fill}" stroke="${outerStroke}" stroke-width="${outerStrokeW}" ${outerDash}/>
-      <rect x="${(-w / 2 + 0.14).toFixed(2)}" y="${(-h / 2 + 0.14).toFixed(2)}" width="${Math.max(
-      0.2,
-      w - 0.28
-    ).toFixed(2)}" height="${Math.max(0.2, h - 0.28).toFixed(2)}" rx="0.26"
-            fill="none" stroke="rgba(255,255,255,0.72)" stroke-width="0.14"/>
+      ${
+        !isUnassigned && !isElasticStrip
+          ? `<rect x="${(-w / 2 + 0.14).toFixed(2)}" y="${(-h / 2 + 0.14).toFixed(2)}" width="${Math.max(
+              0.2,
+              w - 0.28
+            ).toFixed(2)}" height="${Math.max(0.2, h - 0.28).toFixed(2)}" rx="0.26"
+                  fill="none" stroke="rgba(255,255,255,0.62)" stroke-width="0.12"/>`
+          : ""
+      }
     `;
 
-    // Top-down vehicle model silhouette + orientation nose indicator
-    if (sp.spot_type === "elastic_strip") {
-      const cap = Math.max(2, Number(sp.capacity || 3));
-      for (let k = 1; k < cap; k++) {
-        const divX = -w / 2 + (w * k) / cap;
-        html += `<line x1="${divX.toFixed(2)}" y1="${(-h * 0.38).toFixed(
+    // Vehicle silhouette: Unlined Curb Zone (`elastic_strip`) shows soft ghost cars; Lined Stall shows crisp nose mark
+    if (isElasticStrip) {
+      const cap = Math.max(1, Math.min(12, Number(sp.capacity || 3)));
+      const slotSpan = w / cap;
+      const carW = Math.min(2.6, slotSpan * 0.68);
+      const carH = Math.min(1.25, h * 0.54);
+      const ghostStroke = isUnassigned ? "rgba(13,148,136,0.45)" : "rgba(255,255,255,0.48)";
+      for (let k = 0; k < cap; k++) {
+        const cxCar = -w / 2 + slotSpan * (k + 0.5);
+        html += `<rect x="${(cxCar - carW / 2).toFixed(2)}" y="${(-carH / 2).toFixed(
           2
-        )}" x2="${divX.toFixed(2)}" y2="${(h * 0.38).toFixed(
+        )}" width="${carW.toFixed(2)}" height="${carH.toFixed(2)}" rx="${(carH * 0.32).toFixed(
           2
-        )}" stroke="rgba(255,255,255,0.62)" stroke-width="0.18" stroke-dasharray="0.45,0.35"/>`;
+        )}" fill="none" stroke="${ghostStroke}" stroke-width="0.14" stroke-dasharray="0.4,0.28"/>`;
       }
     } else if (w > h * 1.22) {
-      // Horizontal / Parallel Car Silhouette (nose pointing +X right along driving direction)
-      const cw = w * 0.76;
-      const ch = h * 0.68;
-      html += `
-        <rect x="${(-cw / 2).toFixed(2)}" y="${(-ch / 2).toFixed(2)}" width="${cw.toFixed(
+      const noseCol = isUnassigned ? "rgba(37,99,235,0.75)" : "rgba(255,255,255,0.85)";
+      if (effSt === "OCCUPIED" && !isUnassigned) {
+        const cw = w * 0.74;
+        const ch = h * 0.64;
+        html += `<rect x="${(-cw / 2).toFixed(2)}" y="${(-ch / 2).toFixed(2)}" width="${cw.toFixed(
+          2
+        )}" height="${ch.toFixed(2)}" rx="${(ch * 0.3).toFixed(
+          2
+        )}" fill="rgba(255,255,255,0.22)" stroke="rgba(255,255,255,0.65)" stroke-width="0.12"/>`;
+      }
+      html += `<line x1="${(w / 2 - 0.30).toFixed(2)}" y1="${(-h * 0.25).toFixed(
         2
-      )}" height="${ch.toFixed(2)}" rx="${(ch * 0.28).toFixed(
+      )}" x2="${(w / 2 - 0.30).toFixed(2)}" y2="${(h * 0.25).toFixed(
         2
-      )}" fill="rgba(255,255,255,0.16)" stroke="rgba(255,255,255,0.58)" stroke-width="0.13"/>
-        <polygon points="${(cw * 0.10).toFixed(2)},${(-ch * 0.36).toFixed(2)} ${(
-        cw * 0.32
-      ).toFixed(2)},${(-ch * 0.28).toFixed(2)} ${(cw * 0.32).toFixed(2)},${(
-        ch * 0.28
-      ).toFixed(2)} ${(cw * 0.10).toFixed(2)},${(ch * 0.36).toFixed(
-        2
-      )}" fill="rgba(255,255,255,0.34)"/>
-        <line x1="${(w / 2 - 0.34).toFixed(2)}" y1="${(-h * 0.26).toFixed(
-        2
-      )}" x2="${(w / 2 - 0.34).toFixed(2)}" y2="${(h * 0.26).toFixed(
-        2
-      )}" stroke="rgba(255,255,255,0.88)" stroke-width="0.20" stroke-linecap="round"/>
-      `;
+      )}" stroke="${noseCol}" stroke-width="0.20" stroke-linecap="round"/>`;
     } else {
-      // Vertical / Angled Car Silhouette (nose pointing -Y top edge)
-      const cw = w * 0.70;
-      const ch = h * 0.76;
-      html += `
-        <rect x="${(-cw / 2).toFixed(2)}" y="${(-ch / 2).toFixed(2)}" width="${cw.toFixed(
+      const noseCol = isUnassigned ? "rgba(37,99,235,0.75)" : "rgba(255,255,255,0.85)";
+      if (effSt === "OCCUPIED" && !isUnassigned) {
+        const cw = w * 0.66;
+        const ch = h * 0.74;
+        html += `<rect x="${(-cw / 2).toFixed(2)}" y="${(-ch / 2).toFixed(2)}" width="${cw.toFixed(
+          2
+        )}" height="${ch.toFixed(2)}" rx="${(cw * 0.3).toFixed(
+          2
+        )}" fill="rgba(255,255,255,0.22)" stroke="rgba(255,255,255,0.65)" stroke-width="0.12"/>`;
+      }
+      html += `<line x1="${(-w * 0.26).toFixed(2)}" y1="${(-h / 2 + 0.32).toFixed(
         2
-      )}" height="${ch.toFixed(2)}" rx="${(cw * 0.28).toFixed(
+      )}" x2="${(w * 0.26).toFixed(2)}" y2="${(-h / 2 + 0.32).toFixed(
         2
-      )}" fill="rgba(255,255,255,0.16)" stroke="rgba(255,255,255,0.58)" stroke-width="0.13"/>
-        <polygon points="${(-cw * 0.36).toFixed(2)},${(-ch * 0.10).toFixed(2)} ${(
-        cw * 0.36
-      ).toFixed(2)},${(-ch * 0.10).toFixed(2)} ${(cw * 0.28).toFixed(2)},${(
-        -ch * 0.32
-      ).toFixed(2)} ${(-cw * 0.28).toFixed(2)},${(-ch * 0.32).toFixed(
-        2
-      )}" fill="rgba(255,255,255,0.34)"/>
-        <line x1="${(-w * 0.28).toFixed(2)}" y1="${(-h / 2 + 0.36).toFixed(
-        2
-      )}" x2="${(w * 0.28).toFixed(2)}" y2="${(-h / 2 + 0.36).toFixed(
-        2
-      )}" stroke="rgba(255,255,255,0.88)" stroke-width="0.20" stroke-linecap="round"/>
-      `;
+      )}" stroke="${noseCol}" stroke-width="0.20" stroke-linecap="round"/>`;
     }
 
     if (sp.pending_status) {
@@ -9926,20 +10184,32 @@ function renderAbstractSvgMap(data) {
       )}" rx="0.45" fill="none" stroke="#5856D6" stroke-width="0.34" stroke-dasharray="0.65,0.42"/>`;
     }
 
-    // Upright stall label
+    // Upright stall / curb-zone label (auto-flipped 180° when upside-down!)
     const minDim = Math.min(w, h);
-    if (sp.spot_type === "elastic_strip") {
-      const lblTxt = `${sp.label || "顺停"} 余${sp.free_units ?? 0}/${sp.capacity || 1}`;
-      html += `<text x="0" y="0.42" font-size="1.15" fill="#FFFFFF" font-weight="700" text-anchor="middle">${escapeHtml(
+    if (isElasticStrip) {
+      const capN = Math.max(1, Number(sp.capacity || 1));
+      const lblTxt = isUnassigned
+        ? `顺停 · 约${capN}辆`
+        : `顺停 余${sp.free_units ?? 0}/${capN}`;
+      const flipRot = Math.abs(angle) > 90 ? 180 : 0;
+      const pillW = Math.min(w - 0.4, Math.max(4.6, lblTxt.length * 0.92 + 1.1));
+      html += `<g transform="rotate(${flipRot})" pointer-events="none">
+        <rect x="${(-pillW / 2).toFixed(2)}" y="-0.72" width="${pillW.toFixed(
+        2
+      )}" height="1.44" rx="0.72" fill="${
+        isUnassigned ? "rgba(255,255,255,0.90)" : "rgba(15,23,42,0.56)"
+      }"/>
+        <text x="0" y="0.34" font-size="0.92" fill="${lblTextColor}" font-weight="700" text-anchor="middle">${escapeHtml(
         lblTxt
-      )}</text>`;
+      )}</text>
+      </g>`;
     } else if (minDim >= 1.1) {
       const shortLbl = shortenSpotLabel(sp.label, idx);
-      const fontSz = Math.min(1.18, Math.max(0.82, minDim * 0.56)).toFixed(2);
-      html += `<g transform="rotate(${(-angle).toFixed(1)})">
+      const fontSz = Math.min(1.04, Math.max(0.76, minDim * 0.48)).toFixed(2);
+      html += `<g transform="rotate(${(-angle).toFixed(1)})" pointer-events="none">
         <text x="0" y="${(Number(fontSz) * 0.35).toFixed(
           2
-        )}" font-size="${fontSz}" fill="#FFFFFF" font-weight="700" text-anchor="middle">${escapeHtml(
+        )}" font-size="${fontSz}" fill="${lblTextColor}" font-weight="700" text-anchor="middle">${escapeHtml(
         shortLbl
       )}</text>
       </g>`;
@@ -10872,8 +11142,22 @@ function updateSpotPlacePreviewDom(
   }
 
   items.forEach((it, idx) => {
-    const { wx, wy, w, h, angle } = it;
+    const { wx, wy, w, h, angle, isElastic, capacity } = it;
     const isParallel = w > h * 1.2;
+    if (isElastic) {
+      const rxEl = Math.min(1.05, h * 0.45).toFixed(2);
+      const flipEl = Math.abs(angle) > 90 ? 180 : 0;
+      markup += `
+        <g transform="translate(${wx.toFixed(2)}, ${wy.toFixed(2)}) rotate(${angle.toFixed(1)})" opacity="0.92">
+          <rect x="${(-w / 2).toFixed(2)}" y="${(-h / 2).toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" rx="${rxEl}"
+                fill="rgba(13, 148, 136, 0.22)" stroke="#0D9488" stroke-width="${(0.36 * invScale).toFixed(2)}" stroke-dasharray="${(0.85 * invScale).toFixed(2)},${(0.48 * invScale).toFixed(2)}"/>
+          <g transform="rotate(${flipEl})">
+            <text x="0" y="${(0.35 * invScale).toFixed(2)}" font-size="${(0.95 * invScale).toFixed(2)}" fill="#0F766E" font-weight="800" text-anchor="middle">无划线顺停 · 约${capacity || 1}辆</text>
+          </g>
+        </g>
+      `;
+      return;
+    }
     const nose = isParallel
       ? `<line x1="${(w * 0.36).toFixed(2)}" y1="${(-h * 0.34).toFixed(2)}" x2="${(
           w * 0.36
@@ -10894,15 +11178,15 @@ function updateSpotPlacePreviewDom(
       2
     )}" width="${w.toFixed(2)}" height="${h.toFixed(
       2
-    )}" rx="0.4" fill="rgba(16, 185, 129, 0.24)" stroke="#059669" stroke-width="${(
-      0.36 * invScale
-    ).toFixed(2)}" stroke-dasharray="${(0.7 * invScale).toFixed(2)},${(
-      0.45 * invScale
+    )}" rx="0.4" fill="rgba(37, 99, 235, 0.20)" stroke="#2563EB" stroke-width="${(
+      0.34 * invScale
+    ).toFixed(2)}" stroke-dasharray="${(0.68 * invScale).toFixed(2)},${(
+      0.42 * invScale
     ).toFixed(2)}"/>
         ${nose}
         <text x="0" y="${(0.35 * invScale).toFixed(2)}" font-size="${(
-      Math.min(w, h) * 0.45
-    ).toFixed(2)}" fill="#065F46" font-weight="800" text-anchor="middle">${numTxt}</text>
+      Math.min(w, h) * 0.42
+    ).toFixed(2)}" fill="#1E3A8A" font-weight="800" text-anchor="middle">${numTxt}</text>
       </g>
     `;
   });
@@ -10912,10 +11196,13 @@ function updateSpotPlacePreviewDom(
     sourceMode === "routes"
       ? items[0]?.cfg?.parsed?.code || items[0]?.cfg?.rawCode || allocateNextGroupCode()
       : allocateNextGroupCode();
+  const badgeCaption = items[0]?.isElastic
+    ? `${nextGroupLbl} · 顺停约 ${items[0].capacity || 1} 辆`
+    : `新组 ${nextGroupLbl} · ${items.length} 位`;
   const minPreviewY = Math.min(...items.map((it) => it.wy - Math.max(it.w, it.h) * 0.6));
   const avgPreviewX = items.reduce((s, it) => s + it.wx, 0) / items.length;
   const badgeY = Math.max(2.2, minPreviewY - 1.55 * invScale);
-  const badgeW = 9.4 * invScale;
+  const badgeW = Math.max(9.4, badgeCaption.length * 1.05 + 1.8) * invScale;
   const badgeH = 1.95 * invScale;
   markup += `
     <g pointer-events="none">
@@ -10923,16 +11210,16 @@ function updateSpotPlacePreviewDom(
     badgeY - badgeH / 2
   ).toFixed(2)}" width="${badgeW.toFixed(2)}" height="${badgeH.toFixed(2)}" rx="${(
     0.85 * invScale
-  ).toFixed(2)}" fill="#059669" stroke="#FFFFFF" stroke-width="${(0.24 * invScale).toFixed(
+  ).toFixed(2)}" fill="${items[0]?.isElastic ? "#0D9488" : "#2563EB"}" stroke="#FFFFFF" stroke-width="${(0.24 * invScale).toFixed(
     2
   )}"/>
       <text x="${avgPreviewX.toFixed(2)}" y="${(badgeY + 0.38 * invScale).toFixed(
     2
-  )}" font-size="${(1.06 * invScale).toFixed(
+  )}" font-size="${(1.02 * invScale).toFixed(
     2
-  )}" fill="#FFFFFF" font-weight="800" text-anchor="middle">新组 ${escapeHtml(
-    nextGroupLbl
-  )} · ${items.length} 辆</text>
+  )}" fill="#FFFFFF" font-weight="800" text-anchor="middle">${escapeHtml(
+    badgeCaption
+  )}</text>
     </g>
   `;
 
@@ -11798,7 +12085,7 @@ function openCameraCrudForm(mode = "create") {
   if (mode === "edit") {
     const camId = state.calib.cameraId || document.getElementById("calibCameraSelect")?.value;
     const cam = (state.overview?.cameras || []).find((c) => c.camera_id === camId);
-    if (!cam) return alert("当前没有可编辑的机位");
+    if (!cam) return showAppleToast("当前没有可编辑的机位", "error");
     state.calib.editingOriginalCamId = cam.camera_id;
     titleEl.textContent = `编辑摄像头机位（${cam.camera_id}）`;
     grpInput.value = cam.group_code || "";
@@ -12103,7 +12390,7 @@ async function openCropRoiEditor() {
     const ff = await api(`/api/cameras/${encodeURIComponent(camId)}/full-frame`);
     const b64 = ff.full_frame_jpeg_b64 || state.calib.groundBgDataUrl;
     if (!b64) {
-      alert("当前机位尚无参考底图，请先点击「载入底图」或「上传参考图 AI 自动标定」后再裁剪车位区域。");
+      showAppleToast("当前机位尚无参考底图，请先点击「载入底图」或「上传参考图 AI 自动标定」后再裁剪车位区域。", "error");
       return;
     }
     await new Promise((resolve) => {
@@ -12150,7 +12437,7 @@ async function openCropRoiEditor() {
       saveMsg.textContent = "✂️ 已展开全画幅原图：拖动青色选框上下/左右边缘框住车位带，点击「应用固定裁剪」即可锁定同机位裁剪参数";
     }
   } catch (err) {
-    alert(`打开车位区裁剪失败：${err.message}`);
+    showAppleToast(`打开车位区裁剪失败：${err.message}`, "error");
   }
 }
 
@@ -12175,7 +12462,7 @@ async function applyCropRoiToServer(enabled) {
         : `↩ 已恢复全画幅原图（${res.image_width}×${res.image_height}）并无损还原车位坐标`;
     }
   } catch (err) {
-    alert(`更新机位裁剪区域失败：${err.message}`);
+    showAppleToast(`更新机位裁剪区域失败：${err.message}`, "error");
   }
 }
 
@@ -12258,7 +12545,7 @@ async function resetAutoAnchorPoints() {
       saveMsg.textContent = `✅ 已按当前车位排四角重新生成并保存 ${state.calib.anchorPoints.length} 个地面定位锚点`;
     }
   } catch (err) {
-    alert(`重置自动锚点失败：${err.message}`);
+    showAppleToast(`重置自动锚点失败：${err.message}`, "error");
   }
 }
 
@@ -12280,7 +12567,7 @@ async function saveAnchorPointsToServer() {
       saveMsg.textContent = `✅ 已保存 ${state.calib.anchorPoints.length} 个机位固定定位锚点，后续位移/倾斜/变焦抓拍将自动执行单应性透视对齐`;
     }
   } catch (err) {
-    alert(`保存固定定位锚点失败：${err.message}`);
+    showAppleToast(`保存固定定位锚点失败：${err.message}`, "error");
   }
 }
 
@@ -12685,7 +12972,7 @@ function bindCalibrationConsole() {
           saveMsg.textContent = `✅ 已保存「车辆停入参考底图」（与无车地面模板完全独立隔离），现在可直接拖拽框定车辆轮廓`;
         }
       } catch (err) {
-        alert(`上传有车停入参考图失败：${err.message}`);
+        showAppleToast(`上传有车停入参考图失败：${err.message}`, "error");
       }
     };
     reader.readAsDataURL(file);
@@ -12822,7 +13109,7 @@ function bindCalibrationConsole() {
         renderCalibCanvas();
       }
     } catch (err) {
-      alert(`智能框选车位带失败：${err.message}`);
+      showAppleToast(`智能框选车位带失败：${err.message}`, "error");
     }
   });
 
@@ -12864,7 +13151,7 @@ function bindCalibrationConsole() {
       }
       await refreshOverview();
     } catch (err) {
-      alert(`保存自动核对计划失败：${err.message}`);
+      showAppleToast(`保存自动核对计划失败：${err.message}`, "error");
     }
   });
 
@@ -12900,7 +13187,7 @@ function bindCalibrationConsole() {
         saveMsg.textContent = `🔍 标定核对结果：${res.message || res.status}`;
       }
     } catch (err) {
-      alert(`执行标定核对失败：${err.message}`);
+      showAppleToast(`执行标定核对失败：${err.message}`, "error");
     } finally {
       if (btnVer) {
         btnVer.disabled = false;
@@ -13034,6 +13321,12 @@ function bindCalibrationConsole() {
   });
 
   document.getElementById("calibCameraSelect").addEventListener("change", async (e) => {
+    if (state.calib.dirty) {
+      if (!window.confirm("当前机位尚有未保存的空间标定修改，确定放弃修改并切换机位吗？")) {
+        e.target.value = state.calib.cameraId || e.target.value;
+        return;
+      }
+    }
     state.lab.calibUserSelectedCam = true;
     state.calib.cameraId = e.target.value;
     document.getElementById("camCrudFormPanel")?.classList.add("hidden");
@@ -13111,7 +13404,7 @@ function bindCalibrationConsole() {
     if (!name && parsed?.valid) name = parsed.suggested_name;
     if (!camera_id && parsed?.valid) camera_id = parsed.suggested_camera_id;
     if (!camera_id || !name) {
-      return alert("请填写车位组编码（如 5LV7 或 10BV7+10BH2）或直接填写机位名称与代号");
+      return showAppleToast("请填写车位组编码（如 5LV7 或 10BV7+10BH2）或直接填写机位名称与代号", "error");
     }
 
     const saveMsg = document.getElementById("calibSaveMsg");
@@ -13166,7 +13459,7 @@ function bindCalibrationConsole() {
         }
       }
     } catch (err) {
-      alert(`保存机位失败：${err.message}`);
+      showAppleToast(`保存机位失败：${err.message}`, "error");
     }
   });
 
@@ -13551,13 +13844,14 @@ function bindCalibrationConsole() {
       targetSp.vehicle_poly_custom = 1;
     } else {
       const compact = document.getElementById("irrCompactOnly").checked;
+      const isNoPark = Boolean(document.getElementById("irrNoParkingZone")?.checked);
       const idx = state.calib.spots.length + 1;
       state.calib.spots.push({
-        label: compact ? `小车-${String(idx).padStart(2, "0")}` : String(idx).padStart(2, "0"),
-        spot_type: "irregular",
-        compact_only: compact,
+        label: isNoPark ? `禁停-${String(idx).padStart(2, "0")}` : compact ? `小车-${String(idx).padStart(2, "0")}` : String(idx).padStart(2, "0"),
+        spot_type: isNoPark ? "no_parking_zone" : "irregular",
+        compact_only: compact && !isNoPark,
         total_meters: compact ? 4.3 : 5.2,
-        capacity: 1,
+        capacity: isNoPark ? 0 : 1,
         status: "FREE",
         polygon: [...state.calib.draftPoints],
       });
@@ -13633,7 +13927,7 @@ function bindCalibrationConsole() {
     }
 
     const [mx, my] = getCanvasCoords(evt);
-    const hitRadius = Math.max(12, (canvas.width * 0.0115) / Math.sqrt(state.calib.zoom));
+    const hitRadius = Math.max(evt._isCoarseTouch ? 24 : 12, (canvas.width * 0.0115) / Math.sqrt(state.calib.zoom));
 
     // Mode 0: Fixed Camera ROI Crop Editor (`crop_roi`)
     if (state.calib.mode === "crop_roi") {
@@ -14066,55 +14360,69 @@ function bindCalibrationConsole() {
     renderCalibCanvas();
   });
 
-  document.getElementById("btnSaveCalibration").addEventListener("click", async () => {
-    const camId = document.getElementById("calibCameraSelect").value;
-    const zoneId = document.getElementById("calibZoneSelect").value;
-    const mode = state.calib.layerMode || "dual";
-    const calibration_layer =
-      mode === "ground" ? "ground" : mode === "vehicle" ? "vehicle" : "both";
-    if (mode !== "ground") {
-      state.calib.spots.forEach((sp) => ensureSpotVehiclePolygon(sp));
-    }
-    const groundImgPayload =
-      calibration_layer === "vehicle" || state.calib.groundBgIsServerPreview
-        ? undefined
-        : state.calib.fullFrameDataUrl || state.calib.groundBgDataUrl || undefined;
-    const res = await api(`/api/cameras/${encodeURIComponent(camId)}/spots`, {
-      method: "POST",
-      body: JSON.stringify({
-        zone_id: zoneId,
-        image_width: state.calib.imgW,
-        image_height: state.calib.imgH,
-        spots: state.calib.spots,
-        calibration_layer,
-        image_base64: groundImgPayload,
-        evaluate_current: true,
-      }),
-    });
-    if (res.auto_cropped || groundImgPayload) {
-      await loadCameraSpotsForCalib(camId);
-    } else {
-      state.calib.spots = (res.spots || []).map((sp) => {
-        ensureSpotVehiclePolygon(sp);
-        return sp;
-      });
-      markCalibDirty(false);
-      syncSelectedSpotInspector();
-      renderSpotListSidebar();
-      renderCalibCanvas();
-    }
+  document.getElementById("btnSaveCalibration").addEventListener("click", async (ev) => {
+    const saveBtn = ev.currentTarget;
+    const origBtnText = saveBtn.textContent;
     const saveMsg = document.getElementById("calibSaveMsg");
-    saveMsg.style.color = "#1D9E31";
-    const layerLabel =
-      calibration_layer === "ground"
-        ? "无车地面标定层（未改动车辆层）"
-        : calibration_layer === "vehicle"
-        ? "车辆停入标定层（未改动地面层）"
-        : "双层完整空间标定（地面框 + 3D 车体层）";
-    const cropNote = res.auto_cropped ? " · 已智能裁剪车位带" : "";
-    saveMsg.textContent = `✅ 已保存 ${res.spots.length} 个车位的【${layerLabel}】至 ${camId}${cropNote}，态势图已同步更新`;
-    await refreshOverview();
-    renderCameraMetaSummaryCard();
+    saveBtn.disabled = true;
+    saveBtn.textContent = "⏳ 保存标定中…";
+    try {
+      const camId = document.getElementById("calibCameraSelect").value;
+      const zoneId = document.getElementById("calibZoneSelect").value;
+      const mode = state.calib.layerMode || "dual";
+      const calibration_layer =
+        mode === "ground" ? "ground" : mode === "vehicle" ? "vehicle" : "both";
+      if (mode !== "ground") {
+        state.calib.spots.forEach((sp) => ensureSpotVehiclePolygon(sp));
+      }
+      const groundImgPayload =
+        calibration_layer === "vehicle" || state.calib.groundBgIsServerPreview
+          ? undefined
+          : state.calib.fullFrameDataUrl || state.calib.groundBgDataUrl || undefined;
+      const res = await api(`/api/cameras/${encodeURIComponent(camId)}/spots`, {
+        method: "POST",
+        body: JSON.stringify({
+          zone_id: zoneId,
+          image_width: state.calib.imgW,
+          image_height: state.calib.imgH,
+          spots: state.calib.spots,
+          calibration_layer,
+          image_base64: groundImgPayload,
+          evaluate_current: true,
+        }),
+      });
+      if (res.auto_cropped || groundImgPayload) {
+        await loadCameraSpotsForCalib(camId);
+      } else {
+        state.calib.spots = (res.spots || []).map((sp) => {
+          ensureSpotVehiclePolygon(sp);
+          return sp;
+        });
+        markCalibDirty(false);
+        syncSelectedSpotInspector();
+        renderSpotListSidebar();
+        renderCalibCanvas();
+      }
+      saveMsg.style.color = "#1D9E31";
+      const layerLabel =
+        calibration_layer === "ground"
+          ? "无车地面标定层（未改动车辆层）"
+          : calibration_layer === "vehicle"
+          ? "车辆停入标定层（未改动地面层）"
+          : "双层完整空间标定（地面框 + 3D 车体层）";
+      const cropNote = res.auto_cropped ? " · 已智能裁剪车位带" : "";
+      saveMsg.textContent = `✅ 已保存 ${res.spots.length} 个车位的【${layerLabel}】至 ${camId}${cropNote}，态势图已同步更新`;
+      await refreshOverview();
+      renderCameraMetaSummaryCard();
+    } catch (err) {
+      if (saveMsg) {
+        saveMsg.style.color = "#dc2626";
+        saveMsg.textContent = `❌ 保存标定失败：${err.message || err}`;
+      }
+    } finally {
+      saveBtn.disabled = false;
+      saveBtn.textContent = origBtnText;
+    }
   });
 }
 
@@ -14127,7 +14435,7 @@ async function runDualLayerBenchmarkUI() {
   const titleEl = document.getElementById("dualBenchTitle");
   const saveMsg = document.getElementById("calibSaveMsg");
   if (!state.calib.spots.length) {
-    alert("当前机位尚无标定车位，请先完成标定后再执行实测对比。");
+    showAppleToast("当前机位尚无标定车位，请先完成标定后再执行实测对比。", "error");
     return;
   }
 
@@ -14230,7 +14538,7 @@ async function runDualLayerBenchmarkUI() {
       saveMsg.textContent = `⚡ 双层实测完成：每车位仅增 +${c.extra_ms_per_spot}ms，已停 ${s.dual_occupied} / 空闲 ${s.dual_free}`;
     }
   } catch (err) {
-    alert(`双层实测对比失败：${err.message}`);
+    showAppleToast(`双层实测对比失败：${err.message}`, "error");
   } finally {
     if (btn) {
       btn.disabled = false;
@@ -15256,12 +15564,15 @@ function getUnassignedFloorplanSummary() {
 }
 
 function openFloorPlanCameraBinding() {
-  const homeTabBtn = document.querySelector('.seg-tab[data-tab="tab-home"]');
-  if (homeTabBtn) homeTabBtn.click();
+  if (typeof switchMainTab === "function") {
+    switchMainTab("driver");
+  } else {
+    document.querySelector('.tab-btn[data-tab="driver"]')?.click();
+  }
   if (typeof enterSiteMapEditMode === "function" && !state.siteMap.editMode) {
     enterSiteMapEditMode();
   }
-  const mapCard = document.getElementById("siteMapCard") || document.getElementById("siteMapSvg");
+  const mapCard = document.getElementById("siteMapStudioCard") || document.getElementById("siteMapFrame");
   if (mapCard) {
     mapCard.scrollIntoView({ behavior: "smooth", block: "start" });
   }
@@ -15432,16 +15743,40 @@ function bindTestLab() {
     btn.addEventListener("click", () => generateAndSendSyntheticSnapshot(btn.dataset.scene));
   });
 
-  document.getElementById("btnResetSeed").addEventListener("click", async () => {
-    await api("/api/reset", { method: "POST" });
-    state.siteMap.backdropDataUrl = "";
-    state.siteMap.backdropUpdatedAt = 0;
-    state.siteMap.showBackdrop = false;
-    state.lab.userSelectedCam = false;
-    state.lab.calibUserSelectedCam = false;
-    exitSiteMapEditMode();
-    await refreshOverview();
-    await loadCameraSpotsForCalib(state.calib.cameraId);
+  document.getElementById("btnResetSeed").addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    if (!window.confirm("⚠️ 高危操作确认：确定要清空当前工作空间的全部摄像头、多边形标定与路网数据并恢复演示种子库吗？此操作不可撤销。")) {
+      return;
+    }
+    const origTxt = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "⏳ 重置中…";
+    try {
+      await api("/api/reset", { method: "POST" });
+      state.siteMap.backdropDataUrl = "";
+      state.siteMap.backdropUpdatedAt = 0;
+      state.siteMap.showBackdrop = false;
+      state.lab.userSelectedCam = false;
+      state.lab.calibUserSelectedCam = false;
+      exitSiteMapEditMode();
+      await refreshOverview();
+      await loadCameraSpotsForCalib(state.calib.cameraId);
+      if (typeof showAppleToast === "function") showAppleToast("已恢复示例小区初始数据");
+    } catch (err) {
+      if (typeof showAppleToast === "function") showAppleToast(`重置失败：${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origTxt;
+    }
+  });
+
+  window.addEventListener("beforeunload", (ev) => {
+    const hasDirtyCalib = Boolean(state.calib && state.calib.dirty);
+    const hasDirtyMap = Boolean(state.siteMap && state.siteMap.editMode && (state.siteMap.undoStack || []).length > 0);
+    if (hasDirtyCalib || hasDirtyMap) {
+      ev.preventDefault();
+      ev.returnValue = "";
+    }
   });
 }
 
@@ -16481,10 +16816,12 @@ function renderCameraManagementHub(data) {
     grid.innerHTML = `
       <div class="bento-card" style="grid-column:1/-1;text-align:center;padding:34px 20px;">
         <p class="muted-p" style="margin:0 0 12px;">当前筛选条件下暂无摄像头机位。</p>
-        <button type="button" class="btn-apple btn-apple-primary btn-apple-sm js-cam-empty-create">＋ 接入第一台主流摄像头</button>
+        <button type="button" class="btn-apple btn-apple-primary btn-apple-sm js-cam-empty-create">＋ 接入第一台摄像头</button>
       </div>`;
     return;
   }
+
+  grid.classList.toggle("is-compact-list", camHubState.viewMode === "compact");
 
   grid.innerHTML = filtered
     .map((cam) => {
@@ -16504,95 +16841,94 @@ function renderCameraManagementHub(data) {
         (s) => getEffectiveSpotStatusClient(s) === "FREE"
       ).length;
 
-      const vendorLabel = cfg.vendor_label || "4G 太阳能/FTP 相机";
       const protoShort = String(cfg.protocol || "ftp_push").toUpperCase();
       const isPull = Boolean(cfg.is_pull);
 
       let streamPillClass = "is-idle";
-      let streamPillText = "○ 手动拉帧模式";
+      let streamPillText = "○ 手动拉帧";
       if (!isPull) {
         streamPillClass = "is-push";
-        streamPillText =
-          cam.last_seen_at || st.last_ok_at
-            ? "● 被动推送就绪 · 已收帧"
-            : "● FTP/HTTP 待命接收";
+        streamPillText = cam.last_seen_at || st.last_ok_at ? "● 推送已收帧" : "● 待命接收";
       } else if (st.state === "online") {
         streamPillClass = "is-online";
-        streamPillText = `● 在线${st.last_latency_ms ? ` · ${Math.round(st.last_latency_ms)}ms` : ""}${
-          cfg.enabled ? ` (${cfg.poll_interval_sec || 10}s巡检)` : ""
-        }`;
+        streamPillText = `● 在线${cfg.enabled ? ` · ${cfg.poll_interval_sec || 10}s巡检` : ""}`;
       } else if (st.state === "error") {
         streamPillClass = "is-error";
-        streamPillText = "⚠ 拉流连接异常";
+        streamPillText = "⚠ 连接异常";
       } else if (cfg.enabled) {
         streamPillClass = "is-push";
-        streamPillText = `◐ 自动巡检 (${cfg.poll_interval_sec || 10}s)`;
+        streamPillText = `◐ ${cfg.poll_interval_sec || 10}s自动巡检`;
       }
 
       const endpointLine = isPull
-        ? cfg.resolved_preview_masked || (cfg.host ? `${cfg.protocol}://${cfg.host}` : "待填写相机 IP 或流地址")
+        ? cfg.resolved_preview_masked || (cfg.host ? `${cfg.protocol}://${cfg.host}` : "待填写流地址")
         : cfg.protocol === "http_push"
         ? `POST ${location.origin}/api/cameras/${cam.camera_id}/snapshot`
         : cfg.ftp_push_hint || `ftp://camera:***@${location.hostname || "127.0.0.1"}:2121/${cam.camera_id}/`;
 
       const lastTimeText = st.last_ok_at
-        ? `最近抓拍 ${st.last_ok_at} · 累计 ${st.frames_pulled || 0} 帧`
+        ? `最近抓拍 ${st.last_ok_at} · ${st.frames_pulled || 0} 帧`
         : cam.last_seen_at
         ? `最近活跃 ${cam.last_seen_at}`
-        : "尚无实时入站帧";
+        : "尚无入站帧";
 
       const errBanner =
         st.state === "error" && st.last_error
-          ? `<div style="font-size:11.5px;color:#B91C1C;background:rgba(220,38,38,0.07);padding:6px 9px;border-radius:8px;">⚠️ ${escapeHtml(
+          ? `<div style="font-size:11.5px;color:#B91C1C;background:rgba(220,38,38,0.07);padding:5px 8px;border-radius:8px;">⚠️ ${escapeHtml(
               st.last_error
             )}</div>`
           : "";
 
-      const boundHtml = boundGroups.length
-        ? `<div class="cam-bind-box">
-            <div style="font-size:12px;color:#065F46;">
-              <strong>🗺️ 已绑车位带：</strong>
-              ${boundGroups
-                .map(
-                  (g) =>
-                    `<span class="grp-code-pill">${escapeHtml(g.group_code)}</span> ${escapeHtml(
-                      g.group_name || ""
-                    )}`
-                )
-                .join(" + ")}
-              <span style="margin-left:6px;font-weight:700;color:#15803D;">净余 ${freeSpots}/${totalSpots} 位</span>
-            </div>
-            <div style="display:flex;gap:5px;align-items:center;">
-              <button type="button" class="apple-mini-pill-btn js-cam-hub-config" data-cam-id="${escapeHtml(
-                cam.camera_id
-              )}">换绑</button>
-              <button type="button" class="apple-mini-pill-btn js-cam-hub-unbind" data-cam-id="${escapeHtml(
-                cam.camera_id
-              )}">⛓️‍💥 解绑</button>
-            </div>
-          </div>`
-        : `<div class="cam-bind-box is-unbound">
-            <div style="font-size:12px;color:#92400E;">
-              <strong>⏳ 尚未绑定 2F 平面图车位组</strong>（已标 ${totalSpots} 位 · 归属 ${escapeHtml(
-            zoneObj?.name || cam.zone_id || "未设片区"
-          )}）
-            </div>
-            <div style="display:flex;gap:5px;align-items:center;">
-              <button type="button" class="apple-mini-pill-btn js-cam-hub-place-map" data-cam-id="${escapeHtml(
-                cam.camera_id
-              )}">🗺️ 去平面图摆位</button>
-              <button type="button" class="apple-mini-pill-btn js-cam-hub-config" data-cam-id="${escapeHtml(
-                cam.camera_id
-              )}">立即绑定车位组</button>
-            </div>
-          </div>`;
-
-      const snapUrl = camHubState.previewSnapshots[cam.camera_id] || "";
-      const snapHtml = snapUrl
-        ? `<div class="cam-card-snap-preview">
-            <img src="${snapUrl}" alt="${escapeHtml(cam.name)} 最新实时抓拍" />
-          </div>`
+      // Deduped concise bound group label (prevents `CAM_EAST_STRIP CAM_EAST_STRIP`)
+      const boundSummaryText = boundGroups.length
+        ? boundGroups
+            .map((g) => {
+              const gc = String(g.group_code || "").trim();
+              const gn = String(g.group_name || "").trim();
+              return gn && gn !== gc ? `${gn} (${gc})` : gc;
+            })
+            .join(" + ")
         : "";
+
+      // Stylized 16:9 visual preview (live snapshot or clean vector stall bays)
+      const snapUrl = camHubState.previewSnapshots[cam.camera_id] || "";
+      const previewBaysCount = Math.max(1, Math.min(8, totalSpots || 4));
+      let bayRects = "";
+      const bayW = Math.min(34, Math.floor(220 / previewBaysCount) - 6);
+      const startX = Math.round((280 - previewBaysCount * (bayW + 6)) / 2);
+      for (let bi = 0; bi < previewBaysCount; bi += 1) {
+        const spObj = allCamSpots[bi];
+        const effSt = spObj ? getEffectiveSpotStatusClient(spObj) : bi < freeSpots ? "FREE" : "OCCUPIED";
+        const fillCol = effSt === "FREE" ? "rgba(16,185,129,0.28)" : effSt === "BLOCKED" ? "rgba(249,115,22,0.32)" : "rgba(148,163,184,0.22)";
+        const strokeCol = effSt === "FREE" ? "#34d399" : effSt === "BLOCKED" ? "#fb923c" : "#64748b";
+        bayRects += `<rect x="${startX + bi * (bayW + 6)}" y="34" width="${bayW}" height="52" rx="4" fill="${fillCol}" stroke="${strokeCol}" stroke-width="1.5"/>`;
+      }
+      const visualStageHtml = `
+        <div class="cam-visual-stage">
+          ${
+            snapUrl
+              ? `<img src="${snapUrl}" alt="${escapeHtml(cam.name)} 实时画面" />`
+              : `<svg class="cam-visual-svg" viewBox="0 0 280 120" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+                  <line x1="16" y1="26" x2="264" y2="26" stroke="rgba(148,163,184,0.25)" stroke-width="1" stroke-dasharray="4,4"/>
+                  ${bayRects}
+                  <text x="140" y="106" text-anchor="middle" fill="rgba(226,232,240,0.62)" font-size="10.5" font-weight="600">${
+                    cam.has_template ? "★ 已设标定框 · 内存识位就绪" : "俯拍车位示意 · 待上传标定底图"
+                  }</text>
+                </svg>`
+          }
+          <div class="cam-visual-top-overlay">
+            <span class="cam-stream-pill ${streamPillClass}">${escapeHtml(streamPillText)}</span>
+            <span class="cam-visual-proto-tag">${
+              cfg.camera_role === "gate_entry" || cfg.camera_role === "both" ? "🚧 门岗入口 · " : ""
+            }${escapeHtml(protoShort)}</span>
+          </div>
+          <div class="cam-visual-bottom-overlay">
+            <span style="font-size:11px;color:#e2e8f0;font-weight:600;text-shadow:0 1px 3px rgba(0,0,0,0.6);">${escapeHtml(
+              zoneObj?.name || cam.mount_address || cam.camera_id
+            )}</span>
+            <span class="cam-visual-free-pill ${freeSpots <= 0 ? "is-zero" : ""}">净余 ${freeSpots}/${totalSpots} 位</span>
+          </div>
+        </div>`;
 
       const standbyList = Array.isArray(cfg.standby_cameras) ? cfg.standby_cameras : [];
       const activeSlot = Number(st.active_slot ?? cfg.active_slot ?? 0);
@@ -16601,18 +16937,11 @@ function renderCameraManagementHub(data) {
             <div>
               <strong>${
                 activeSlot > 0
-                  ? `🟠 冷备接管中 · 当前采集 #${activeSlot} (${escapeHtml(
-                      standbyList[activeSlot - 1]?.label || `备用#${activeSlot}`
-                    )})`
-                  : `🛡️ 主备冷切就绪 (1主+${standbyList.length}备 · 备机零负载)`
+                  ? `🟠 备用机接管 #${activeSlot}`
+                  : `🛡️ 主备就绪 (1主+${standbyList.length}备)`
               }</strong>
-              ${
-                st.failover_switches
-                  ? `<span style="margin-left:6px;opacity:0.8;">累计切换 ${st.failover_switches} 次</span>`
-                  : ""
-              }
             </div>
-            <div class="cam-slot-pills" title="点击可手动切换活跃采集槽位（每路槽位独立记忆标定框）">
+            <div class="cam-slot-pills">
               <button type="button" class="cam-slot-switch-pill js-cam-switch-slot ${
                 activeSlot === 0 ? "is-active-slot" : ""
               }" data-cam-id="${escapeHtml(cam.camera_id)}" data-slot="0">#0 主机</button>
@@ -16634,62 +16963,80 @@ function renderCameraManagementHub(data) {
         <article class="cam-mgmt-card ${isBound ? "" : "is-unbound-card"}" data-cam-hub-id="${escapeHtml(
         cam.camera_id
       )}">
-          <div class="cam-mgmt-top">
-            <div class="cam-mgmt-title-wrap">
-              <div class="cam-mgmt-brand-row">
-                <span class="cam-brand-pill">${escapeHtml(vendorLabel)}</span>
-                <span class="cam-proto-pill">${escapeHtml(protoShort)}</span>
+          ${visualStageHtml}
+          <div class="cam-card-main-col" style="display:flex;flex-direction:column;gap:8px;">
+            <div class="cam-clean-head">
+              <h3 class="cam-mgmt-title" style="margin:0;">${escapeHtml(cam.name || cam.camera_id)}</h3>
+              <span style="font-size:11.5px;color:var(--text-secondary);">${
+                Number(cam.calibrated_spot_count || 0)
+              }/${totalSpots} 位对框</span>
+            </div>
+
+            <div class="cam-clean-bind-line">
+              ${
+                boundGroups.length
+                  ? `<span style="color:#065F46;font-weight:600;">🗺️ 已绑：${escapeHtml(boundSummaryText)}</span>`
+                  : `<span style="color:#92400E;font-weight:600;">⏳ 待绑定平面图车位带</span>`
+              }
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 ${
-                  zoneObj
-                    ? `<span class="badge-pill">${escapeHtml(zoneObj.name)}</span>`
+                  !boundGroups.length
+                    ? `<button type="button" class="btn-apple btn-apple-primary btn-apple-xs js-cam-hub-place-map" data-cam-id="${escapeHtml(
+                        cam.camera_id
+                      )}">🗺️ 去图上摆位</button>`
+                    : ""
+                }
+                <button type="button" class="btn-apple btn-apple-tinted btn-apple-xs js-cam-hub-calib" data-cam-id="${escapeHtml(
+                  cam.camera_id
+                )}">🎯 标定</button>
+                <button type="button" class="btn-apple btn-apple-secondary btn-apple-xs js-cam-hub-config" data-cam-id="${escapeHtml(
+                  cam.camera_id
+                )}">🔌 配置</button>
+                ${
+                  isPull
+                    ? `<button type="button" class="btn-apple btn-apple-secondary btn-apple-xs js-cam-hub-pull-now" data-cam-id="${escapeHtml(
+                        cam.camera_id
+                      )}">📸 抓拍</button>`
                     : ""
                 }
               </div>
-              <h3 class="cam-mgmt-title">${escapeHtml(cam.name || cam.camera_id)}</h3>
-              <span class="cam-mgmt-id">${escapeHtml(cam.camera_id)}${
-        cam.mount_address ? ` · 📍 ${escapeHtml(cam.mount_address)}` : ""
-      }</span>
             </div>
-            <span class="cam-stream-pill ${streamPillClass}">${escapeHtml(streamPillText)}</span>
-          </div>
 
-          <div class="cam-endpoint-strip">
-            <div class="cam-endpoint-url">${escapeHtml(endpointLine)}</div>
-            <div class="cam-endpoint-sub">
-              <span>${escapeHtml(lastTimeText)}</span>
-              <span>${
-                cam.has_template || cam.has_vehicle_template
-                  ? "★ 已建脱敏标定模板"
-                  : "待传标定模板"
-              } · ${Number(cam.calibrated_spot_count || 0)}/${totalSpots} 位已对框</span>
-            </div>
-          </div>
+            ${errBanner}
 
-          ${errBanner}
-          ${failoverStripHtml}
-          ${boundHtml}
-          ${snapHtml}
-
-          <div class="cam-mgmt-actions">
-            <div class="cam-mgmt-actions-left">
-              <button type="button" class="btn-apple btn-apple-primary btn-apple-xs js-cam-hub-config"
-                      data-cam-id="${escapeHtml(cam.camera_id)}">🔌 接入配置与绑定</button>
-              ${
-                isPull
-                  ? `<button type="button" class="btn-apple btn-apple-tinted btn-apple-xs js-cam-hub-pull-now"
-                             data-cam-id="${escapeHtml(cam.camera_id)}">📸 立即抓拍识别</button>`
-                  : ""
-              }
-              <button type="button" class="btn-apple btn-apple-secondary btn-apple-xs js-cam-hub-calib"
-                      data-cam-id="${escapeHtml(cam.camera_id)}">🎯 空间标定</button>
-              <button type="button" class="btn-apple btn-apple-secondary btn-apple-xs js-cam-hub-lab"
-                      data-cam-id="${escapeHtml(cam.camera_id)}">🧪 抓拍测试</button>
-            </div>
-            <div class="cam-mgmt-actions-right">
-              <button type="button" class="apple-mini-pill-btn is-danger js-cam-hub-delete"
-                      data-cam-id="${escapeHtml(cam.camera_id)}"
-                      data-group-code="${escapeHtml(boundGroups[0]?.group_code || "")}">🗑</button>
-            </div>
+            <details class="cam-more-drawer">
+              <summary>⋯ 协议地址、换绑与测试详情</summary>
+              <div class="cam-more-body">
+                <div class="cam-endpoint-strip">
+                  <div class="cam-endpoint-url">${escapeHtml(endpointLine)}</div>
+                  <div class="cam-endpoint-sub">
+                    <span>ID: ${escapeHtml(cam.camera_id)}</span>
+                    <span>${escapeHtml(lastTimeText)}</span>
+                  </div>
+                </div>
+                ${failoverStripHtml}
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                    <button type="button" class="apple-mini-pill-btn js-cam-hub-lab" data-cam-id="${escapeHtml(
+                      cam.camera_id
+                    )}">🧪 抓拍测试</button>
+                    <button type="button" class="apple-mini-pill-btn js-cam-hub-config" data-cam-id="${escapeHtml(
+                      cam.camera_id
+                    )}">换绑车位带</button>
+                    ${
+                      boundGroups.length
+                        ? `<button type="button" class="apple-mini-pill-btn js-cam-hub-unbind" data-cam-id="${escapeHtml(
+                            cam.camera_id
+                          )}">解绑</button>`
+                        : ""
+                    }
+                  </div>
+                  <button type="button" class="apple-mini-pill-btn is-danger js-cam-hub-delete"
+                          data-cam-id="${escapeHtml(cam.camera_id)}"
+                          data-group-code="${escapeHtml(boundGroups[0]?.group_code || "")}">🗑 删除机位</button>
+                </div>
+              </div>
+            </details>
           </div>
         </article>
       `;
@@ -16839,6 +17186,8 @@ function collectWizardIngestConfig() {
     custom_url: document.getElementById("camCfgCustomUrlInput")?.value?.trim() || "",
     usb_index: Number(document.getElementById("camCfgUsbIndexInput")?.value || 0),
     push_token: document.getElementById("camCfgPushTokenInput")?.value?.trim() || "",
+    camera_role: document.getElementById("camCfgRoleSelect")?.value || "yard_stall",
+    entry_gate_id: document.getElementById("camCfgEntryGateSelect")?.value || "",
     failover_enabled: Boolean(document.getElementById("camCfgFailoverEnabled")?.checked),
     failover_threshold: Math.max(
       1,
@@ -16966,7 +17315,7 @@ function renderWizardStandbySlots(slots) {
           </div>
           <div class="field">
             <label>密码 ${hasPwd ? `<span class="saved-key-pill">已存</span>` : ""}</label>
-            <input type="password" class="js-sb-password" value="" placeholder="${
+            <input type="text" class="js-sb-password" style="-webkit-text-security:disc;" autocomplete="off" spellcheck="false" value="" placeholder="${
               hasPwd ? "留空保持原密码" : "输入备机密码"
             }" />
           </div>
@@ -17319,9 +17668,21 @@ async function openCameraConfigModal(mode = "create", cameraId = "", opts = {}) 
   const tokInp = document.getElementById("camCfgPushTokenInput");
   const tokPill = document.getElementById("camCfgTokenSavedPill");
   const unbindQuickBtn = document.getElementById("btnCamCfgUnbindQuick");
+  const roleSel = document.getElementById("camCfgRoleSelect");
+  const gateSel = document.getElementById("camCfgEntryGateSelect");
+  if (gateSel) {
+    const topoGates = state.overview?.site_map?.topology?.gates || [];
+    gateSel.innerHTML =
+      `<option value="">自动 / 通用大门入口</option>` +
+      topoGates
+        .map((g) => `<option value="${escapeHtml(g.gate_id || "")}">${escapeHtml(g.name || g.gate_id || "入口")}</option>`)
+        .join("");
+  }
 
   if (cam) {
     const cfg = cam.ingest_config || {};
+    if (roleSel) roleSel.value = cfg.camera_role || "yard_stall";
+    if (gateSel) gateSel.value = cfg.entry_gate_id || "";
     applyVendorSelectionToWizard(cfg.vendor || "hikvision", false);
     const protoSel = document.getElementById("camCfgProtocolSelect");
     if (protoSel && cfg.protocol) {
@@ -17412,6 +17773,8 @@ async function openCameraConfigModal(mode = "create", cameraId = "", opts = {}) 
     const foProbe = document.getElementById("camCfgPrimaryProbeSec");
     if (foProbe) foProbe.value = 180;
     renderWizardStandbySlots([]);
+    if (roleSel) roleSel.value = "yard_stall";
+    if (gateSel) gateSel.value = "";
     document.getElementById("camCfgCustomUrlInput").value = "";
     addrInp.value = "";
     nameInp.value = "";
@@ -17780,6 +18143,16 @@ function bindCameraManagementHub() {
     renderCameraManagementHub(state.overview);
   });
 
+  document.getElementById("camHubViewModeSeg")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cam-view]");
+    if (!btn) return;
+    camHubState.viewMode = btn.dataset.camView || "visual";
+    document.querySelectorAll("#camHubViewModeSeg .cam-view-mode-btn").forEach((b) => {
+      b.classList.toggle("active", b === btn);
+    });
+    renderCameraManagementHub(state.overview);
+  });
+
   // Brand quick-create chips
   document.getElementById("camHubVendorStrip")?.addEventListener("click", (e) => {
     const chip = e.target.closest(".js-vendor-quick-create");
@@ -17984,9 +18357,10 @@ function bindCameraManagementHub() {
   document.getElementById("btnToggleCamPwdVis")?.addEventListener("click", (e) => {
     const inp = document.getElementById("camCfgPasswordInput");
     if (!inp) return;
-    const isPwd = inp.type === "password";
-    inp.type = isPwd ? "text" : "password";
-    e.currentTarget.textContent = isPwd ? "隐藏" : "显示";
+    const isMasked = inp.style.webkitTextSecurity === "disc" || inp.type === "password";
+    inp.type = "text";
+    inp.style.webkitTextSecurity = isMasked ? "none" : "disc";
+    e.currentTarget.textContent = isMasked ? "隐藏" : "显示";
   });
 
   document.getElementById("btnGenCamPushToken")?.addEventListener("click", () => {
@@ -18734,14 +19108,26 @@ function renderAdsCampaignCards(campaigns) {
       if ((tg.time_windows || []).length) tgChips.push(`⏰ ${tg.time_windows.join(",")}`);
       if ((tg.units || []).length) tgChips.push(`🏢 ${tg.units.join(",")}栋`);
 
+      const billingHumanMap = {
+        PUBLIC: "📢 物业便民通知",
+        CPS: "🎟️ 到店核销分成",
+        CPT: "📅 社区展位包月",
+        CPA: "📞 预约咨询补贴",
+        CPC: "🧭 顺路点击补贴",
+        CPM: "👁️ 千次触达",
+      };
+      const tierHumanMap = { 1: "置顶救急", 2: "顺路精选", 3: "闲时惠民" };
+      const humanBill = billingHumanMap[c.billing_model] || c.billing_model;
+      const humanTier = tierHumanMap[c.priority_tier || 2] || `T${c.priority_tier || 2}`;
+
       return `
       <article class="ad-camp-card ${c.enabled ? "" : "is-paused"}" data-cid="${escapeHtml(c.campaign_id)}">
         <div class="ad-camp-top">
           <div>
             <div class="ad-camp-badges">
-              <span class="ad-tier-pill">T${c.priority_tier || 2}</span>
-              <span class="ad-billing-pill">${escapeHtml(c.billing_model)} ${
-        c.billing_model === "PUBLIC" ? "公益免费" : `¥${c.unit_price}`
+              <span class="ad-tier-pill">${escapeHtml(humanTier)}</span>
+              <span class="ad-billing-pill">${escapeHtml(humanBill)} ${
+        c.billing_model === "PUBLIC" ? "免费" : `¥${c.unit_price}`
       }</span>
               <span class="grp-zone-tag">${escapeHtml(c.creative?.offer_value || c.creative?.badge_text || "车主礼遇")}</span>
             </div>
@@ -19109,7 +19495,7 @@ function bindAdsOperationsConsole() {
   document.getElementById("btnAdsSeedDemos")?.addEventListener("click", seedDemoAdCampaigns);
   document.getElementById("btnAdsExportCsv")?.addEventListener("click", () => {
     const days = Number(document.getElementById("adsStatsDaysSelect")?.value || 30);
-    const wsQ = state.currentWorkspaceId && state.currentWorkspaceId !== "default" ? `&ws=${encodeURIComponent(state.currentWorkspaceId)}` : "";
+    const wsQ = state.workspaceId && state.workspaceId !== "default" ? `&ws=${encodeURIComponent(state.workspaceId)}` : "";
     window.open(`/api/ads/export.csv?days=${days}${wsQ}`, "_blank");
   });
 
@@ -19133,6 +19519,29 @@ function bindAdsOperationsConsole() {
   document.getElementById("adsMasterSwitch")?.addEventListener("change", pushGlobalSettings);
   document.getElementById("adsVoiceTailSwitch")?.addEventListener("change", pushGlobalSettings);
   document.getElementById("adsQuietHoursInput")?.addEventListener("change", pushGlobalSettings);
+
+  document.getElementById("btnAdsPublicLedgerCopy")?.addEventListener("click", async () => {
+    const comm = state.overview?.community_name || "本小区";
+    const dash = state.ads?.dashboard || {};
+    const camps = (dash.campaigns || []).filter((c) => c.enabled && c.billing_model !== "PUBLIC");
+    const totalAmt = camps.reduce((acc, c) => acc + Number(c.stats?.estimated_amount || 0), 0);
+    const totalRedeem = camps.reduce((acc, c) => acc + Number(c.stats?.coupons_redeemed || 0), 0);
+    const totalUv = Number(dash.summary?.unique_visitors || 0);
+    const reportTxt = [
+      `【${comm} · 智慧寻位与周边惠民阳光补贴公示】`,
+      `各位邻居好！本阶段社区车载寻位与来访通行系统持续实行「原图零落盘、零开屏弹窗」公益准则：`,
+      `• 累计服务邻里车主免绕弯寻位：${totalUv} 人次`,
+      `• 周边合作商户业主专享礼遇核销：${totalRedeem} 单`,
+      `• 合作商户反哺本小区寻位算力与相机维护补贴：¥${totalAmt.toFixed(2)}（100% 专项用于社区智慧停车运维）`,
+      `感谢各位邻居支持，晚高峰满位时也可在寻位页一键查看周边错峰临停导引！`,
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(reportTxt);
+      showAppleToast("✅ 已复制《阳光补贴公示文案》，可直接粘贴至业主群！");
+    } catch (_) {
+      window.prompt("请复制以下阳光补贴公示文案：", reportTxt);
+    }
+  });
 
   document.querySelectorAll("[data-ads-pane]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -19195,7 +19604,7 @@ function bindAdsOperationsConsole() {
         showAppleToast(err.message, "error");
       }
     } else if (act === "copy-partner") {
-      const wsQ = state.currentWorkspaceId && state.currentWorkspaceId !== "default" ? `&ws=${encodeURIComponent(state.currentWorkspaceId)}` : "";
+      const wsQ = state.workspaceId && state.workspaceId !== "default" ? `&ws=${encodeURIComponent(state.workspaceId)}` : "";
       const url = `${window.location.origin}/partner-report?campaign_id=${encodeURIComponent(cid)}&token=${encodeURIComponent(camp.partner_token || "")}${wsQ}`;
       try {
         await navigator.clipboard.writeText(url);
@@ -19284,6 +19693,430 @@ function bindAdsOperationsConsole() {
       showAppleToast(`✅ 已保存并发布「${payload.title}」`);
     } catch (err) {
       if (fb) fb.textContent = `❌ ${err.message}`;
+    }
+  });
+}
+
+async function refreshGovernanceTelemetryPanel() {
+  try {
+    const data = await api("/api/telemetry/overview?days=30");
+    const zEl = document.getElementById("govTelZeroComputePct");
+    const cEl = document.getElementById("govTelCacheHitPct");
+    const sEl = document.getElementById("govTelSavedTime");
+    const mEl = document.getElementById("govTelCostCny");
+    if (zEl) zEl.textContent = `${data?.layer3_system_tiers?.zero_paid_compute_ratio_pct ?? 100}%`;
+    if (cEl) cEl.textContent = `${data?.layer4_finops_ledger?.prompt_cache_hit_pct ?? 0}%`;
+    if (sEl) {
+      const sec = Number(data?.layer2_ops_roi?.saved_seconds_total || 0);
+      sEl.textContent = sec >= 3600 ? `${(sec / 3600).toFixed(1)} 小时` : `${Math.round(sec / 60)} 分钟`;
+    }
+    if (mEl) mEl.textContent = `¥${data?.layer4_finops_ledger?.total_cost_cny_str || "0.0000"}`;
+
+    const listEl = document.getElementById("govTicketsList");
+    const tickets = data?.governance_open_tickets || [];
+    const bellBtn = document.getElementById("headerAlertBellBtn");
+    const bellTxt = document.getElementById("headerAlertBellText");
+    if (bellBtn && bellTxt) {
+      bellBtn.classList.toggle("hidden", tickets.length === 0);
+      bellTxt.textContent = `🚨 巡检告警 ${tickets.length}`;
+    }
+    if (listEl) {
+      if (!tickets.length) {
+        listEl.innerHTML = `<span style="color:#059669;">✅ 当前无违停、跨位或占道待办巡检工单</span>`;
+      } else {
+        listEl.innerHTML = tickets
+          .map(
+            (t) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 10px;border-radius:10px;background:#fff;border:0.5px solid rgba(217,119,6,0.35);">
+              <span>⚠️ ${escapeHtml(t.summary || t.ticket_id)}</span>
+              <button type="button" class="btn-apple btn-apple-tinted btn-apple-xs" data-resolve-ticket="${escapeHtml(t.ticket_id)}">✅ 已清障恢复</button>
+            </div>`
+          )
+          .join("");
+      }
+    }
+  } catch (_) {}
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  document.getElementById("btnRefreshGovTelemetry")?.addEventListener("click", refreshGovernanceTelemetryPanel);
+  document.getElementById("headerAlertBellBtn")?.addEventListener("click", () => {
+    switchMainTab("governance");
+    refreshGovernanceTelemetryPanel();
+  });
+  document.getElementById("btnCalibQuickNoPark")?.addEventListener("click", () => {
+    const chk = document.getElementById("irrNoParkingZone");
+    if (chk) chk.checked = true;
+  });
+  refreshGovernanceTelemetryPanel();
+  document.getElementById("govTicketsList")?.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("[data-resolve-ticket]");
+    if (!btn) return;
+    const tid = btn.getAttribute("data-resolve-ticket");
+    btn.disabled = true;
+    btn.textContent = "⏳ 处理中…";
+    try {
+      await api("/api/governance/tickets/resolve", {
+        method: "POST",
+        body: JSON.stringify({ ticket_id: tid, note: "管理台物业清障核销" }),
+      });
+      await refreshOverview();
+      await refreshGovernanceTelemetryPanel();
+      showAppleToast("✅ 已完成清障核销，对应车位已恢复空闲可停");
+    } catch (err) {
+      showAppleToast(`处理失败：${err.message}`, "error");
+      btn.disabled = false;
+      btn.textContent = "✅ 已清障恢复";
+    }
+  });
+
+  initTouchPointerBridges();
+  initMultiDeviceSimulatorAndShareModals();
+  initSetupStepperObserver();
+});
+
+/* ==================== WAVE 5 & 6: UNIFIED TOUCH/PENCIL BRIDGE, UNDO TOAST, SIMULATOR & SHARE CARD ==================== */
+
+function scheduleDestructiveActionWithUndo(summaryText, optimisticEl, commitAsyncFn) {
+  let cancelled = false;
+  if (optimisticEl && optimisticEl.style) {
+    optimisticEl.style.opacity = "0.38";
+    optimisticEl.style.pointerEvents = "none";
+  }
+  const existing = document.querySelector(".cp-undo-toast");
+  if (existing) existing.remove();
+
+  const toast = document.createElement("div");
+  toast.className = "cp-undo-toast";
+  toast.innerHTML = `<span>🗑️ ${escapeHtml(summaryText)}</span><button type="button">↩ 撤回 (3s)</button>`;
+  document.body.appendChild(toast);
+
+  const restoreUI = () => {
+    if (optimisticEl && optimisticEl.style) {
+      optimisticEl.style.opacity = "";
+      optimisticEl.style.pointerEvents = "";
+    }
+    toast.remove();
+  };
+
+  const timer = setTimeout(async () => {
+    if (cancelled) return;
+    toast.remove();
+    try {
+      await commitAsyncFn();
+    } catch (err) {
+      restoreUI();
+      showAppleToast(`执行失败：${err.message}`, "error");
+    }
+  }, 3500);
+
+  toast.querySelector("button")?.addEventListener("click", () => {
+    cancelled = true;
+    clearTimeout(timer);
+    restoreUI();
+    showAppleToast("↩ 已撤回删除操作");
+  });
+}
+
+function attachSingleTouchMouseAndPinchBridge(targetEl, onPinchScale) {
+  if (!targetEl || targetEl.dataset.cpTouchBridged === "1") return;
+  targetEl.dataset.cpTouchBridged = "1";
+
+  let pinchDist0 = 0;
+  let activeSingleTouch = false;
+
+  const dispatchMouse = (type, touch, targetNode) => {
+    const evt = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: touch.clientX,
+      clientY: touch.clientY,
+      screenX: touch.screenX,
+      screenY: touch.screenY,
+      button: 0,
+      buttons: type === "mouseup" ? 0 : 1,
+    });
+    evt._isCoarseTouch = true;
+    (targetNode || targetEl).dispatchEvent(evt);
+  };
+
+  targetEl.addEventListener(
+    "touchstart",
+    (ev) => {
+      if (ev.touches.length === 2) {
+        if (activeSingleTouch) {
+          activeSingleTouch = false;
+          dispatchMouse("mouseup", ev.touches[0], targetEl);
+        }
+        pinchDist0 = Math.hypot(
+          ev.touches[1].clientX - ev.touches[0].clientX,
+          ev.touches[1].clientY - ev.touches[0].clientY
+        );
+        ev.preventDefault();
+      } else if (ev.touches.length === 1) {
+        activeSingleTouch = true;
+        const t0 = ev.touches[0];
+        const hitNode = document.elementFromPoint(t0.clientX, t0.clientY) || ev.target || targetEl;
+        ev.preventDefault();
+        dispatchMouse("mousedown", t0, hitNode);
+      }
+    },
+    { passive: false }
+  );
+
+  targetEl.addEventListener(
+    "touchmove",
+    (ev) => {
+      if (ev.touches.length === 2 && pinchDist0 > 12) {
+        ev.preventDefault();
+        const dist = Math.hypot(
+          ev.touches[1].clientX - ev.touches[0].clientX,
+          ev.touches[1].clientY - ev.touches[0].clientY
+        );
+        if (onPinchScale && dist > 8) {
+          onPinchScale(dist / pinchDist0, (ev.touches[0].clientX + ev.touches[1].clientX) / 2, (ev.touches[0].clientY + ev.touches[1].clientY) / 2);
+        }
+        pinchDist0 = dist;
+        return;
+      }
+      if (ev.touches.length === 1 && activeSingleTouch) {
+        ev.preventDefault();
+        dispatchMouse("mousemove", ev.touches[0], targetEl);
+      }
+    },
+    { passive: false }
+  );
+
+  const endTouch = (ev) => {
+    if (ev.touches.length === 0) {
+      pinchDist0 = 0;
+      if (activeSingleTouch && ev.changedTouches[0]) {
+        activeSingleTouch = false;
+        const tEnd = ev.changedTouches[0];
+        const hitNode = document.elementFromPoint(tEnd.clientX, tEnd.clientY) || targetEl;
+        dispatchMouse("mouseup", tEnd, hitNode);
+        dispatchMouse("click", tEnd, hitNode);
+      }
+    }
+  };
+  targetEl.addEventListener("touchend", endTouch, { passive: true });
+  targetEl.addEventListener("touchcancel", endTouch, { passive: true });
+}
+
+function initTouchPointerBridges() {
+  const calibCanvas = document.getElementById("calibCanvas");
+  if (calibCanvas) {
+    attachSingleTouchMouseAndPinchBridge(calibCanvas, (ratio) => {
+      if (state.calib) {
+        state.calib.zoom = Math.max(0.5, Math.min(4.0, (state.calib.zoom || 1) * ratio));
+        if (typeof applyCalibCanvasZoom === "function") applyCalibCanvasZoom();
+      }
+    });
+  }
+  ["communitySvg", "communityRefSvg"].forEach((id) => {
+    const svgEl = document.getElementById(id);
+    if (svgEl) {
+      attachSingleTouchMouseAndPinchBridge(svgEl, (ratio) => {
+        if (state.siteMap) {
+          state.siteMap.zoom = Math.max(1.0, Math.min(5.0, (state.siteMap.zoom || 1) * ratio));
+          if (state.overview) renderAbstractSvgMap(state.overview);
+        }
+      });
+    }
+  });
+}
+
+function syncSetupStepperBanner() {
+  const banner = document.getElementById("cpSetupStepperBanner");
+  const pillsBox = document.getElementById("cpStepperPills");
+  const ov = state.overview;
+  if (!banner || !pillsBox || !ov) return;
+
+  const hasBackdrop = Boolean(ov.site_map?.has_backdrop);
+  const unitCnt = (ov.units || []).length;
+  const realCams = (ov.cameras || []).filter((c) => c.camera_id && c.camera_id !== "UNASSIGNED");
+  const placedSpots = getAllPlacedOverviewSpots(ov);
+  const calSpotCnt = realCams.reduce((acc, c) => acc + Number(c.calibrated_spot_count || c.spots_count || 0), 0);
+
+  // Show onboarding stepper automatically when a workspace has <=2 cameras or 0 calibrated/placed spots
+  const needsGuide = realCams.length === 0 || placedSpots.length === 0 || calSpotCnt === 0;
+  banner.classList.toggle("hidden", !needsGuide);
+  if (!needsGuide) return;
+
+  const steps = [
+    { label: "① 上传平面底图", done: hasBackdrop, tab: "driver" },
+    { label: `② 标注单元门 (${unitCnt})`, done: unitCnt > 0, tab: "driver" },
+    { label: `③ 接入摄像头 (${realCams.length})`, done: realCams.length > 0, tab: "cameras" },
+    { label: `④ 空间标定画框 (${calSpotCnt})`, done: calSpotCnt > 0, tab: "calibrate" },
+    { label: "⑤ 发业主微信群分享卡", done: false, action: "share" },
+  ];
+  pillsBox.innerHTML = steps
+    .map(
+      (s, idx) =>
+        `<button type="button" class="cp-step-pill ${s.done ? "is-done" : ""}" data-step-idx="${idx}">${s.done ? "✅ " : ""}${escapeHtml(s.label)}</button>`
+    )
+    .join("");
+  pillsBox.onclick = (ev) => {
+    const b = ev.target.closest("[data-step-idx]");
+    if (!b) return;
+    const st = steps[Number(b.dataset.stepIdx)];
+    if (!st) return;
+    if (st.action === "share") document.getElementById("btnOpenShareCard")?.click();
+    else if (st.tab) switchMainTab(st.tab);
+  };
+}
+
+function initSetupStepperObserver() {
+  setInterval(() => {
+    if (!document.hidden && state.overview) syncSetupStepperBanner();
+  }, 2500);
+}
+
+function initMultiDeviceSimulatorAndShareModals() {
+  const simModal = document.getElementById("multiDeviceSimModal");
+  const shareModal = document.getElementById("residentShareModal");
+  let activeSurface = "18790";
+  let targetDeviceW = 390;
+  let targetDeviceH = 844;
+
+  const resolveSimUrl = (surface) => {
+    const wsId = state.workspaceId || "default";
+    const urls = buildWorkspaceExclusiveUrls(wsId);
+    if (surface === "18791") return urls.url18791;
+    if (surface === "patrol") {
+      try {
+        const u = new URL(urls.url18790);
+        u.pathname = wsId !== "default" ? `/w/${encodeURIComponent(wsId)}/patrol` : "/patrol";
+        return u.toString();
+      } catch (_) {
+        return "/patrol";
+      }
+    }
+    return urls.url18790;
+  };
+
+  // Sync left driver panel `/patrol` quick link
+  const syncQuickPatrolHref = () => {
+    const pLinkLeft = document.getElementById("drvOpenPatrolPortalLink");
+    if (pLinkLeft) pLinkLeft.href = resolveSimUrl("patrol");
+  };
+  syncQuickPatrolHref();
+
+  const fitSimDeviceViewport = () => {
+    const stage = document.getElementById("simViewportStage");
+    const scaleBox = document.getElementById("simScaleBox");
+    const bezel = document.getElementById("simDeviceBezel");
+    const infoPill = document.getElementById("simZoomInfoPill");
+    if (!stage || !scaleBox || !bezel) return;
+    const availW = Math.max(240, stage.clientWidth - 28);
+    const availH = Math.max(240, stage.clientHeight - 28);
+    const scale = Math.min(1, availW / targetDeviceW, availH / targetDeviceH);
+    bezel.style.width = `${targetDeviceW}px`;
+    bezel.style.height = `${targetDeviceH}px`;
+    bezel.style.transform = `scale(${scale.toFixed(4)})`;
+    scaleBox.style.width = `${Math.round(targetDeviceW * scale)}px`;
+    scaleBox.style.height = `${Math.round(targetDeviceH * scale)}px`;
+    if (infoPill) {
+      infoPill.textContent = `${targetDeviceW}×${targetDeviceH} · ${Math.round(scale * 100)}% 完整同屏`;
+    }
+  };
+
+  if (typeof ResizeObserver !== "undefined") {
+    const stageEl = document.getElementById("simViewportStage");
+    if (stageEl) {
+      const ro = new ResizeObserver(() => {
+        if (simModal && !simModal.classList.contains("hidden")) {
+          fitSimDeviceViewport();
+        }
+      });
+      ro.observe(stageEl);
+    }
+  }
+  window.addEventListener("resize", () => {
+    if (simModal && !simModal.classList.contains("hidden")) fitSimDeviceViewport();
+  });
+
+  const refreshSimIframe = () => {
+    const ifr = document.getElementById("simPreviewIframe");
+    if (ifr) ifr.src = resolveSimUrl(activeSurface);
+    requestAnimationFrame(fitSimDeviceViewport);
+  };
+
+  document.getElementById("btnOpenMultiDeviceSim")?.addEventListener("click", () => {
+    simModal?.classList.remove("hidden");
+    refreshSimIframe();
+  });
+  const closeSim = () => {
+    simModal?.classList.add("hidden");
+    const ifr = document.getElementById("simPreviewIframe");
+    if (ifr) ifr.src = "about:blank";
+  };
+  document.getElementById("btnCloseMultiDeviceSim")?.addEventListener("click", closeSim);
+  document.getElementById("multiDeviceSimBackdrop")?.addEventListener("click", closeSim);
+
+  document.getElementById("simSurfaceTabs")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-sim-surface]");
+    if (!btn) return;
+    document.querySelectorAll("#simSurfaceTabs .tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    activeSurface = btn.dataset.simSurface || "18790";
+    refreshSimIframe();
+  });
+
+  document.getElementById("simDeviceTabs")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-w]");
+    if (!btn) return;
+    document.querySelectorAll("#simDeviceTabs .tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    targetDeviceW = Number(btn.dataset.w || 390);
+    targetDeviceH = Number(btn.dataset.h || 844);
+    fitSimDeviceViewport();
+  });
+
+  document.getElementById("btnOpenShareCard")?.addEventListener("click", () => {
+    const wsId = state.workspaceId || "default";
+    const urls = buildWorkspaceExclusiveUrls(wsId);
+    const comm = state.overview?.community_name || "本小区";
+    const patrolUrl = resolveSimUrl("patrol");
+    const copyTxt = [
+      `【${comm} · 车载语音寻位伴航与贵宾来访通行】`,
+      `各位邻居好！回家前打开即可播报离单元门最近空车位，还支持 3 秒生成访客 4 位通行码（所有画面内存瞬时识位、零原图落盘）：`,
+      `🚘 车载语音伴航 & 访客邀约：${urls.url18791}`,
+      `🗺️ 全屏手势实时平面大图：${urls.url18790}`,
+      `💡 提示：支持开启 Autopilot 进场自动播报、新能源寻桩及大字适老模式[Aa]；门岗日常巡检请直接进入 ${patrolUrl}。`,
+    ].join("\n");
+    const ta = document.getElementById("shareGroupCopyText");
+    if (ta) ta.value = copyTxt;
+    const pLink = document.getElementById("shareOpenPatrolLink");
+    if (pLink) pLink.href = patrolUrl;
+    shareModal?.classList.remove("hidden");
+  });
+
+  const closeShare = () => shareModal?.classList.add("hidden");
+  document.getElementById("btnCloseShareCard")?.addEventListener("click", closeShare);
+  document.getElementById("residentShareBackdrop")?.addEventListener("click", closeShare);
+  document.getElementById("btnCopyShareNotice")?.addEventListener("click", async () => {
+    const txt = document.getElementById("shareGroupCopyText")?.value || "";
+    await navigator.clipboard?.writeText(txt).catch(() => {});
+    showAppleToast("✅ 已复制业主群公告文案，可直接粘贴至微信群");
+  });
+
+  // Keyboard shortcut `F` toggles Fullscreen Studio in Edit Mode, and `Esc` exits Fullscreen cleanly
+  window.addEventListener("keydown", (ev) => {
+    if (!state.siteMap?.editMode) return;
+    const tag = (ev.target?.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || ev.target?.isContentEditable) {
+      return;
+    }
+    if ((ev.key === "f" || ev.key === "F") && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+      ev.preventDefault();
+      document.getElementById("btnMapStudioFullscreen")?.click();
+    } else if (
+      ev.key === "Escape" &&
+      document.body.classList.contains("map-studio-fullscreen") &&
+      !state.siteMap.placeMode &&
+      !state.siteMap.drawingRoad &&
+      !state.siteMap.drawingWalkway
+    ) {
+      document.getElementById("btnMapStudioFullscreen")?.click();
     }
   });
 }

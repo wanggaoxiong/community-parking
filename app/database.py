@@ -2,6 +2,7 @@ import datetime
 import heapq
 import json
 import math
+from pathlib import Path
 import random
 import re
 import sqlite3
@@ -816,9 +817,16 @@ DEFAULT_SITE_MAP_TOPOLOGY: Dict[str, Any] = {
 
 
 class Database:
-    def __init__(self, db_path: str = str(DB_PATH), seed_default: bool = True) -> None:
-        self.db_path = db_path
+    def __init__(self, db_path: str = "", seed_default: bool = True) -> None:
+        from app.config import DATA_DIR as _CUR_DATA_DIR
+
+        resolved_path = str(db_path).strip() if db_path else str(_CUR_DATA_DIR / "parking.db")
+        self.db_path = resolved_path
         self._lock = threading.RLock()
+        self._conn_track_lock = threading.Lock()
+        self._tls = threading.local()
+        self._conn_gen = 0
+        self._all_conns: set[sqlite3.Connection] = set()
         self._site_map_cache: Optional[Dict[str, Any]] = None
         self._init_schema()
         if seed_default:
@@ -826,11 +834,37 @@ class Database:
         self.reconcile_spot_groups_and_doors()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        cached = getattr(self._tls, "conn_pair", None)
+        if cached is not None and cached[0] == self._conn_gen:
+            return cached[1]
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.db_path, timeout=5.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=FULL;")
+        conn.execute("PRAGMA busy_timeout=5000;")
         conn.execute("PRAGMA foreign_keys=ON;")
+        self._tls.conn_pair = (self._conn_gen, conn)
+        with self._conn_track_lock:
+            self._all_conns.add(conn)
         return conn
+
+    def close(self) -> None:
+        with self._conn_track_lock:
+            self._conn_gen += 1
+            conns = list(self._all_conns)
+            self._all_conns.clear()
+        for c in conns:
+            try:
+                c.close()
+            except Exception:
+                pass
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
@@ -932,6 +966,51 @@ class Database:
                     updated_at REAL NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS visitor_passes (
+                    pass_id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    invite_token TEXT NOT NULL,
+                    pass_code TEXT NOT NULL,
+                    unit_id TEXT NOT NULL,
+                    unit_name TEXT NOT NULL DEFAULT '',
+                    pass_kind TEXT NOT NULL DEFAULT 'short_visit',
+                    duration_key TEXT NOT NULL DEFAULT 'today',
+                    duration_label TEXT NOT NULL DEFAULT '',
+                    plate_number TEXT NOT NULL DEFAULT '',
+                    visitor_phone TEXT NOT NULL DEFAULT '',
+                    note TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'PENDING_PLATE',
+                    multi_entry INTEGER NOT NULL DEFAULT 1,
+                    entry_count INTEGER NOT NULL DEFAULT 0,
+                    last_entered_at REAL,
+                    verified_by TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    valid_until REAL NOT NULL,
+                    pii_scrubbed INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_vp_ws_code ON visitor_passes(workspace_id, pass_code);
+                CREATE INDEX IF NOT EXISTS idx_vp_ws_token ON visitor_passes(workspace_id, invite_token);
+                CREATE INDEX IF NOT EXISTS idx_vp_ws_plate ON visitor_passes(workspace_id, plate_number);
+
+                CREATE TABLE IF NOT EXISTS tenant_delegations (
+                    delegation_id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    tenant_token TEXT NOT NULL,
+                    unit_id TEXT NOT NULL,
+                    unit_name TEXT NOT NULL DEFAULT '',
+                    tenant_label TEXT NOT NULL DEFAULT '本户租客',
+                    tenant_phone TEXT NOT NULL DEFAULT '',
+                    plates_json TEXT NOT NULL DEFAULT '[]',
+                    max_plates INTEGER NOT NULL DEFAULT 1,
+                    allow_long_pass INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'ACTIVE',
+                    created_at REAL NOT NULL,
+                    valid_until REAL NOT NULL,
+                    revoked_at REAL
+                );
+                CREATE INDEX IF NOT EXISTS idx_td_ws_token ON tenant_delegations(workspace_id, tenant_token);
+                CREATE INDEX IF NOT EXISTS idx_td_ws_unit ON tenant_delegations(workspace_id, unit_id);
+
                 CREATE TABLE IF NOT EXISTS ad_settings (
                     setting_key TEXT PRIMARY KEY,
                     value_json TEXT NOT NULL DEFAULT '{}',
@@ -946,6 +1025,8 @@ class Database:
                     category TEXT NOT NULL DEFAULT 'car_wash',
                     billing_model TEXT NOT NULL DEFAULT 'CPS',
                     unit_price REAL NOT NULL DEFAULT 0.0,
+                    unit_price_fen INTEGER NOT NULL DEFAULT 0,
+                    daily_budget_fen INTEGER NOT NULL DEFAULT 0,
                     priority_tier INTEGER NOT NULL DEFAULT 2,
                     weight INTEGER NOT NULL DEFAULT 5,
                     enabled INTEGER NOT NULL DEFAULT 1,
@@ -1002,22 +1083,33 @@ class Database:
             )
             self._ensure_migrations(conn)
 
+    def ping(self) -> bool:
+        try:
+            with self._connect() as conn:
+                row = conn.execute("SELECT 1").fetchone()
+                return row is not None and int(row[0]) == 1
+        except Exception:
+            return False
+
     def checkpoint_wal(self, mode: str = "TRUNCATE") -> Dict[str, Any]:
         """Flush SQLite WAL pages to disk cleanly before container / Spot VM shutdown."""
         clean_mode = str(mode or "TRUNCATE").strip().upper()
         if clean_mode not in ("PASSIVE", "FULL", "RESTART", "TRUNCATE"):
             clean_mode = "TRUNCATE"
-        with self._lock, self._connect() as conn:
-            row = conn.execute(f"PRAGMA wal_checkpoint({clean_mode})").fetchone()
-            if row is not None and len(row) >= 3:
-                return {
-                    "ok": int(row[0]) == 0,
-                    "mode": clean_mode,
-                    "busy": int(row[0]),
-                    "log": int(row[1]),
-                    "checkpointed": int(row[2]),
-                }
-            return {"ok": True, "mode": clean_mode, "busy": 0, "log": 0, "checkpointed": 0}
+        with self._lock:
+            if clean_mode == "TRUNCATE":
+                self.close()
+            with self._connect() as conn:
+                row = conn.execute(f"PRAGMA wal_checkpoint({clean_mode})").fetchone()
+                if row is not None and len(row) >= 3:
+                    return {
+                        "ok": int(row[0]) == 0,
+                        "mode": clean_mode,
+                        "busy": int(row[0]),
+                        "log": int(row[1]),
+                        "checkpointed": int(row[2]),
+                    }
+                return {"ok": True, "mode": clean_mode, "busy": 0, "log": 0, "checkpointed": 0}
 
     def get_im_user_binding(
         self, channel: str, external_uid: str
@@ -1181,6 +1273,8 @@ class Database:
             ("door_x", "REAL"),
             ("door_y", "REAL"),
             ("door_custom", "INTEGER NOT NULL DEFAULT 0"),
+            ("door_lat", "REAL"),
+            ("door_lon", "REAL"),
         ):
             if col_name not in unit_cols:
                 conn.execute(f"ALTER TABLE units ADD COLUMN {col_name} {col_def}")
@@ -1188,6 +1282,17 @@ class Database:
         bind_cols = {r["name"] for r in conn.execute("PRAGMA table_info(im_user_bindings)").fetchall()}
         if "voice_lang" not in bind_cols:
             conn.execute("ALTER TABLE im_user_bindings ADD COLUMN voice_lang TEXT NOT NULL DEFAULT 'zh-CN'")
+
+        ad_camp_cols = {r["name"] for r in conn.execute("PRAGMA table_info(ad_campaigns)").fetchall()}
+        if "unit_price_fen" not in ad_camp_cols:
+            conn.execute("ALTER TABLE ad_campaigns ADD COLUMN unit_price_fen INTEGER NOT NULL DEFAULT 0")
+            conn.execute("UPDATE ad_campaigns SET unit_price_fen = CAST(ROUND(unit_price * 100.0) AS INTEGER)")
+        if "daily_budget_fen" not in ad_camp_cols:
+            conn.execute("ALTER TABLE ad_campaigns ADD COLUMN daily_budget_fen INTEGER NOT NULL DEFAULT 0")
+
+        vp_cols = {r["name"] for r in conn.execute("PRAGMA table_info(visitor_passes)").fetchall()}
+        if vp_cols and "delegated_by_id" not in vp_cols:
+            conn.execute("ALTER TABLE visitor_passes ADD COLUMN delegated_by_id TEXT NOT NULL DEFAULT ''")
 
     def _seed_if_empty(self) -> None:
         with self._lock, self._connect() as conn:
@@ -1490,6 +1595,10 @@ class Database:
                     "UPDATE spots SET near_unit_id = ? WHERE near_unit_id = ?",
                     (uid, old_uid),
                 )
+                conn.execute(
+                    "UPDATE im_user_bindings SET unit_id = ? WHERE unit_id = ?",
+                    (uid, old_uid),
+                )
 
             conn.execute(
                 """
@@ -1534,6 +1643,7 @@ class Database:
                 "UPDATE spots SET near_unit_id = '', near_unit_custom = 0 WHERE near_unit_id = ?",
                 (uid,),
             )
+            conn.execute("DELETE FROM im_user_bindings WHERE unit_id = ?", (uid,))
         self.reconcile_spot_groups_and_doors()
         return {"deleted_unit_id": uid, "units": self.list_units()}
 
@@ -2212,9 +2322,12 @@ class Database:
         if not full_frame_jpeg_b64:
             return
         with self._lock, self._connect() as conn:
+            from app.auto_calibrator import sanitize_reference_b64_for_disk
+
+            safe_ff_b64 = sanitize_reference_b64_for_disk(full_frame_jpeg_b64)
             conn.execute(
                 "UPDATE cameras SET full_frame_jpeg_b64 = ? WHERE camera_id = ?",
-                (full_frame_jpeg_b64, camera_id),
+                (safe_ff_b64, camera_id),
             )
 
     def save_camera_latest_frame(
@@ -2225,6 +2338,11 @@ class Database:
         image_height: Optional[int] = None,
     ) -> None:
         if not full_frame_jpeg_b64:
+            return
+        from app.auto_calibrator import sanitize_reference_b64_for_disk
+
+        safe_ff_b64 = sanitize_reference_b64_for_disk(full_frame_jpeg_b64)
+        if not safe_ff_b64:
             return
         with self._lock, self._connect() as conn:
             cal_row = conn.execute(
@@ -2243,13 +2361,20 @@ class Database:
                     SET full_frame_jpeg_b64 = ?, image_width = ?, image_height = ?
                     WHERE camera_id = ?
                     """,
-                    (full_frame_jpeg_b64, int(image_width), int(image_height), camera_id),
+                    (safe_ff_b64, int(image_width), int(image_height), camera_id),
                 )
             else:
                 conn.execute(
                     "UPDATE cameras SET full_frame_jpeg_b64 = ? WHERE camera_id = ?",
-                    (full_frame_jpeg_b64, camera_id),
+                    (safe_ff_b64, camera_id),
                 )
+
+    def touch_camera_spots_seen(self, camera_id: str, seen_ts: float) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE spots SET last_seen_at = ? WHERE camera_id = ?",
+                (float(seen_ts), str(camera_id)),
+            )
 
     def get_camera_ingest_record(self, camera_id: str) -> Optional[Dict[str, Any]]:
         from app.camera_ingestor import normalize_ingest_config
@@ -6136,8 +6261,8 @@ class Database:
                     cur_sp = existing_spots.get(sid)
                     mx = round(max(1.0, min(99.0, float(sp.get("map_x", cur_sp.get("map_x") if cur_sp and cur_sp.get("map_x") is not None else 50.0)))), 2)
                     my = round(max(1.0, min(99.0, float(sp.get("map_y", cur_sp.get("map_y") if cur_sp and cur_sp.get("map_y") is not None else 50.0)))), 2)
-                    mw = round(max(0.8, min(28.0, float(sp.get("map_w", cur_sp.get("map_w") if cur_sp and cur_sp.get("map_w") is not None else 1.75)))), 2)
-                    mh = round(max(0.8, min(28.0, float(sp.get("map_h", cur_sp.get("map_h") if cur_sp and cur_sp.get("map_h") is not None else 3.25)))), 2)
+                    mw = round(max(0.8, min(85.0, float(sp.get("map_w", cur_sp.get("map_w") if cur_sp and cur_sp.get("map_w") is not None else 1.75)))), 2)
+                    mh = round(max(0.8, min(85.0, float(sp.get("map_h", cur_sp.get("map_h") if cur_sp and cur_sp.get("map_h") is not None else 3.25)))), 2)
                     raw_ang = float(sp.get("map_angle", cur_sp.get("map_angle") if cur_sp and cur_sp.get("map_angle") is not None else 0.0))
                     m_ang = round(((raw_ang + 180.0) % 360.0) - 180.0, 1)
                     m_custom = int(sp.get("map_custom", 1))
@@ -6505,25 +6630,30 @@ class Database:
                     else:
                         dx, dy, d_custom = None, None, 0
 
+                    raw_dlat = up.get("door_lat") if "door_lat" in up else (cur_u.get("door_lat") if cur_u else None)
+                    raw_dlon = up.get("door_lon") if "door_lon" in up else (cur_u.get("door_lon") if cur_u else None)
+                    d_lat = float(raw_dlat) if raw_dlat not in (None, "") else None
+                    d_lon = float(raw_dlon) if raw_dlon not in (None, "") else None
+
                     if cur_u and not replace_units:
                         conn.execute(
                             """
                             UPDATE units
                             SET name = ?, default_gate = ?, map_x = ?, map_y = ?, map_w = ?, map_h = ?,
-                                door_x = ?, door_y = ?, door_custom = ?
+                                door_x = ?, door_y = ?, door_custom = ?, door_lat = ?, door_lon = ?
                             WHERE unit_id = ?
                             """,
-                            (uname, ugate, ux, uy, uw, uh, dx, dy, d_custom, uid),
+                            (uname, ugate, ux, uy, uw, uh, dx, dy, d_custom, d_lat, d_lon, uid),
                         )
                     else:
                         conn.execute(
                             """
                             INSERT OR REPLACE INTO units (
                                 unit_id, name, default_gate, map_x, map_y, map_w, map_h,
-                                door_x, door_y, door_custom
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                door_x, door_y, door_custom, door_lat, door_lon
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
-                            (uid, uname, ugate, ux, uy, uw, uh, dx, dy, d_custom),
+                            (uid, uname, ugate, ux, uy, uw, uh, dx, dy, d_custom, d_lat, d_lon),
                         )
 
         if topology_patch or span_meters is not None:
@@ -6594,6 +6724,12 @@ class Database:
     def _row_to_ad_campaign(row: sqlite3.Row) -> Dict[str, Any]:
         d = dict(row)
         d["enabled"] = bool(d.get("enabled"))
+        fen = int(d.get("unit_price_fen") or round(float(d.get("unit_price") or 0.0) * 100))
+        d["unit_price_fen"] = fen
+        d["unit_price"] = round(fen / 100.0, 2)
+        db_fen = max(0, int(d.get("daily_budget_fen") or 0))
+        d["daily_budget_fen"] = db_fen
+        d["daily_budget"] = round(db_fen / 100.0, 2)
         for col_json, out_key in (
             ("placements_json", "placements"),
             ("creative_json", "creative"),
@@ -6634,14 +6770,27 @@ class Database:
                 "SELECT created_at FROM ad_campaigns WHERE campaign_id = ?", (cid,)
             ).fetchone()
             created_at = float(prev["created_at"]) if prev else now
+            price_fen = int(
+                camp.get("unit_price_fen")
+                if camp.get("unit_price_fen") is not None
+                else round(float(camp.get("unit_price") or 0.0) * 100)
+            )
+            budget_fen = max(
+                0,
+                int(
+                    camp.get("daily_budget_fen")
+                    if camp.get("daily_budget_fen") is not None
+                    else round(float(camp.get("daily_budget") or 0.0) * 100)
+                ),
+            )
             conn.execute(
                 """
                 INSERT INTO ad_campaigns (
                     campaign_id, title, subtitle, advertiser_name, category, billing_model,
-                    unit_price, priority_tier, weight, enabled,
+                    unit_price, unit_price_fen, daily_budget_fen, priority_tier, weight, enabled,
                     placements_json, creative_json, targeting_json, partner_token,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(campaign_id) DO UPDATE SET
                     title = excluded.title,
                     subtitle = excluded.subtitle,
@@ -6649,6 +6798,8 @@ class Database:
                     category = excluded.category,
                     billing_model = excluded.billing_model,
                     unit_price = excluded.unit_price,
+                    unit_price_fen = excluded.unit_price_fen,
+                    daily_budget_fen = excluded.daily_budget_fen,
                     priority_tier = excluded.priority_tier,
                     weight = excluded.weight,
                     enabled = excluded.enabled,
@@ -6665,7 +6816,9 @@ class Database:
                     str(camp.get("advertiser_name") or ""),
                     str(camp.get("category") or "car_wash"),
                     str(camp.get("billing_model") or "CPS"),
-                    float(camp.get("unit_price") or 0.0),
+                    round(price_fen / 100.0, 2),
+                    price_fen,
+                    budget_fen,
                     int(camp.get("priority_tier") or 2),
                     int(camp.get("weight") or 5),
                     1 if camp.get("enabled", True) else 0,
@@ -6896,11 +7049,47 @@ class Database:
 
     def reset_seed_data(self) -> None:
         with self._lock, self._connect() as conn:
-            for tbl in ("spots", "cameras", "unit_zone_dist", "zones", "units", "site_map"):
-                conn.execute(f"DELETE FROM {tbl}")
+            for tbl in (
+                "spots",
+                "camera_slot_calibrations",
+                "cameras",
+                "unit_zone_dist",
+                "zones",
+                "units",
+                "site_map",
+                "im_user_bindings",
+                "visitor_passes",
+                "ad_campaigns",
+                "ad_daily_stats",
+                "ad_coupons",
+                "ad_leads",
+                "ad_settings",
+            ):
+                try:
+                    conn.execute(f"DELETE FROM {tbl}")
+                except sqlite3.OperationalError:
+                    pass
             self._site_map_cache = None
         self._seed_if_empty()
         self.reconcile_spot_groups_and_doors()
 
 
-db = Database()
+class _LazyDefaultDatabase:
+    """Lazy proxy avoiding host `data/parking.db` creation/mutation during module import."""
+
+    def __init__(self) -> None:
+        self._inst: Optional[Database] = None
+        self._init_lock = threading.Lock()
+
+    def _get(self) -> Database:
+        if self._inst is None:
+            with self._init_lock:
+                if self._inst is None:
+                    self._inst = Database()
+        return self._inst
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._get(), name)
+
+
+db = _LazyDefaultDatabase()  # type: ignore[assignment]

@@ -1,0 +1,288 @@
+/* ==========================================================================
+   Community Parking · Apple HIG & Figma Semantic Design Tokens (Light + Dark)
+   Shared across :8790 Admin, :18790 Mobile Map, and :18791 Voice/Siri Gateway
+   ========================================================================== */
+:root {
+  color-scheme: light dark;
+  --cp-font-scale: 1;
+
+  /* Core Surfaces */
+  --cp-bg: #f2f4f7;
+  --cp-surface: #ffffff;
+  --cp-surface-glass: rgba(255, 255, 255, 0.88);
+  --cp-surface-sub: #f5f7fa;
+  --cp-surface-elevated: #ffffff;
+  --cp-map-canvas: #f8fafc;
+  --cp-line: rgba(15, 23, 42, 0.08);
+  --cp-line-strong: rgba(15, 23, 42, 0.14);
+
+  /* Typography */
+  --cp-text: #1d1d1f;
+  --cp-text-secondary: #515154;
+  --cp-muted: #6e6e73;
+
+  /* Semantic Stall & Brand Palette (Restrained 3-Color Parking Semantics) */
+  --cp-accent: #0071e3;
+  --cp-accent-soft: rgba(0, 113, 227, 0.10);
+  --cp-stall-free: #10b981;
+  --cp-stall-occupied: #64748b;
+  --cp-stall-blocked: #d97706;
+  --cp-danger: #dc2626;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --cp-bg: #0b0f17;
+    --cp-surface: #161b26;
+    --cp-surface-glass: rgba(22, 27, 38, 0.90);
+    --cp-surface-sub: #1e293b;
+    --cp-surface-elevated: #243044;
+    --cp-map-canvas: #111827;
+    --cp-line: rgba(148, 163, 184, 0.16);
+    --cp-line-strong: rgba(148, 163, 184, 0.25);
+
+    --cp-text: #f8fafc;
+    --cp-text-secondary: #cbd5e1;
+    --cp-muted: #94a3b8;
+
+    --cp-accent: #38bdf8;
+    --cp-accent-soft: rgba(56, 189, 248, 0.16);
+    --cp-stall-free: #10b981;
+    --cp-stall-occupied: #64748b;
+    --cp-stall-blocked: #f59e0b;
+    --cp-danger: #f87171;
+  }
+}
+
+/* Genuine Senior Accessibility [Aa] Scaling (Standard 100% / Large 114% / Extra-Large 126%) */
+html.font-scale-lg {
+  --cp-font-scale: 1.14;
+  font-size: 114%;
+}
+
+html.font-scale-xl {
+  --cp-font-scale: 1.26;
+  font-size: 126%;
+}
+
+.m-title,
+.vg-title {
+  font-size: calc(16px * var(--cp-font-scale)) !important;
+}
+
+.m-unit-select,
+.vg-unit-select {
+  font-size: calc(15px * var(--cp-font-scale)) !important;
+}
+
+.m-speak-btn,
+.vg-speak-btn,
+.m-rec-zone,
+.vg-rec-zone,
+.vg-answer-body {
+  font-size: calc(14.5px * var(--cp-font-scale)) !important;
+}
+
+.m-backup-line,
+.m-metric-free,
+.m-metric-walk,
+.vg-walk-pill,
+.vg-alt-inline,
+.vg-page-tab,
+.vg-chip,
+.vg-tag-pill,
+.m-tag-pill {
+  font-size: calc(12.5px * var(--cp-font-scale)) !important;
+}
+
+/* Shared Freshness, Privacy & 1-Tap Reroute Pills (:18790 & :18791) */
+.cp-trust-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.cp-fresh-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: calc(11.5px * var(--cp-font-scale));
+  font-weight: 600;
+  color: var(--cp-muted);
+}
+
+.cp-fresh-pill.is-fresh {
+  color: var(--cp-stall-free);
+}
+
+.cp-fresh-pill.is-warn {
+  color: var(--cp-stall-blocked);
+}
+
+.cp-privacy-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--cp-surface-sub);
+  border: 0.5px solid var(--cp-line);
+  color: var(--cp-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.cp-reroute-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 0.5px solid var(--cp-line-strong);
+  background: var(--cp-surface-sub);
+  color: var(--cp-text);
+  font-size: calc(12px * var(--cp-font-scale));
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.12s ease, background-color 0.15s ease;
+}
+
+.cp-reroute-btn:active {
+  transform: scale(0.96);
+}
+
+.cp-reroute-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.cp-prefs-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 12px;
+  border: 0.5px solid var(--cp-line-strong);
+  background: var(--cp-surface-sub);
+  color: var(--cp-text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.cp-prefs-toggle-btn.is-open {
+  background: var(--cp-accent-soft);
+  border-color: var(--cp-accent);
+  color: var(--cp-accent);
+}
+
+/* Progressive Disclosure: Collapse secondary audio settings on compact screens until tapped */
+.m-broadcast-row.is-collapsed,
+.vg-sub-controls.is-collapsed {
+  display: none !important;
+}
+
+/* ==========================================================================
+   Multi-Device Responsive Cockpit Split Grid:
+   1) iPad / Tablet / PC (`min-width: 768px` on :18790, `min-width: 820px` on :18791)
+   2) Car-Mount Phone Landscape (`orientation: landscape` and `max-height: 560px`)
+   ========================================================================== */
+@media (min-width: 768px), ((orientation: landscape) and (max-height: 560px)) {
+  body:not(.is-embed) .mobile-shell {
+    max-width: 1380px;
+    height: 100dvh;
+    display: grid;
+    grid-template-columns: minmax(310px, 385px) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    column-gap: 14px;
+    row-gap: 8px;
+    align-items: stretch;
+  }
+
+  body:not(.is-embed) .mobile-shell > .m-topbar,
+  body:not(.is-embed) .mobile-shell > .m-auth-card {
+    grid-column: 1 / -1;
+  }
+
+  body:not(.is-embed) .mobile-shell > .m-deck-card {
+    grid-column: 1;
+    align-self: start;
+    max-height: 100%;
+    overflow-y: auto;
+  }
+
+  body:not(.is-embed) .mobile-shell > .m-map-stage {
+    grid-column: 2;
+    height: 100%;
+    min-height: 240px;
+  }
+
+  body:not(.is-embed) .m-tool-btn {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+@media (min-width: 820px), ((orientation: landscape) and (max-height: 560px)) {
+  .vg-app {
+    max-width: 1380px !important;
+    min-height: 100dvh;
+  }
+
+  #vgPageLive.is-active .vg-live-shell {
+    display: grid;
+    grid-template-columns: minmax(320px, 395px) minmax(0, 1fr);
+    grid-template-rows: auto auto auto auto 1fr;
+    column-gap: 16px;
+    row-gap: 9px;
+    align-items: start;
+    min-height: min(74dvh, 720px);
+  }
+
+  #vgPageLive.is-active .vg-live-shell > .vg-control-strip,
+  #vgPageLive.is-active .vg-live-shell > .vg-tag-avail-bar,
+  #vgPageLive.is-active .vg-live-shell > .vg-summary-bar,
+  #vgPageLive.is-active .vg-live-shell > .vg-live-ad-capsule {
+    grid-column: 1;
+  }
+
+  #vgPageLive.is-active .vg-live-shell > .vg-map-stage {
+    grid-column: 2;
+    grid-row: 1 / 7;
+    height: 100%;
+    min-height: 360px;
+    align-self: stretch;
+  }
+
+  #vgPageAi .vg-ai-shell,
+  #vgPageAi .vg-life-showcase,
+  #vgPageVisitor .vg-sc-shell {
+    max-width: 860px;
+    width: 100%;
+    margin-left: auto;
+    margin-right: auto;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 560px) {
+  .m-topbar,
+  .vg-topbar {
+    padding-top: 2px !important;
+    padding-bottom: 2px !important;
+  }
+  #vgPageLive.is-active .vg-live-shell {
+    min-height: 68dvh;
+  }
+  #vgPageLive.is-active .vg-live-shell > .vg-map-stage {
+    min-height: 220px;
+  }
+}

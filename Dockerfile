@@ -40,11 +40,18 @@ COPY static /app/static
 COPY run.py /app/run.py
 COPY parking-ctl.sh /app/parking-ctl.sh
 
-RUN mkdir -p /app/data && chmod +x /app/parking-ctl.sh
+RUN groupadd -g 10001 appuser \
+    && useradd -u 10001 -g appuser -m -s /usr/sbin/nologin appuser \
+    && mkdir -p /app/data \
+    && chmod +x /app/parking-ctl.sh \
+    && chown -R appuser:appuser /app \
+    && chmod 0777 /app/data
 
 VOLUME ["/app/data"]
 
-EXPOSE 8790 18790 18791 2121
+EXPOSE 8790 18790 18791 2121 21100-21104
+
+USER appuser
 
 # 同时探测 :8790 (控制台) + :18790 (微信H5看图) + :18791 (Siri免手语音网关)
 HEALTHCHECK --interval=20s --timeout=5s --start-period=10s --retries=3 \

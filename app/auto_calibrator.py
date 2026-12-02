@@ -19,6 +19,100 @@ from app.spot_tags import merge_spot_tags_on_recalibration
 from app.vision_pipeline import VisionPipeline, apply_camera_crop_roi
 
 
+def redact_privacy_regions_in_place(img: np.ndarray) -> int:
+    """
+    Blur license plates (blue, green NEV, yellow, white) and upper-frame window/face PII
+    across the ENTIRE camera frame in RAM before any reference template touches SQLite.
+    """
+    if img is None or img.size == 0:
+        return 0
+    h, w = img.shape[:2]
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    gray_full = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    sobel_x = np.abs(cv2.Sobel(gray_full, cv2.CV_32F, 1, 0, ksize=3))
+
+    blue_plate = cv2.inRange(hsv, np.array([96, 85, 55]), np.array([134, 255, 255]))
+    green_plate = cv2.inRange(hsv, np.array([65, 50, 120]), np.array([96, 255, 255]))
+    yellow_plate = cv2.inRange(hsv, np.array([15, 95, 90]), np.array([34, 255, 255]))
+    white_plate = cv2.inRange(hsv, np.array([0, 0, 185]), np.array([180, 42, 255]))
+    high_grad = (sobel_x >= 32.0).astype(np.uint8) * 255
+    white_plate = cv2.bitwise_and(white_plate, cv2.dilate(high_grad, np.ones((5, 9), np.uint8), iterations=1))
+
+    plate_mask = cv2.bitwise_or(
+        cv2.bitwise_or(blue_plate, green_plate),
+        cv2.bitwise_or(yellow_plate, white_plate),
+    )
+    close_k = cv2.getStructuringElement(cv2.MORPH_RECT, (13, 5))
+    plate_mask = cv2.morphologyEx(plate_mask, cv2.MORPH_CLOSE, close_k)
+
+    contours, _ = cv2.findContours(plate_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    redacted = 0
+    max_plate_w = max(w * 0.24, 150.0)
+    max_plate_h = max(h * 0.14, 48.0)
+    for cnt in contours:
+        rx, ry, rw, rh = cv2.boundingRect(cnt)
+        aspect = rw / max(1.0, float(rh))
+        if (
+            max(8.0, w * 0.011) <= rw <= max_plate_w
+            and max(4.0, h * 0.006) <= rh <= max_plate_h
+            and 1.65 <= aspect <= 6.5
+            and float(np.mean(sobel_x[ry : ry + rh, rx : rx + rw])) >= 18.0
+        ):
+            pad = 6
+            x0, y0 = max(0, rx - pad), max(0, ry - pad)
+            x1, y1 = min(w, rx + rw + pad), min(h, ry + rh + pad)
+            roi = img[y0:y1, x0:x1]
+            if roi.size > 0:
+                small = cv2.resize(roi, (max(3, min(6, (x1 - x0) // 16)), max(2, min(3, (y1 - y0) // 12))))
+                mosaic = cv2.resize(small, (x1 - x0, y1 - y0), interpolation=cv2.INTER_LINEAR)
+                img[y0:y1, x0:x1] = cv2.GaussianBlur(mosaic, (23, 23), 0)
+                redacted += 1
+
+    # Redact human skin/face ovals in pedestrian/window zones (YCrCb skin range)
+    ycrcb = cv2.cvtColor(img, cv2.COLOR_BGR2YCrCb)
+    skin_mask = cv2.inRange(ycrcb, np.array([45, 135, 80]), np.array([255, 178, 128]))
+    skin_mask = cv2.morphologyEx(skin_mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    skin_cnts, _ = cv2.findContours(skin_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for sc in skin_cnts:
+        sx, sy, sw, sh = cv2.boundingRect(sc)
+        s_aspect = sw / max(1.0, float(sh))
+        if 10 <= sw <= max(90, int(w * 0.09)) and 10 <= sh <= max(110, int(h * 0.12)) and 0.6 <= s_aspect <= 1.45:
+            roi_f = img[sy : sy + sh, sx : sx + sw]
+            if roi_f.size > 0:
+                img[sy : sy + sh, sx : sx + sw] = cv2.GaussianBlur(roi_f, (21, 21), 0)
+                redacted += 1
+
+    return redacted
+
+
+def sanitize_reference_b64_for_disk(raw_b64: str) -> str:
+    """
+    Decode incoming camera frame Base64 in RAM, redact license plates & faces across
+    the full frame, and re-encode JPEG so raw unredacted frames NEVER persist on disk.
+    """
+    s = str(raw_b64 or "").strip()
+    if not s:
+        return ""
+    has_prefix = s.startswith("data:image/")
+    payload = s.split(",", 1)[1] if "," in s else s
+    try:
+        raw = base64.b64decode(payload)
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        del raw, arr
+        if img is None or img.size == 0:
+            return ""
+        redact_privacy_regions_in_place(img)
+        ok, enc = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+        del img
+        if not ok:
+            return ""
+        out_b64 = base64.b64encode(enc.tobytes()).decode("ascii")
+        return f"data:image/jpeg;base64,{out_b64}" if has_prefix else out_b64
+    except Exception:
+        return ""
+
+
 class ReferenceAutoCalibrator:
     """
     Reference-Image Self-Calibration & Persistent Template Engine:
@@ -2591,65 +2685,18 @@ class ReferenceAutoCalibrator:
         """
         h, w = full_img.shape[:2]
 
-        # 1. Build 320px grayscale alignment map BEFORE blurring (only tiny structural features)
+        # 1. Redact license plates (blue/green/yellow/white) & faces across the ENTIRE frame FIRST in RAM
+        safe_img = full_img.copy()
+        redacted = redact_privacy_regions_in_place(safe_img)
+
+        # 2. Build 320px grayscale alignment map AFTER blurring so stored alignment gray has zero unredacted PII
         align_scale = min(1.0, 320.0 / max(h, w))
         align_gray = cv2.resize(
-            cv2.cvtColor(full_img, cv2.COLOR_BGR2GRAY),
+            cv2.cvtColor(safe_img, cv2.COLOR_BGR2GRAY),
             (max(32, int(round(w * align_scale))), max(32, int(round(h * align_scale)))),
         )
         ok_g, buf_g = cv2.imencode(".jpg", align_gray, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
         tpl_gray_b64 = base64.b64encode(buf_g.tobytes()).decode("ascii") if ok_g else ""
-
-        # 2. Detect & blur license plates (Chinese blue & green NEV plates) in RAM
-        safe_img = full_img.copy()
-        hsv = cv2.cvtColor(safe_img, cv2.COLOR_BGR2HSV)
-        gray_full = cv2.cvtColor(safe_img, cv2.COLOR_BGR2GRAY)
-        sobel_x = np.abs(cv2.Sobel(gray_full, cv2.CV_32F, 1, 0, ksize=3))
-
-        blue_plate = cv2.inRange(hsv, np.array([98, 95, 65]), np.array([132, 255, 255]))
-        green_plate = cv2.inRange(hsv, np.array([68, 55, 140]), np.array([95, 255, 255]))
-        plate_mask = cv2.bitwise_or(blue_plate, green_plate)
-
-        # Restrict search to occupied stall regions (expanded slightly for 3D bumper projection)
-        occ_roi_mask = np.zeros((h, w), dtype=np.uint8)
-        occ_spots = [s for s in spots if s.get("initial_status") == "OCCUPIED" or s.get("status") == "OCCUPIED"]
-        if occ_spots:
-            for sp in occ_spots:
-                pts_arr = np.array(sp["polygon"], dtype=np.int32)
-                cv2.fillPoly(occ_roi_mask, [pts_arr], 255)
-                vpts = sp.get("vehicle_polygon")
-                if isinstance(vpts, list) and len(vpts) >= 3:
-                    cv2.fillPoly(occ_roi_mask, [np.array(vpts, dtype=np.int32)], 255)
-            occ_roi_mask = cv2.dilate(occ_roi_mask, np.ones((25, 25), np.uint8), iterations=1)
-            plate_mask = cv2.bitwise_and(plate_mask, occ_roi_mask)
-        else:
-            plate_mask[: int(h * 0.25), :] = 0
-
-        close_k = cv2.getStructuringElement(cv2.MORPH_RECT, (13, 5))
-        plate_mask = cv2.morphologyEx(plate_mask, cv2.MORPH_CLOSE, close_k)
-
-        contours, _ = cv2.findContours(plate_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        redacted = 0
-        max_plate_w = max(w * 0.22, 140.0)
-        max_plate_h = max(h * 0.12, 42.0)
-        for cnt in contours:
-            rx, ry, rw, rh = cv2.boundingRect(cnt)
-            aspect = rw / max(1.0, float(rh))
-            if (
-                max(8.0, w * 0.012) <= rw <= max_plate_w
-                and max(4.0, h * 0.006) <= rh <= max_plate_h
-                and 1.7 <= aspect <= 6.2
-                and float(np.mean(sobel_x[ry : ry + rh, rx : rx + rw])) >= 22.0
-            ):
-                pad = 6
-                x0, y0 = max(0, rx - pad), max(0, ry - pad)
-                x1, y1 = min(w, rx + rw + pad), min(h, ry + rh + pad)
-                roi = safe_img[y0:y1, x0:x1]
-                if roi.size > 0:
-                    small = cv2.resize(roi, (max(4, (x1 - x0) // 7), max(2, (y1 - y0) // 7)))
-                    mosaic = cv2.resize(small, (x1 - x0, y1 - y0), interpolation=cv2.INTER_NEAREST)
-                    safe_img[y0:y1, x0:x1] = cv2.GaussianBlur(mosaic, (11, 11), 0)
-                    redacted += 1
 
         preview_scale = min(1.0, 960.0 / max(h, w))
         if preview_scale < 1.0:

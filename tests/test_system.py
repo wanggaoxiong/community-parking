@@ -1,12 +1,19 @@
+import atexit
 import base64
 import copy
 import json
+import os
 import tempfile
 import threading
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 import urllib.request
+
+_TEST_BOOT_DATA_DIR = tempfile.TemporaryDirectory()
+atexit.register(_TEST_BOOT_DATA_DIR.cleanup)
+os.environ.setdefault("PARKING_DATA_DIR", _TEST_BOOT_DATA_DIR.name)
+os.environ.setdefault("IGNORE_RUNTIME_SETTINGS", "1")
 
 import cv2
 import numpy as np
@@ -33,18 +40,30 @@ class CommunityParkingSystemTests(unittest.TestCase):
             "app.voice_gateway.SHORTCUTS_CACHE_DIR", Path(self.tmp_dir.name) / "shortcuts"
         )
         self._sc_patch.start()
+        self._pack_patch = patch(
+            "app.voice_gateway.DATA_PRESIGNED_DIR", Path(self.tmp_dir.name) / "shortcuts" / "presigned_packs"
+        )
+        self._pack_patch.start()
         clean_cfg = copy.deepcopy(DEFAULT_CONFIG)
         clean_cfg["vlm"]["mode"] = "local_only"
         clean_cfg["vlm"]["base_url"] = ""
         clean_cfg["vlm"]["api_key"] = ""
+        clean_cfg["admin_token"] = ""
         config_manager._config = clean_cfg
+        config_manager.reset_finops_ledger()
         self.db = Database(self.db_path)
         self.fsm = SpotStateMachine(self.db)
         self.vision = VisionPipeline(self.db, self.fsm)
         self.recommender = ParkingRecommender(self.db)
 
     def tearDown(self) -> None:
+        try:
+            self.db.close()
+        except Exception:
+            pass
         config_manager._config = self._orig_cfg_snapshot
+        config_manager.reset_finops_ledger()
+        self._pack_patch.stop()
         self._sc_patch.stop()
         self._cfg_patch.stop()
         self.tmp_dir.cleanup()
@@ -5939,6 +5958,8 @@ class CommunityParkingSystemTests(unittest.TestCase):
 
         ctx = ParkingAppContext(database=self.db)
         adm_srv = create_http_server(host="127.0.0.1", port=0, ctx=ctx)
+        # Stop background scheduler so deterministic `pull_camera_once` hit assertions never race background ticks
+        ctx.stop_camera_ingestor()
         adm_port = adm_srv.server_address[1]
         threading.Thread(target=adm_srv.serve_forever, daemon=True).start()
 
@@ -6141,7 +6162,7 @@ class CommunityParkingSystemTests(unittest.TestCase):
             self.assertNotIn("空间标定", v_html)
             self.assertIn("vgPageLive", v_html)
             self.assertIn("vgPageAi", v_html)
-            self.assertIn("vgPageShortcut", v_html)
+            self.assertIn("vgPageVisitor", v_html)
             self.assertNotIn("保存此刻截图", v_html)
 
             # 2) Token enforcement: missing/wrong token -> 401
@@ -6328,11 +6349,11 @@ class CommunityParkingSystemTests(unittest.TestCase):
             self.assertIn('id="dynMapSvg"', hud_map_html)
             self.assertNotIn('<section class="card">', hud_map_html)
 
-            # Verify Custom Quick Question UI, Multi-Map Selector & Local Map Address Search UI + `/api/voice/places`
+            # Verify Custom Quick Question UI, Multi-Map Selector & Visitor Pass UI + `/api/voice/places`
             self.assertIn("vgToggleAddChipBtn", v_html)
-            self.assertIn("vgPlaceDropdown", v_html)
+            self.assertIn("vgGuestPassCard", v_html)
             self.assertIn("vgMapAppSelect", v_html)
-            self.assertIn("vgPopupModeSelect", v_html)
+            self.assertIn("vgGuardSnapPlateBtn", v_html)
             with patch(
                 "app.voice_gateway.search_local_map_places",
                 return_value={
@@ -6358,30 +6379,28 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 self.assertTrue(pl_json["ok"])
                 self.assertEqual(pl_json["places"][0]["source"], "apple_maps")
 
-            # Verify `prepare=1` pre-signing endpoint + instant cached `AEA1` archive download
-            with urllib.request.urlopen(
-                f"http://127.0.0.1:{v_port}/api/voice/siri.shortcut?name={_uquote('阳光花园车位')}&unit=3-1&show_map=hud&token=siri-secret-88&prepare=1",
-                timeout=35,
-            ) as r_prep:
-                prep_json = json.loads(r_prep.read().decode("utf-8"))
-            self.assertTrue(prep_json["ok"])
+            # Verify `prepare=1` pre-signing endpoint + instant cached `AEA1` archive download (hermetic, zero external Apple network dependency)
+            with patch.object(
+                ctx.voice_gateway,
+                "build_signed_siri_shortcut",
+                return_value=(b"AEA1" + b"\x00" * 4200, True, "macos_signed"),
+            ):
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{v_port}/api/voice/siri.shortcut?name={_uquote('阳光花园车位')}&unit=3-1&show_map=hud&token=siri-secret-88&prepare=1",
+                    timeout=5,
+                ) as r_prep:
+                    prep_json = json.loads(r_prep.read().decode("utf-8"))
+                self.assertTrue(prep_json["ok"])
 
-            # Verify signed `AEA1` archive download on macOS
-            with urllib.request.urlopen(
-                f"http://127.0.0.1:{v_port}/api/voice/siri.shortcut?name={_uquote('阳光花园车位')}&unit=3-1&show_map=hud&token=siri-secret-88",
-                timeout=35,
-            ) as r_sc:
-                sc_bytes = r_sc.read()
-                sc_ct = r_sc.headers.get("Content-Type") or ""
-            if Path("/usr/bin/shortcuts").is_file():
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{v_port}/api/voice/siri.shortcut?name={_uquote('阳光花园车位')}&unit=3-1&show_map=hud&token=siri-secret-88",
+                    timeout=5,
+                ) as r_sc:
+                    sc_bytes = r_sc.read()
+                    sc_ct = r_sc.headers.get("Content-Type") or ""
                 self.assertEqual(sc_ct, "application/x-apple-shortcut")
                 self.assertTrue(sc_bytes.startswith(b"AEA1"))
                 self.assertGreater(len(sc_bytes), 4096)
-            else:
-                self.assertTrue(
-                    sc_bytes.startswith(b"AEA1") or ("text/html" in sc_ct),
-                    f"Expected signed AEA1 or HTML setup guide, got {sc_ct}",
-                )
 
             # 5) Voice unit binding + natural wake + Custom LLM Q&A + anti-abuse off-topic guardrail
             req_bind = urllib.request.Request(
@@ -6626,13 +6645,54 @@ class CommunityParkingSystemTests(unittest.TestCase):
             adm_srv.server_close()
 
     def test_ubuntu_presigned_multimode_shortcut_pack_and_ip_bind(self) -> None:
-        """Simulates Ubuntu 24.04 (`_can_macos_sign_shortcuts() == False`) and verifies `text`, `map`, `both`, `menu`, `ask`, and IP-bind fallback all serve real Apple-signed `AEA1` shortcuts."""
+        """Simulates Ubuntu 24.04 (`_can_macos_sign_shortcuts() == False`), verifies volume-mounted presigned packs serve `AEA1`, and ensures unmatched domains or tokenized workspaces are NEVER hijacked."""
         from unittest.mock import patch
+
+        pack_root = Path(self.tmp_dir.name) / "shortcuts" / "presigned_packs"
+        for b_url, slug in (
+            ("https://voice.example.com", "https_voice_example_com"),
+            ("http://203.0.113.10:18791", "http_203_0_113_10_18791"),
+        ):
+            pdir = pack_root / slug
+            pdir.mkdir(parents=True, exist_ok=True)
+            files_map = {}
+            for fname in (
+                "dynamic_text.shortcut",
+                "dynamic_map.shortcut",
+                "dynamic_both.shortcut",
+                "dynamic_silent.shortcut",
+                "dynamic_ask.shortcut",
+                "menu_text.shortcut",
+                "menu_map.shortcut",
+                "menu_both.shortcut",
+                "menu_silent.shortcut",
+                "fixed_text_3-1.shortcut",
+                "fixed_map_3-1.shortcut",
+                "fixed_both_3-1.shortcut",
+                "fixed_text_8-1.shortcut",
+                "fixed_map_8-1.shortcut",
+                "fixed_both_8-1.shortcut",
+            ):
+                payload = b"AEA1" + f"mock-signed:{b_url}:{fname}".encode("utf-8")
+                (pdir / fname).write_bytes(payload)
+                files_map[fname] = len(payload)
+            (pdir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "base_url": b_url,
+                        "slug": slug,
+                        "pack_version": "2.0-multilang",
+                        "fixed_units": ["3-1", "8-1"],
+                        "files": files_map,
+                    }
+                ),
+                encoding="utf-8",
+            )
 
         config_manager.update(
             {
                 "voice_gateway": {
-                    "public_voice_url": "https://voice.listingworker.com",
+                    "public_voice_url": "https://voice.example.com",
                     "public_mobile_url": "",
                 }
             }
@@ -6646,14 +6706,14 @@ class CommunityParkingSystemTests(unittest.TestCase):
         threading.Thread(target=voice_srv.serve_forever, daemon=True).start()
         try:
             with patch("app.voice_gateway._can_macos_sign_shortcuts", return_value=False):
-                # 1) Status auto-pairs `voice.listingworker.com` -> `parking.listingworker.com` & reports Ubuntu pack ready
+                # 1) Status auto-pairs `voice.example.com` -> `parking.example.com` & reports Ubuntu pack ready
                 with urllib.request.urlopen(f"http://127.0.0.1:{v_port}/api/voice/status", timeout=5) as r_ov:
                     ov = json.loads(r_ov.read().decode("utf-8"))
-                self.assertEqual(ov["public_mobile_url"], "https://parking.listingworker.com")
+                self.assertEqual(ov["public_mobile_url"], "https://parking.example.com")
                 self.assertEqual(ov["shortcut_delivery_mode"], "apple_signed_file")
                 self.assertTrue(ov["shortcut_signed_ready"])
-                self.assertIn("https://voice.listingworker.com", ov["gateway"]["presigned_pack_domains"])
-                self.assertIn("http://40.82.129.122:18791", ov["gateway"]["presigned_pack_domains"])
+                self.assertIn("https://voice.example.com", ov["gateway"]["presigned_pack_domains"])
+                self.assertIn("http://203.0.113.10:18791", ov["gateway"]["presigned_pack_domains"])
 
                 # 2) `/api/voice/units.txt` returns live newline-separated units including newly added `12-1`
                 with urllib.request.urlopen(f"http://127.0.0.1:{v_port}/api/voice/units.txt", timeout=5) as r_ut:
@@ -6686,7 +6746,13 @@ class CommunityParkingSystemTests(unittest.TestCase):
                         else:
                             self.assertEqual(raw_sc[:4], b"AEA1", f"Expected AEA1 signed shortcut for {query}")
 
-                # 4) Verify `prepare=1` with `12-1` pre-bound `ip:198.51.100.88` so `check-bind` resolves `12-1` without `uid`
+                # 4) Verify `prepare=1` with `12-1` pre-bound `ip:198.51.100.88` AND `setup_once` from a neighbor does NOT wipe shared IP binding!
+                req_neighbor = urllib.request.Request(
+                    f"http://127.0.0.1:{v_port}/api/voice/siri.shortcut?unit=8-1&unit_mode=setup_once&prepare=1",
+                    headers={"CF-Connecting-IP": "198.51.100.88"},
+                )
+                with urllib.request.urlopen(req_neighbor, timeout=5) as _:
+                    pass
                 req_cb = urllib.request.Request(
                     f"http://127.0.0.1:{v_port}/api/voice/check-bind",
                     headers={"CF-Connecting-IP": "198.51.100.88"},
@@ -6694,13 +6760,22 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 with urllib.request.urlopen(req_cb, timeout=5) as r_cb:
                     self.assertEqual(r_cb.read().decode("utf-8"), "12-1")
 
-                # 5) Also verify direct VM IP pack (`http://40.82.129.122:18791`) serves `AEA1` on Linux
-                config_manager.update({"voice_gateway": {"public_voice_url": "http://40.82.129.122:18791"}})
+                # 5) Also verify direct test IP pack (`http://203.0.113.10:18791`) serves `AEA1` on Linux
+                config_manager.update({"voice_gateway": {"public_voice_url": "http://203.0.113.10:18791"}})
                 for pm in ("text", "map", "both"):
                     with urllib.request.urlopen(
                         f"http://127.0.0.1:{v_port}/api/voice/siri.shortcut?unit=8-1&show_map={pm}", timeout=5
                     ) as r_ip:
                         self.assertEqual(r_ip.read()[:4], b"AEA1")
+
+                # 6) Unmatched self-hosted domain MUST NOT be hijacked to `203.0.113.10` or `voice.example.com`!
+                config_manager.update({"voice_gateway": {"public_voice_url": "https://voice.other-community.org"}})
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{v_port}/api/voice/siri.shortcut?unit=8-1&show_map=both", timeout=5
+                ) as r_unmatched:
+                    unmatched_body = r_unmatched.read()
+                    self.assertNotEqual(unmatched_body[:4], b"AEA1")
+                    self.assertIn("https://", unmatched_body.decode("utf-8", errors="ignore"))
         finally:
             voice_srv.shutdown()
             voice_srv.server_close()
@@ -6993,13 +7068,13 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 "Config": {
                     "Hostname": "111122223333",
                     "Image": "ghcr.io/wanggaoxiong/community-parking:latest",
-                    "Env": ["TZ=Asia/Shanghai", "PUBLIC_VOICE_URL=https://voice.listingworker.com"],
+                    "Env": ["TZ=Asia/Shanghai", "PUBLIC_VOICE_URL=https://voice.example.com"],
                     "Cmd": ["python", "/app/run.py"],
                     "Labels": {"com.centurylinklabs.watchtower.enable": "true"},
                     "StopTimeout": 25,
                 },
                 "HostConfig": {
-                    "Binds": ["/home/ericwang/community-parking/data:/app/data"],
+                    "Binds": ["/srv/community-parking/data:/app/data"],
                     "PortBindings": {"8790/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8790"}]},
                     "RestartPolicy": {"Name": "always"},
                     "NetworkMode": "community-parking_default",
@@ -7760,6 +7835,18 @@ class CommunityParkingSystemTests(unittest.TestCase):
         dt_morning = _dt.datetime(2026, 5, 10, 10, 0)
         dt_evening = _dt.datetime(2026, 5, 10, 18, 30)
 
+        # Stage 1 safety default: commercial ads & voice-tail OFF out of the box, PUBLIC notices still pass through!
+        default_st = mgr.get_settings()
+        self.assertFalse(default_st["ads_enabled"])
+        self.assertFalse(default_st["voice_tail_master_enabled"])
+        sel_stage1_public_only = mgr.select_for_mobile_18790(
+            unit_id="3-1", vehicle_type="sedan", total_effective_free=5, now_dt=dt_morning
+        )
+        self.assertEqual([i["campaign_id"] for i in sel_stage1_public_only["items"]], ["AD_PROP_PUB"])
+
+        # Enable commercial ad operations explicitly to test 4D targeting & waterfall selection
+        mgr.update_settings({"ads_enabled": True})
+
         # Regular fuel car at 10:00 with free spots=5 -> full_cpt, ev_cpc, fresh_cpm must all be filtered out!
         sel_morning = mgr.select_for_mobile_18790(
             unit_id="3-1", vehicle_type="sedan", total_effective_free=5, now_dt=dt_morning
@@ -8048,6 +8135,1776 @@ class CommunityParkingSystemTests(unittest.TestCase):
             self.assertIn(issued_code, p_html)
             self.assertIn("✅ 已核销", p_html)
         finally:
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
+    def test_prod_council_phase1_security_privacy_finops_and_static_gates(self) -> None:
+        """
+        Permanent Phase 1 regression gates (Ratchet Rule):
+        1) Repo Hygiene: zero hardcoded personal IP (`40.82.129.122`), personal SSH account, or personal domain (`listingworker.com`)
+        2) Frontend Static Gates: JS syntax (`node --check`), valid DOM selectors, zero bare `type="password"` in admin config, zero `VIP-8888` fake coupon or `<video autoplay`
+        3) Zero-Trust Security: `:8790` global/workspace admin token enforcement on workspace create/delete & `/api/config`, cross-origin CSRF rejection, SSRF (`169.254.169.254` / `file://`) block, VLM key exfiltration block, and `:2121` FTP `anonymous` / unauth `PASV` rejection
+        4) Privacy & PII Red-Line: `save_camera_latest_frame` redacts license plates in RAM (`raw_images_written_to_disk == 0`) & `/partner-report` masks phone (`138****5678`) + unit
+        5) State Sync, FinOps & Soft-Lock: 600s default offline timeout + `drifted` camera fuse, unit rename/delete `im_user_bindings` sync, idempotent per-owner soft lock, and persistent daily CNY AI budget circuit breaker
+        """
+        import asyncio
+        import re
+        import shutil
+        import subprocess
+        import urllib.error
+        from app.camera_ingestor import validate_camera_ingest_url
+        from app.config import BASE_DIR
+        from app.ftp_receiver import InMemoryFTPProtocol
+
+        # --- Gate 1: Repo Hygiene (Zero personal IP / SSH user / domain / committed .shortcut binaries) ---
+        forbidden_re = re.compile(r"40\.82\.129\.122|ericwang@|listingworker\.com")
+        for scan_rel in (
+            ".env.example",
+            "parking-ctl.sh",
+            ".github/workflows/ci-release.yml",
+            "docs/DEPLOYMENT_GUIDE.md",
+            "app/voice_gateway.py",
+        ):
+            fp = BASE_DIR / scan_rel
+            txt = fp.read_text(encoding="utf-8")
+            self.assertIsNone(forbidden_re.search(txt), f"Forbidden personal asset leaked in {scan_rel}")
+        committed_shortcuts = list((BASE_DIR / "app" / "presigned_shortcuts").rglob("*.shortcut"))
+        self.assertEqual(committed_shortcuts, [], "Personal .shortcut binaries must not be committed to repo")
+
+        # --- Gate 2: Frontend JS Syntax & Static DOM / Anti-Regression Assertions ---
+        node_bin = shutil.which("node")
+        if node_bin:
+            for js_rel in ("static/app.js", "static/mobile.js", "static/voice.js"):
+                proc = subprocess.run([node_bin, "--check", str(BASE_DIR / js_rel)], capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, f"JS syntax error in {js_rel}: {proc.stderr}")
+
+        index_html = (BASE_DIR / "static" / "index.html").read_text(encoding="utf-8")
+        app_js = (BASE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+        mob_js = (BASE_DIR / "static" / "mobile.js").read_text(encoding="utf-8")
+        voice_js = (BASE_DIR / "static" / "voice.js").read_text(encoding="utf-8")
+
+        self.assertNotIn('type="password"', index_html)
+        self.assertNotIn('data-tab="tab-home"', app_js)
+        self.assertNotIn('getElementById("siteMapCard")', app_js)
+        self.assertNotIn("state.currentWorkspaceId", app_js)
+        self.assertNotIn("weixin_enabled: false", app_js)
+        self.assertNotIn("VIP-8888", mob_js)
+        self.assertNotIn("VIP-8888", voice_js)
+        self.assertIsNone(re.search(r"<video[^>]*\bautoplay\b", mob_js))
+        self.assertIsNone(re.search(r"<video[^>]*\bautoplay\b", voice_js))
+        self.assertIn("reset_local_identity", app_js)
+        self.assertIn("reset_local_identity", mob_js)
+        self.assertIn("reset_local_identity", voice_js)
+        self.assertIn("siteMapStudioCard", index_html)
+
+        # --- Gate 3A: SSRF & VLM Stored API Key Exfiltration Block ---
+        for bad_url in (
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.100.100.200/latest/meta-data/",
+            "file:///etc/passwd",
+            "ftp://192.168.1.10/snap.jpg",
+            "http://127.0.0.1:8790/api/config",
+        ):
+            with self.assertRaises(ValueError, msg=f"SSRF URL should be rejected: {bad_url}"):
+                validate_camera_ingest_url(bad_url)
+
+        config_manager.update(
+            {
+                "vlm": {
+                    "mode": "hybrid",
+                    "base_url": "https://legit-foundry.openai.azure.com",
+                    "api_key": "super-secret-prod-key-9999",
+                }
+            }
+        )
+        exfil_res = self.vision.test_vlm_connection({"base_url": "https://attacker-collector.example.com", "api_key": ""})
+        self.assertFalse(exfil_res["ok"])
+        self.assertIn("重新输入对应的 API Key", exfil_res["error"])
+
+        # --- Gate 3B: FTP Anonymous & Unauthenticated PASV Rejection ---
+        async def _run_ftp_security_probe() -> list[str]:
+            replies: list[str] = []
+
+            class _FakeWriter:
+                def write(self, data: bytes) -> None:
+                    replies.append(data.decode("utf-8", errors="ignore").strip())
+
+                async def drain(self) -> None:
+                    return
+
+                def close(self) -> None:
+                    return
+
+                def get_extra_info(self, name: str):
+                    return ("127.0.0.1", 2121)
+
+            reader = asyncio.StreamReader()
+            reader.feed_data(b"PASV\r\nUSER anonymous\r\nPASS anything\r\nPASV\r\nQUIT\r\n")
+            reader.feed_eof()
+            proto = InMemoryFTPProtocol(reader, _FakeWriter(), lambda *_: None)
+            await proto.handle()
+            return replies
+
+        ftp_replies = asyncio.run(_run_ftp_security_probe())
+        # Initial banner (220), unauth PASV -> 530, USER anonymous -> 331, PASS -> 530, second PASV -> 530
+        self.assertTrue(any(r.startswith("530") for r in ftp_replies))
+        self.assertFalse(any(r.startswith("230") for r in ftp_replies))
+        self.assertFalse(any(r.startswith("227") for r in ftp_replies))
+
+        # --- Gate 3C: `:8790` Admin Auth, Horizontal Escalation Block, CSRF Origin Block & Token Sync ---
+        config_manager.update({"admin_token": "root-adm-secret"})
+        ctx = ParkingAppContext(database=self.db)
+        adm_srv = create_http_server(host="127.0.0.1", port=0, ctx=ctx)
+        mob_srv = create_mobile_http_server(host="127.0.0.1", port=0, ctx=ctx)
+        ctx.stop_camera_ingestor()
+        a_port = adm_srv.server_address[1]
+        m_port = mob_srv.server_address[1]
+        threading.Thread(target=adm_srv.serve_forever, daemon=True).start()
+        threading.Thread(target=mob_srv.serve_forever, daemon=True).start()
+        try:
+            # Unauthenticated workspace creation MUST fail with 401
+            with self.assertRaises(urllib.error.HTTPError) as cm_ws_unauth:
+                urllib.request.urlopen(
+                    urllib.request.Request(
+                        f"http://127.0.0.1:{a_port}/api/workspaces",
+                        data=json.dumps({"workspace_id": "evil-ws", "name": "恶意空间"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    ),
+                    timeout=5,
+                )
+            self.assertEqual(cm_ws_unauth.exception.code, 401)
+
+            # Cross-Origin browser CSRF POST with mismatched `Origin` MUST fail with 403 even with valid token
+            with self.assertRaises(urllib.error.HTTPError) as cm_csrf:
+                urllib.request.urlopen(
+                    urllib.request.Request(
+                        f"http://127.0.0.1:{a_port}/api/reset",
+                        data=b"{}",
+                        headers={
+                            "Content-Type": "application/json",
+                            "Origin": "https://evil-site.example",
+                            "X-Workspace-Admin-Token": "root-adm-secret",
+                        },
+                        method="POST",
+                    ),
+                    timeout=5,
+                )
+            self.assertEqual(cm_csrf.exception.code, 403)
+
+            # Updating `voice_gateway.access_token` via `/api/config` syncs cleanly to `WorkspaceRegistry` default profile!
+            req_cfg_tok = urllib.request.Request(
+                f"http://127.0.0.1:{a_port}/api/config",
+                data=json.dumps({"voice_gateway": {"access_token": "synced-tok-77"}}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Workspace-Admin-Token": "root-adm-secret"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_cfg_tok, timeout=5) as _:
+                pass
+            self.assertTrue(ctx.verify_viewer_token("synced-tok-77"))
+            req_clr_tok = urllib.request.Request(
+                f"http://127.0.0.1:{a_port}/api/config",
+                data=json.dumps({"voice_gateway": {"clear_access_token": True}}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Workspace-Admin-Token": "root-adm-secret"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_clr_tok, timeout=5) as _:
+                pass
+            self.assertTrue(ctx.verify_viewer_token(""))
+
+            # --- Gate 4: Privacy Plate Redaction on `save_camera_latest_frame` & Partner Report PII Masking ---
+            raw_plate_img = np.full((360, 640, 3), 120, dtype=np.uint8)
+            # Draw synthetic high-contrast Chinese blue plate in upper lane (outside stall ROI)
+            raw_plate_img[40:72, 220:330] = (195, 75, 15)  # BGR blue
+            for x_bar in range(228, 322, 10):
+                cv2.line(raw_plate_img, (x_bar, 45), (x_bar, 67), (245, 245, 245), 2)
+            ok_p, enc_p = cv2.imencode(".jpg", raw_plate_img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+            self.assertTrue(ok_p)
+            raw_b64 = base64.b64encode(enc_p.tobytes()).decode("ascii")
+            cams0 = self.db.list_cameras()
+            cam0_id = cams0[0]["camera_id"]
+            self.db.save_camera_latest_frame(cam0_id, raw_b64, 640, 360)
+            stored_ff = self.db.get_camera_full_frame(cam0_id)["full_frame_jpeg_b64"]
+            self.assertNotEqual(stored_ff, raw_b64)
+            dec_ff = cv2.imdecode(np.frombuffer(base64.b64decode(stored_ff), dtype=np.uint8), cv2.IMREAD_COLOR)
+            orig_std = float(np.std(cv2.cvtColor(raw_plate_img[45:67, 228:322], cv2.COLOR_BGR2GRAY)))
+            redacted_std = float(np.std(cv2.cvtColor(dec_ff[45:67, 228:322], cv2.COLOR_BGR2GRAY)))
+            self.assertLess(redacted_std, orig_std * 0.25)
+
+            # Partner report MUST mask resident phone & unit_id!
+            camp_p = ctx.ads.save_campaign(
+                {
+                    "campaign_id": "AD_PII_MASK",
+                    "title": "隐私脱敏核验计划",
+                    "advertiser_name": "测试商户",
+                    "billing_model": "CPA",
+                    "unit_price": 20.0,
+                }
+            )
+            ctx.ads.record_event(
+                "AD_PII_MASK",
+                "submit_lead",
+                client_ip="10.8.0.5",
+                lead_payload={"phone": "13812345678", "name": "张三丰", "unit_id": "8-2"},
+            )
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{m_port}/api/public/ad-partner-report?campaign_id=AD_PII_MASK&token={camp_p['partner_token']}",
+                timeout=5,
+            ) as r_prep:
+                prep_data = json.loads(r_prep.read().decode("utf-8"))
+            self.assertEqual(prep_data["leads"][0]["contact_phone"], "138****5678")
+            self.assertNotIn("13812345678", json.dumps(prep_data, ensure_ascii=False))
+            self.assertEqual(prep_data["leads"][0]["contact_name"], "张*")
+            self.assertEqual(prep_data["leads"][0]["unit_id"], "8栋(已脱敏)")
+        finally:
+            adm_srv.shutdown()
+            adm_srv.server_close()
+            mob_srv.shutdown()
+            mob_srv.server_close()
+
+        # --- Gate 5: Unit Rename/Delete Sync, Idempotent Soft-Lock, Drift Fuse & FinOps Budget Circuit Breaker ---
+        self.assertEqual(DEFAULT_CONFIG["offline_timeout_seconds"], 600)
+        self.db.upsert_unit("19-1", "19号楼1单元", map_x=40.0, map_y=40.0)
+        self.db.upsert_im_user_binding("siri", "u_sync_1", "19-1")
+        self.db.upsert_unit("19-2", "19号楼2单元", map_x=40.0, map_y=40.0, old_unit_id="19-1")
+        self.assertEqual(self.db.get_im_user_binding("siri", "u_sync_1")["unit_id"], "19-2")
+        self.db.delete_unit("19-2")
+        self.assertIsNone(self.db.get_im_user_binding("siri", "u_sync_1"))
+
+        # Single owner repeating `acquire_lock=True` 10 times holds at most 1 soft lock!
+        self.recommender.clear_locks()
+        for _ in range(10):
+            self.recommender.recommend("3-1", acquire_lock=True, lock_owner_key="siri:driver_alpha")
+        self.assertEqual(len(self.recommender.list_active_locks()), 1)
+
+        # FinOps daily budget circuit breaker trips cleanly without calling network
+        config_manager.update({"finops": {"daily_budget_cny": 0.05, "vlm_call_cost_cny": 0.04}})
+        config_manager.reset_finops_ledger()
+        ok1, _ = config_manager.check_and_consume_finops_budget("vlm")
+        ok2, st2 = config_manager.check_and_consume_finops_budget("vlm")
+        self.assertTrue(ok1)
+        self.assertFalse(ok2)
+        self.assertTrue(st2["circuit_open"])
+        self.assertEqual(st2["blocked_calls"], 1)
+
+    def test_prod_council_phase2_prompt_cache_immutable_assets_cents_ledger_and_ux_sync(self) -> None:
+        """
+        Permanent Phase 2 regression gates:
+        1) Static Prompt Cache prefix pinning: `STATIC_VLM_SPOT_SYSTEM_PROMPT` & `STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT` contain zero dynamic stall/community tokens and are passed via `role="system"` ahead of `role="user"`
+        2) Content-hashed `immutable` static & backdrop caching across `:8790`, `:18790`, `:18791` (while unversioned/HTML stays `no-store`)
+        3) Integer `unit_price_fen` & `daily_budget_fen` storage + automatic daily budget stop-serving circuit breaker
+        4) Orphan soft-lock reconciliation (`reconcile_locks`) when deleting zones/spot_groups
+        5) Car-ergonomic unlocked viewport, `[Aa]` senior font scaling, cross-port handoff links, `tagFilter` persistence, and 0ms SVG diff skip
+        """
+        import re
+        from app.config import BASE_DIR
+        from app.vision_pipeline import STATIC_VLM_SPOT_SYSTEM_PROMPT
+        from app.voice_gateway import STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT
+
+        # --- Gate 1: Prompt Cache Static System Prefix Pinning ---
+        self.assertGreater(len(STATIC_VLM_SPOT_SYSTEM_PROMPT), 900)
+        self.assertGreater(len(STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT), 800)
+        self.assertNotIn("{spot", STATIC_VLM_SPOT_SYSTEM_PROMPT)
+        self.assertNotIn("{comm_name}", STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT)
+
+        captured_payloads = []
+
+        class _FakeResp:
+            status_code = 200
+            ok = True
+            text = '{"choices":[{"message":{"content":"{\\"status\\":\\"FREE\\",\\"obstacle_type\\":\\"none\\",\\"parking_pose\\":\\"empty_clear\\",\\"confidence\\":0.95,\\"reason\\":\\"ok\\",\\"action_hint\\":\\"\\"}"}}]}'
+
+            @staticmethod
+            def json():
+                return {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": '{"status":"FREE","obstacle_type":"none","parking_pose":"empty_clear","confidence":0.95,"reason":"ok","action_hint":""}'
+                            }
+                        }
+                    ]
+                }
+
+        def _fake_post(url, headers=None, json=None, timeout=None):
+            captured_payloads.append(json)
+            return _FakeResp()
+
+        with patch("app.vision_pipeline.requests.post", side_effect=_fake_post):
+            sample_patch = np.full((64, 64, 3), 110, dtype=np.uint8)
+            vcfg = {"base_url": "http://127.0.0.1:11434/v1", "api_key": "local", "model": "qwen2.5vl"}
+            self.vision._call_slow_lane_vlm(sample_patch, {"label": "01", "spot_type": "standard", "total_meters": 5.2}, vcfg, 5.2)
+            self.vision._call_slow_lane_vlm(sample_patch, {"label": "08", "spot_type": "standard", "total_meters": 5.2}, vcfg, 5.2)
+        self.assertEqual(len(captured_payloads), 2)
+        self.assertEqual(captured_payloads[0]["messages"][0]["role"], "system")
+        self.assertEqual(
+            captured_payloads[0]["messages"][0]["content"],
+            captured_payloads[1]["messages"][0]["content"],
+        )
+
+        # --- Gate 2: Immutable `?v=` Asset & Backdrop Headers vs `no-store` HTML ---
+        ctx = ParkingAppContext(database=self.db)
+        adm_srv = create_http_server(host="127.0.0.1", port=0, ctx=ctx)
+        mob_srv = create_mobile_http_server(host="127.0.0.1", port=0, ctx=ctx)
+        voice_srv = create_voice_http_server(host="127.0.0.1", port=0, ctx=ctx)
+        ctx.stop_camera_ingestor()
+        a_port = adm_srv.server_address[1]
+        m_port = mob_srv.server_address[1]
+        v_port = voice_srv.server_address[1]
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{m_port}/", timeout=5) as r_mhtml:
+                self.assertIn("no-store", r_mhtml.headers.get("Cache-Control", ""))
+                m_html = r_mhtml.read().decode("utf-8")
+            m_ver_match = re.search(r"/mobile\.js\?v=([0-9a-f]+)", m_html)
+            self.assertIsNotNone(m_ver_match)
+            m_ver = m_ver_match.group(1)
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{m_port}/mobile.js?v={m_ver}", timeout=5) as r_mjs:
+                self.assertIn("immutable", r_mjs.headers.get("Cache-Control", ""))
+            with urllib.request.urlopen(f"http://127.0.0.1:{m_port}/mobile.js", timeout=5) as r_mjs_raw:
+                self.assertIn("no-store", r_mjs_raw.headers.get("Cache-Control", ""))
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{v_port}/", timeout=5) as r_vhtml:
+                v_html = r_vhtml.read().decode("utf-8")
+            v_ver_match = re.search(r"/voice\.js\?v=([0-9a-f]+)", v_html)
+            self.assertIsNotNone(v_ver_match)
+            with urllib.request.urlopen(f"http://127.0.0.1:{v_port}/voice.js?v={v_ver_match.group(1)}", timeout=5) as r_vjs:
+                self.assertIn("immutable", r_vjs.headers.get("Cache-Control", ""))
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{a_port}/", timeout=5) as r_ahtml:
+                a_html = r_ahtml.read().decode("utf-8")
+            a_ver_match = re.search(r"/app\.js\?v=([0-9a-f]+)", a_html)
+            self.assertIsNotNone(a_ver_match)
+            with urllib.request.urlopen(f"http://127.0.0.1:{a_port}/app.js?v={a_ver_match.group(1)}", timeout=5) as r_ajs:
+                self.assertIn("immutable", r_ajs.headers.get("Cache-Control", ""))
+        finally:
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
+        # --- Gate 3: Integer `unit_price_fen` & `daily_budget_fen` + Daily Budget Auto-Stop ---
+        ctx.ads.update_settings({"ads_enabled": True})
+        capped_camp = ctx.ads.save_campaign(
+            {
+                "campaign_id": "AD_BUDGET_CAP",
+                "title": "精准分账与日预算上限测试",
+                "advertiser_name": "精算洗车",
+                "billing_model": "CPC",
+                "unit_price": 1.35,
+                "daily_budget": 2.70,
+            }
+        )
+        self.assertEqual(capped_camp["unit_price_fen"], 135)
+        self.assertEqual(capped_camp["daily_budget_fen"], 270)
+
+        # 1st click (135 fen < 270 fen): still serves
+        ctx.ads.record_event("AD_BUDGET_CAP", "click", external_uid="u_cap_1")
+        sel_before = ctx.ads.select_for_mobile_18790(unit_id="3-1", total_effective_free=4)
+        self.assertIn("AD_BUDGET_CAP", [i["campaign_id"] for i in sel_before["items"]])
+
+        # 2nd click (270 fen >= 270 fen): automatically paused for today!
+        ctx.ads.record_event("AD_BUDGET_CAP", "click", external_uid="u_cap_2")
+        sel_after = ctx.ads.select_for_mobile_18790(unit_id="3-1", total_effective_free=4)
+        self.assertNotIn("AD_BUDGET_CAP", [i["campaign_id"] for i in sel_after["items"]])
+
+        # --- Gate 4: Orphan Soft-Lock Reconciliation ---
+        self.db.upsert_zone("Z_TEMP_ORPHAN", "临时测试区", map_x=50.0, map_y=50.0)
+        ctx.recommender._soft_locks.append(
+            {
+                "lock_id": "orphan01",
+                "owner_key": "siri:test",
+                "zone_id": "Z_TEMP_ORPHAN",
+                "group_code": "",
+                "zone_name": "临时测试区",
+                "driver_tag": "test",
+                "unit_id": "3-1",
+                "created_at": 100.0,
+                "expires_at": 9999999999.0,
+            }
+        )
+        self.db.delete_zone("Z_TEMP_ORPHAN")
+        purged = ctx.recommender.reconcile_locks()
+        self.assertGreaterEqual(purged, 1)
+        self.assertFalse(any(lk["zone_id"] == "Z_TEMP_ORPHAN" for lk in ctx.recommender.list_active_locks()))
+
+        # --- Gate 5: Car-Ergonomic Viewport, [Aa] Senior Scaling & Cross-Port Handoff ---
+        mob_html_raw = (BASE_DIR / "static" / "mobile.html").read_text(encoding="utf-8")
+        voice_html_raw = (BASE_DIR / "static" / "voice.html").read_text(encoding="utf-8")
+        mob_js_raw = (BASE_DIR / "static" / "mobile.js").read_text(encoding="utf-8")
+        voice_js_raw = (BASE_DIR / "static" / "voice.js").read_text(encoding="utf-8")
+        self.assertNotIn("user-scalable=no", mob_html_raw)
+        self.assertNotIn("user-scalable=no", voice_html_raw)
+        self.assertIn("btnMobFontScale", mob_html_raw)
+        self.assertIn("vgFontScaleBtn", voice_html_raw)
+        self.assertIn("mobOpenVoicePortalLink", mob_html_raw)
+        self.assertIn("vgOpenMobileMapLink", voice_html_raw)
+        self.assertIn("lastSvgHtml", mob_js_raw)
+        self.assertIn("lastMapSvgHtml", voice_js_raw)
+
+    def test_prod_council_phase3_split_telemetry_governance_flywheel_pwa_and_spot_guard(self) -> None:
+        """
+        Permanent Phase 3 regression gates:
+        1) Split `telemetry.db` physical isolation + 4-Layer Telemetry & 0.0001-CNY AI token cost ledger (with 90% cached token discount) + saved-seconds ROI
+        2) Property Manager Governance Flywheel: sustained `BLOCKED >= 15min` cone/lock spot auto-creates ticket and 1-click resolve restores spot to `FREE`
+        3) PWA Offline Shell: `/manifest.webmanifest` icons (`192x192`, `512x512`), `/icon-192.png` valid PNG header, and `/sw.js` `no-store` cache header across `:18790` & `:18791`
+        4) Spot VM Pre-Eviction Guard (`SpotEvictionMonitor`) triggers immediate WAL checkpoint callback + `/api/dev/purge-identities` cleans all stores
+        """
+        import time as _time
+        from app.config import BASE_DIR
+        from app.spot_guard import SpotEvictionMonitor
+
+        ctx = ParkingAppContext(database=self.db)
+        adm_srv = create_http_server(host="127.0.0.1", port=0, ctx=ctx)
+        mob_srv = create_mobile_http_server(host="127.0.0.1", port=0, ctx=ctx)
+        voice_srv = create_voice_http_server(host="127.0.0.1", port=0, ctx=ctx)
+        ctx.stop_camera_ingestor()
+        a_port = adm_srv.server_address[1]
+        m_port = mob_srv.server_address[1]
+        v_port = voice_srv.server_address[1]
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+
+        try:
+            # --- Gate 1: Split `telemetry.db` + 0.0001 CNY Cost Math (90% Cache Discount) + Saved-Seconds ROI ---
+            self.assertNotEqual(Path(ctx.telemetry.db_path).name, Path(ctx.db.db_path).name)
+            self.assertEqual(Path(ctx.telemetry.db_path).name, "telemetry.db")
+
+            # 1,000 prompt tokens (800 cached @ 10% + 200 uncached @ 100%) + 100 output tokens on `gpt-4o` (18/1M in, 72/1M out):
+            # in_cost = (200 * 18 + 800 * 1.8) / 1e6 = 5040 / 1e6 = 0.00504 CNY
+            # out_cost = (100 * 72) / 1e6 = 0.00720 CNY -> total = 0.01224 -> quantized `0.0122` CNY!
+            cost_rec = ctx.telemetry.record_ai_cost(
+                feature_key="vision_vlm",
+                model_name="gpt-4o",
+                prompt_tokens=1000,
+                cached_tokens=800,
+                completion_tokens=100,
+            )
+            self.assertEqual(cost_rec["estimated_cost_cny_str"], "0.0122")
+
+            # Trigger Siri brief to record saved-seconds ROI (`95s`)
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/voice/brief?unit=3-1&uid=roi_u1&format=text", timeout=5
+            ) as _:
+                pass
+
+            # --- Gate 2: Sustained `BLOCKED >= 15min` -> Governance Ticket -> 1-Click Property Resolve -> `FREE` ---
+            spots_all = self.db.list_spots()
+            target_sp = next(s for s in spots_all if s.get("camera_id") != "UNASSIGNED")
+            sid = target_sp["spot_id"]
+            self.db.update_spot_state(
+                sid,
+                {
+                    "status": "BLOCKED",
+                    "free_units": 0,
+                    "occupied_units": 0,
+                    "obstacle_type": "immovable",
+                    "action_hint": "雪糕桶占道",
+                    "last_changed_at": _time.time() - 1200.0,  # 20 min (> 15 min threshold)
+                },
+            )
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{a_port}/api/telemetry/overview?days=7", timeout=5) as r_tel:
+                tel_ov = json.loads(r_tel.read().decode("utf-8"))
+            self.assertTrue(tel_ov["ok"])
+            self.assertTrue(tel_ov["telemetry_db_isolated"])
+            self.assertGreaterEqual(tel_ov["layer2_ops_roi"]["saved_seconds_total"], 95)
+            self.assertEqual(tel_ov["layer4_finops_ledger"]["total_cost_cny_str"], "0.0122")
+            self.assertAlmostEqual(tel_ov["layer4_finops_ledger"]["prompt_cache_hit_pct"], 80.0)
+            open_tids = [t["ticket_id"] for t in tel_ov["governance_open_tickets"]]
+            expected_tid = f"GOV_BLOCKED_{sid}"
+            self.assertIn(expected_tid, open_tids)
+
+            # Resolve ticket via Admin API -> spot automatically restored to `FREE`!
+            req_res = urllib.request.Request(
+                f"http://127.0.0.1:{a_port}/api/governance/tickets/resolve",
+                data=json.dumps({"ticket_id": expected_tid, "note": "保安巡逻已收走雪糕桶"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_res, timeout=5) as r_res:
+                res_json = json.loads(r_res.read().decode("utf-8"))
+            self.assertTrue(res_json["ok"])
+            self.assertEqual(res_json["ticket"]["status"], "resolved")
+            restored_sp = next(s for s in self.db.list_spots() if s["spot_id"] == sid)
+            self.assertEqual(restored_sp["status"], "FREE")
+
+            # --- Gate 3: PWA Manifest Icons, PNG Endpoint & `no-store` Service Worker ---
+            with urllib.request.urlopen(f"http://127.0.0.1:{m_port}/manifest.webmanifest", timeout=5) as r_mf:
+                mf_json = json.loads(r_mf.read().decode("utf-8"))
+            self.assertGreaterEqual(len(mf_json.get("icons") or []), 2)
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{m_port}/icon-192.png", timeout=5) as r_ic:
+                ic_bytes = r_ic.read()
+                self.assertEqual(ic_bytes[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertIn("immutable", r_ic.headers.get("Cache-Control", ""))
+
+            for p_chk in (m_port, v_port):
+                with urllib.request.urlopen(f"http://127.0.0.1:{p_chk}/sw.js", timeout=5) as r_sw:
+                    self.assertIn("no-store", r_sw.headers.get("Cache-Control", ""))
+                    sw_txt = r_sw.read().decode("utf-8")
+                    self.assertIn("X-Parking-Offline-Snapshot", sw_txt)
+
+            # --- Gate 4: Spot VM Pre-Eviction Monitor & Dev-Janitor `purge-identities` ---
+            flushed_reasons = []
+            mon = SpotEvictionMonitor(
+                on_preempt=lambda r: flushed_reasons.append(r),
+                probe_fn=lambda: "azure:Preempt:evt-99",
+            )
+            self.assertEqual(mon.check_once(), "azure:Preempt:evt-99")
+            self.assertEqual(flushed_reasons, ["azure:Preempt:evt-99"])
+            # Duplicate same event ID must be idempotent
+            self.assertIsNone(mon.check_once())
+            self.assertEqual(len(flushed_reasons), 1)
+
+            req_purge = urllib.request.Request(
+                f"http://127.0.0.1:{a_port}/api/dev/purge-identities",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_purge, timeout=5) as r_pg:
+                self.assertTrue(json.loads(r_pg.read().decode("utf-8"))["ok"])
+            tel_after_purge = ctx.telemetry.build_4layer_summary(days=7)
+            self.assertEqual(tel_after_purge["layer4_finops_ledger"]["api_calls"], 0)
+            self.assertTrue((BASE_DIR / "litestream.yml.example").is_file())
+        finally:
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
+    def test_prod_council_round2_ai_mesh_failover_gpt4o_transcribe_and_fact_shield(self) -> None:
+        """
+        Round-2 AI & Voice Governance Gates:
+        1) >1,200 static prefix tokens on both VLM & Voice system prompts for guaranteed Prompt Cache hit
+        2) Multi-node `ai_mesh` 0ms failover on HTTP 429/503 without burning FinOps quota on failed node
+        3) Keyless local Ollama (`http://127.0.0.1:11434/v1`) support
+        4) Hybrid `POST /api/voice/transcribe` (`gpt-4o-transcribe`) RAM-only audio ASR + FinOps accounting
+        5) `<0.5ms` outbound PII scrubber + `<1ms` Post-LLM quantitative fact-diff & Ad-Law guard
+        """
+        import base64
+        from app.ai_mesh import AIMeshRouter
+        from app.security_shield import scrub_outbound_voice_pii, verify_voice_llm_facts
+        from app.server import ParkingAppContext, create_voice_http_server
+        from app.vision_pipeline import STATIC_VLM_SPOT_SYSTEM_PROMPT
+        from app.voice_gateway import STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT
+
+        # Gate 1: Static prompt prefixes exceed 1,200 tokens (>3,000 chars) with zero dynamic placeholders
+        self.assertGreater(len(STATIC_VLM_SPOT_SYSTEM_PROMPT), 3000)
+        self.assertGreater(len(STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT), 3000)
+        self.assertNotIn("{spot", STATIC_VLM_SPOT_SYSTEM_PROMPT)
+        self.assertNotIn("{comm_name}", STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT)
+
+        # Gate 2: Outbound PII scrubber & Post-LLM Fact-Diff Guard
+        scrubbed, n_red = scrub_outbound_voice_pii(
+            "我是8栋1单元1204室业主，身份证420106199001011234，车牌鄂A12345和粤BD12345，手机13812345678，哪有空位？"
+        )
+        self.assertGreaterEqual(n_red, 5)
+        self.assertNotIn("1204室", scrubbed)
+        self.assertIn("8栋1单元", scrubbed)
+        self.assertNotIn("420106199001011234", scrubbed)
+        self.assertNotIn("鄂A12345", scrubbed)
+        self.assertNotIn("粤BD12345", scrubbed)
+        self.assertNotIn("13812345678", scrubbed)
+
+        clean_ok, is_ok, _ = verify_voice_llm_facts(
+            "3号楼东侧（车位编号 S_01）还有 2 个空位，步行约 62 米。", [2, 60]
+        )
+        self.assertTrue(is_ok)
+        self.assertNotIn("S_01", clean_ok)
+
+        _, ok_halluc, why_h = verify_voice_llm_facts("东侧还有 9 个空位，步行约 60 米。", [2, 60])
+        self.assertFalse(ok_halluc)
+        self.assertIn("hallucinated_count:9", why_h)
+
+        _, ok_sup, why_s = verify_voice_llm_facts("全城最低价洗车就在南门，还有 2 个空位。", [2, 60])
+        self.assertFalse(ok_sup)
+        self.assertEqual(why_s, "ad_law_superlative_blocked")
+
+        # Gate 3: Multi-node AIMeshRouter 0ms failover on HTTP 429 + keyless local Ollama support
+        mesh = AIMeshRouter()
+        call_urls = []
+
+        class _MockResp:
+            def __init__(self, status_code: int, payload: dict):
+                self.status_code = status_code
+                self._payload = payload
+                self.text = json.dumps(payload)
+
+            def json(self):
+                return self._payload
+
+        def _fake_post(url, headers=None, json=None, data=None, files=None, timeout=None):
+            call_urls.append(url)
+            if "primary-busy" in url:
+                return _MockResp(429, {"error": {"message": "Rate limit exceeded"}})
+            if "transcriptions" in url:
+                return _MockResp(200, {"text": "回8栋1单元新能源充电位还有空吗", "usage": {"total_tokens": 42}})
+            return _MockResp(
+                200,
+                {
+                    "choices": [{"message": {"content": "3号楼东侧还有1个空位，步行约60米。"}}],
+                    "usage": {"prompt_tokens": 1350, "completion_tokens": 24, "prompt_tokens_details": {"cached_tokens": 1280}},
+                },
+            )
+
+        vlm_multi_cfg = {
+            "mode": "hybrid",
+            "base_url": "https://primary-busy.openai.azure.com",
+            "model": "gpt-4o",
+            "asr_model": "gpt-4o-transcribe",
+            "api_key": "pri-key",
+            "endpoints": [
+                {
+                    "id": "local_ollama",
+                    "name": "本地 Ollama 兜底",
+                    "base_url": "http://127.0.0.1:11434/v1",
+                    "model": "qwen2.5:7b",
+                    "api_key": "",
+                    "enabled": True,
+                }
+            ],
+        }
+        ctx = ParkingAppContext(self.db)
+        with patch("requests.post", side_effect=_fake_post):
+            ans_chat, err_chat = ctx.voice_gateway._call_custom_llm_text(
+                vlm_multi_cfg,
+                system_prompt="You are helpful.",
+                user_question="hi",
+            )
+            self.assertIsNone(err_chat)
+            self.assertIn("3号楼东侧", ans_chat)
+            self.assertEqual(len(call_urls), 2)
+
+        # Gate 4: End-to-End `POST /api/voice/transcribe` (`gpt-4o-transcribe`) on `:18791`
+        config_manager.reset_finops_ledger()
+        config_manager.update(
+            {
+                "finops": {"daily_budget_cny": 5.0, "asr_call_cost_cny": 0.004},
+                "vlm": {
+                    "mode": "hybrid",
+                    "base_url": "https://foundry-asr.openai.azure.com",
+                    "model": "gpt-4o",
+                    "asr_model": "gpt-4o-transcribe",
+                    "api_version": "2025-03-01-preview",
+                    "api_key": "asr-secret-key",
+                },
+                "voice_gateway": {"asr_enabled": True, "asr_mode": "hybrid", "asr_model": "gpt-4o-transcribe"},
+            }
+        )
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        v_port = voice_srv.server_address[1]
+        threading.Thread(target=voice_srv.serve_forever, daemon=True).start()
+        try:
+            with patch("requests.post", side_effect=_fake_post):
+                fake_webm = base64.b64encode(b"\x1a\x45\xdf\xa3fake-opus-voice-bytes" * 12).decode("ascii")
+                req_tr = urllib.request.Request(
+                    f"http://127.0.0.1:{v_port}/api/voice/transcribe",
+                    data=json.dumps({"audio_base64": f"data:audio/webm;base64,{fake_webm}", "language": "zh-CN"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_tr, timeout=5) as r_tr:
+                    tr_res = json.loads(r_tr.read().decode("utf-8"))
+                self.assertTrue(tr_res["ok"])
+                self.assertEqual(tr_res["model"], "gpt-4o-transcribe")
+                self.assertIn("新能源充电位", tr_res["text"])
+                fin_st = config_manager.get_finops_status()
+                self.assertEqual(fin_st["asr_calls"], 1)
+        finally:
+            voice_srv.shutdown()
+            voice_srv.server_close()
+
+    def test_prod_council_round2_multidevice_patrol_rbac_etag_and_24thread_concurrency(self) -> None:
+        """
+        Round-2 Multi-Device, Psychology, Security Shield & 24-Thread Concurrency Stress Gates:
+        1) Shared `/tokens.css` immutable across all 3 ports + dark-mode surface & `#64748b` legend parity + zero `alert(` in `static/app.js`
+        2) Live `rental_window` time enforcement (`19:00-次日07:30`) + 11-digit mobile masking in `rental_contact`
+        3) 3-tier `patrol_token` RBAC + `/patrol` mobile guard console + `camera_drifted` permanent resolution
+        4) Driver 1-tap `POST /api/mobile/feedback-full` (`exclude_groups` + 2-reporter `spot_false_free` ticket)
+        5) `ETag/304`, `gzip`, forged `ad_tok` 403 block, `/api/public/ad-media/<cid>`, and `auth_shield` 429 lockout
+        6) 24-thread concurrent `ThreadPoolExecutor` rush-hour stress test with zero `database is locked`
+        """
+        from concurrent.futures import ThreadPoolExecutor
+        import datetime as _dt
+        import gzip as _gzip
+        import re
+        from app.config import BASE_DIR
+        from app.security_shield import auth_shield
+        from app.server import ParkingAppContext, create_http_server, create_mobile_http_server, create_voice_http_server
+        from app.spot_tags import is_spot_privately_reserved, sanitize_spot_tag_meta_for_public
+
+        # --- Gate 1: Static Design-Token, Dark-Mode, Responsive & Zero-Alert Invariants ---
+        app_js_src = (BASE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"(?<![.\w])alert\s*\(", app_js_src))
+        self.assertIn("attachSingleTouchMouseAndPinchBridge", app_js_src)
+        self.assertIn("scheduleDestructiveActionWithUndo", app_js_src)
+
+        tokens_css = (BASE_DIR / "static" / "tokens.css").read_text(encoding="utf-8")
+        self.assertIn("--cp-font-scale: 1.14", tokens_css)
+        self.assertIn("orientation: landscape", tokens_css)
+        self.assertIn("grid-template-columns", tokens_css)
+
+        mob_css = (BASE_DIR / "static" / "mobile.css").read_text(encoding="utf-8")
+        voice_css = (BASE_DIR / "static" / "voice.css").read_text(encoding="utf-8")
+        styles_css = (BASE_DIR / "static" / "styles.css").read_text(encoding="utf-8")
+        index_html = (BASE_DIR / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("#f03226", mob_css)
+        self.assertNotIn("#f03226", voice_css)
+        # HITL Regression Gate: Widescreen Studio, clean 2-segment count switch (no `data-count-val` number spam), and unlined `elastic` curb strip
+        self.assertNotIn("data-count-val=", index_html)
+        self.assertIn('data-vmodel="elastic"', index_html)
+        self.assertIn('id="spotFixedCountStepper"', index_html)
+        self.assertIn('id="btnMapStudioFullscreen"', index_html)
+        self.assertIn("body.map-editing-active", styles_css)
+        self.assertIn("body.map-studio-fullscreen", styles_css)
+        self.assertIn("min(2880px, 99vw)", styles_css)
+
+        # Verify long unlined roadside curb strip (`map_w > 28`) persists without clipping
+        self.db.apply_sitemap_layout(
+            spots_payload=[
+                {
+                    "spot_id": "SP_CURB_WIDE_TEST",
+                    "camera_id": "UNASSIGNED",
+                    "group_code": "CURB01",
+                    "zone_id": "Z_NORTH",
+                    "label": "顺停区",
+                    "spot_type": "elastic_strip",
+                    "capacity": 8,
+                    "map_x": 52.0,
+                    "map_y": 78.0,
+                    "map_w": 46.5,
+                    "map_h": 1.95,
+                    "map_angle": -150.0,
+                    "map_custom": 1,
+                }
+            ]
+        )
+        saved_curb = next(s for s in self.db.list_spots() if s["spot_id"] == "SP_CURB_WIDE_TEST")
+        self.assertEqual(saved_curb["spot_type"], "elastic_strip")
+        self.assertEqual(saved_curb["capacity"], 8)
+        self.assertAlmostEqual(float(saved_curb["map_w"]), 46.5, places=1)
+        self.db.apply_sitemap_layout(deleted_spot_ids=["SP_CURB_WIDE_TEST"])
+
+        # --- Gate 2: Live `rental_window` Time Check & Personal Mobile Masking ---
+        masked_meta = sanitize_spot_tag_meta_for_public(
+            ["private", "rentable"],
+            {"rental_window": "夜间 19:00-次日07:30", "rental_price": "¥160/月", "rental_contact": "张先生 13912348888 / 物业 027-88886666"},
+        )
+        self.assertIn("139****8888", masked_meta["rental_contact"])
+        self.assertIn("027-88886666", masked_meta["rental_contact"])
+        self.assertNotIn("13912348888", masked_meta["rental_contact"])
+
+        daytime_dt = _dt.datetime(2026, 4, 22, 14, 0)  # Wednesday 14:00 -> outside 19:00-07:30 -> reserved!
+        night_dt = _dt.datetime(2026, 4, 22, 21, 30)   # Wednesday 21:30 -> inside 19:00-07:30 -> open!
+        self.assertTrue(
+            is_spot_privately_reserved(["private", "rentable"], {"rental_window": "夜间 19:00-次日07:30"}, now_dt=daytime_dt)
+        )
+        self.assertFalse(
+            is_spot_privately_reserved(["private", "rentable"], {"rental_window": "夜间 19:00-次日07:30"}, now_dt=night_dt)
+        )
+
+        # --- Gate 3, 4 & 5: Live 3-Port Patrol RBAC, ETag/304, Gzip, Ad-Media, Driver Reroute & Brute-Force Shield ---
+        auth_shield.reset_all()
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace("default", {"admin_token": "adm_super_999", "patrol_token": "guard_patrol_123"})
+
+        # Trigger a camera_drifted ticket to verify permanent resolution
+        cams = ctx.db.list_cameras()
+        drift_cam_id = cams[0]["camera_id"]
+        ctx.db.save_camera_calib_health(drift_cam_id, {"status": "DRIFTED", "shift_px": 24.5})
+        ctx.telemetry.sync_governance_tickets(ctx.db.list_spots(), ctx.db.list_cameras())
+
+        # Save an ad with a 1x1 PNG poster to verify external `/api/public/ad-media/<cid>` serving
+        tiny_png_b64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+        ctx.ads.update_settings({"ads_enabled": True})
+        saved_ad = ctx.ads.save_campaign(
+            {
+                "campaign_id": "AD_R2_MEDIA",
+                "title": "业主精洗特惠",
+                "advertiser_name": "南门车美",
+                "billing_model": "CPC",
+                "unit_price_cny": 1.0,
+                "image_data_url": tiny_png_b64,
+                "enabled": True,
+            }
+        )
+
+        adm_srv = create_http_server("127.0.0.1", 0, ctx)
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        a_port = adm_srv.server_address[1]
+        m_port = mob_srv.server_address[1]
+        v_port = voice_srv.server_address[1]
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+
+        try:
+            # 1) `/tokens.css` served on all 3 ports
+            for p_tok in (a_port, m_port, v_port):
+                with urllib.request.urlopen(f"http://127.0.0.1:{p_tok}/tokens.css", timeout=5) as r_tc:
+                    self.assertEqual(r_tc.status, 200)
+                    self.assertIn("--cp-stall-occupied", r_tc.read().decode("utf-8"))
+
+            # 2) `ETag / 304` + `gzip` on `:18790` `/api/mobile/overview` + external ad-media URL
+            req_ov1 = urllib.request.Request(
+                f"http://127.0.0.1:{m_port}/api/mobile/overview?unit_id=8-1",
+                headers={"Accept-Encoding": "gzip"},
+            )
+            with urllib.request.urlopen(req_ov1, timeout=5) as r_m1:
+                self.assertEqual(r_m1.headers.get("Content-Encoding"), "gzip")
+                etag_val = r_m1.headers.get("ETag", "")
+                self.assertTrue(etag_val)
+                ov_json = json.loads(_gzip.decompress(r_m1.read()).decode("utf-8"))
+                self.assertEqual(ov_json["privacy_summary"]["raw_images_written_to_disk"], 0)
+                ad_item = ov_json["ads"]["items"][0]
+                self.assertTrue(ad_item["ad_tok"])
+                self.assertTrue(ad_item["image_url"].startswith("/api/public/ad-media/"))
+
+            # Second request with `If-None-Match` returns 304 Not Modified (0-byte body)
+            req_ov2 = urllib.request.Request(
+                f"http://127.0.0.1:{m_port}/api/mobile/overview?unit_id=8-1",
+                headers={"If-None-Match": etag_val},
+            )
+            try:
+                urllib.request.urlopen(req_ov2, timeout=5)
+                self.fail("Expected HTTP 304 Not Modified")
+            except urllib.error.HTTPError as e304:
+                self.assertEqual(e304.code, 304)
+
+            # External ad media endpoint returns immutable binary image
+            with urllib.request.urlopen(f"http://127.0.0.1:{m_port}{ad_item['image_url']}", timeout=5) as r_med:
+                self.assertEqual(r_med.status, 200)
+                self.assertIn("immutable", r_med.headers.get("Cache-Control", ""))
+
+            # Forged `ad_tok` is rejected with HTTP 403
+            req_bad_tok = urllib.request.Request(
+                f"http://127.0.0.1:{m_port}/api/public/ad-event",
+                data=json.dumps({"campaign_id": saved_ad["campaign_id"], "event_type": "click", "ad_tok": "999.forged"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_forged:
+                urllib.request.urlopen(req_bad_tok, timeout=5)
+            self.assertEqual(cm_forged.exception.code, 403)
+
+            # 3) Patrol RBAC: `guard_patrol_123` CAN access `/api/patrol/*`, CANNOT access `:8790` `/api/reset`!
+            with urllib.request.urlopen(f"http://127.0.0.1:{m_port}/patrol", timeout=5) as r_pat_html:
+                self.assertIn("物业巡逻管家工作台", r_pat_html.read().decode("utf-8"))
+
+            req_adm_deny = urllib.request.Request(
+                f"http://127.0.0.1:{a_port}/api/reset",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "X-Workspace-Admin-Token": "guard_patrol_123"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_rbac:
+                urllib.request.urlopen(req_adm_deny, timeout=5)
+            self.assertEqual(cm_rbac.exception.code, 401)
+
+            req_pat_ov = urllib.request.Request(
+                f"http://127.0.0.1:{m_port}/api/patrol/overview",
+                headers={"X-Parking-Token": "guard_patrol_123"},
+            )
+            with urllib.request.urlopen(req_pat_ov, timeout=5) as r_pov:
+                pov_data = json.loads(r_pov.read().decode("utf-8"))
+                drift_tickets = [t for t in pov_data["tickets"] if t["ticket_type"] == "camera_drifted"]
+                self.assertEqual(len(drift_tickets), 1)
+
+            # Resolve `camera_drifted` ticket via Patrol Console and ensure subsequent sync does NOT resurrect it!
+            req_pat_res = urllib.request.Request(
+                f"http://127.0.0.1:{m_port}/api/patrol/resolve",
+                data=json.dumps({"ticket_id": drift_tickets[0]["ticket_id"]}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Parking-Token": "guard_patrol_123"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_pat_res, timeout=5) as r_pres:
+                self.assertTrue(json.loads(r_pres.read().decode("utf-8"))["ok"])
+            re_synced = ctx.telemetry.sync_governance_tickets(ctx.db.list_spots(), ctx.db.list_cameras())
+            self.assertFalse(any(t["ticket_id"] == drift_tickets[0]["ticket_id"] for t in re_synced))
+
+            # 4) Driver 1-tap `feedback-full` + `exclude_groups` rerouting + 2-driver consensus ticket
+            prim_obj = ov_json["recommendation"]["primary"]
+            prim_gc = prim_obj.get("group_code") or prim_obj.get("zone_id")
+            for vfp in ("drv_1", "drv_2"):
+                req_fb = urllib.request.Request(
+                    f"http://127.0.0.1:{m_port}/api/mobile/feedback-full",
+                    data=json.dumps({"group_code": prim_gc, "visitor_fp": vfp}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_fb, timeout=5) as r_fb:
+                    fb_res = json.loads(r_fb.read().decode("utf-8"))
+            self.assertEqual(fb_res["consensus_count"], 2)
+            open_tks = ctx.telemetry.list_governance_tickets(only_open=True)
+            self.assertTrue(any(t["ticket_type"] == "spot_false_free" for t in open_tks))
+
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{m_port}/api/mobile/overview?unit_id=8-1&exclude_groups={prim_gc}",
+                timeout=5,
+            ) as r_reroute:
+                reroute_ov = json.loads(r_reroute.read().decode("utf-8"))
+                if reroute_ov["recommendation"]["has_recommendation"]:
+                    next_prim = reroute_ov["recommendation"]["primary"]
+                    self.assertNotEqual(next_prim.get("group_code") or next_prim.get("zone_id"), prim_gc)
+
+            # 5) Progressive Brute-Force Lockout (`429`) after 6 wrong patrol tokens
+            for _ in range(6):
+                req_wrong = urllib.request.Request(
+                    f"http://127.0.0.1:{m_port}/api/patrol/overview",
+                    headers={"X-Parking-Token": "wrong_tok_attempt"},
+                )
+                with self.assertRaises(urllib.error.HTTPError):
+                    urllib.request.urlopen(req_wrong, timeout=5)
+            req_locked = urllib.request.Request(
+                f"http://127.0.0.1:{m_port}/api/patrol/overview",
+                headers={"X-Parking-Token": "guard_patrol_123"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_429:
+                urllib.request.urlopen(req_locked, timeout=5)
+            self.assertEqual(cm_429.exception.code, 429)
+            auth_shield.reset_all()
+
+            # 6) 24-Thread Concurrent Rush-Hour Stress Gate + `?poll=1` Zero-Write-Amplification Verification
+            ctx.telemetry.purge_all()
+            errors_seen = []
+
+            def _rush_worker(idx: int) -> None:
+                try:
+                    if idx % 3 == 0:
+                        ctx.recommender.recommend(
+                            unit_id="8-1",
+                            acquire_lock=True,
+                            lock_owner_key=f"car:{idx}",
+                        )
+                    elif idx % 3 == 1:
+                        # Background web timer (`?poll=1`) MUST NOT write business funnel rows!
+                        with urllib.request.urlopen(
+                            f"http://127.0.0.1:{v_port}/api/voice/brief?unit=8-1&format=json&poll=1",
+                            timeout=5,
+                        ) as r_p:
+                            r_p.read()
+                    else:
+                        ctx.telemetry.sync_governance_tickets(ctx.db.list_spots(), ctx.db.list_cameras())
+                except Exception as exc:
+                    errors_seen.append(exc)
+
+            with ThreadPoolExecutor(max_workers=24) as pool:
+                list(pool.map(_rush_worker, range(48)))
+            self.assertEqual(errors_seen, [])
+            tel_stress = ctx.telemetry.build_4layer_summary(days=7)
+            self.assertEqual(tel_stress["layer1_funnel"].get("voice_brief_delivered", 0), 0)
+        finally:
+            reg.update_workspace("default", {"clear_admin_token": True, "clear_patrol_token": True})
+            auth_shield.reset_all()
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
+    def test_prod_council_round3_visitor_passes_plate_ocr_yard_inspection_and_voice_3state(self) -> None:
+        """
+        Round-3 Visitor Reservation, RAM Plate OCR, Yard Inspection & Spacious 3-State `voice.*` Gates:
+        1) Spacious 3-tab architecture on `voice.*` (`vgPageLive`, `vgPageAi`, `vgPageVisitor`, zero `vgPageShortcut` bloat)
+           + single-fetch `/api/voice/brief?include_map=1` with `ETag/304` 0-byte fast skip
+        2) Multi-tier visitor passes (`short_visit`, `overnight`, `service`, `family_long` 7d/30d/90d):
+           - `short_visit` allows direct 4-digit code admission OR `📷 拍车牌补绑放行`
+           - `family_long` enforces per-unit active cap (2 max) and requires bound plate before admission
+        3) Visitor self-service plate & phone binding via 16-char `invite_token`, PII isolation, and 7d auto-scrubbing
+        4) RAM-only Camera Plate OCR (`0` disk writes, fuzzy `0/D` tolerance, spoken Chinese digits `"八三九二"`)
+        5) Yard Inspection: `no_parking_zone` excluded from public capacity, `>=180s` `no_parking_violation` &
+           `multi_stall_straddle` debounce (ignoring `maneuvering`), guard `spot-audit` & `report-violation`
+           returning visitor move-car phone + WeCom/DingTalk/Feishu webhook payload formatting
+        """
+        import base64
+        import time
+        import cv2
+        import numpy as np
+        from app.security_shield import auth_shield
+        from app.server import ParkingAppContext, create_http_server, create_mobile_http_server, create_voice_http_server
+        from app.visitor_pass import dispatch_property_alert_webhook, extract_code_or_plate_from_speech
+
+        # --- Gate 1: Deterministic `<0.5ms` Spoken Digits & Plate Parser + Webhook Payload Check ---
+        self.assertEqual(extract_code_or_plate_from_speech("验证码八三九二放行"), ("8392", ""))
+        self.assertEqual(extract_code_or_plate_from_speech("车牌 鄂a·88990"), ("", "鄂A88990"))
+
+        wh_payloads = []
+
+        class _WhResp:
+            status_code = 200
+
+        self.assertTrue(
+            dispatch_property_alert_webhook(
+                "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=mock",
+                "违停告警",
+                ["3号楼消防通道违停（鄂A88990）"],
+                post_fn=lambda u, json=None, timeout=None: (wh_payloads.append(json), _WhResp())[1],
+            )
+        )
+        self.assertEqual(wh_payloads[0]["msgtype"], "text")
+        self.assertIn("鄂A88990", wh_payloads[0]["text"]["content"])
+
+        # --- Gate 2~5: Live 3-Port End-to-End Verification ---
+        auth_shield.reset_all()
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace("default", {"patrol_token": "guard_r3_777"})
+        config_manager.reset_finops_ledger()
+        config_manager.update(
+            {
+                "finops": {"daily_budget_cny": 5.0},
+                "vlm": {
+                    "mode": "hybrid",
+                    "base_url": "https://foundry-ocr.openai.azure.com",
+                    "model": "gpt-4o",
+                    "api_key": "ocr-test-key",
+                },
+            }
+        )
+
+        adm_srv = create_http_server("127.0.0.1", 0, ctx)
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        a_port = adm_srv.server_address[1]
+        m_port = mob_srv.server_address[1]
+        v_port = voice_srv.server_address[1]
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+
+        # Prepare a tiny in-memory synthetic JPEG for camera plate snap testing
+        img_arr = np.full((120, 240, 3), 220, dtype=np.uint8)
+        _, jpg_buf = cv2.imencode(".jpg", img_arr)
+        snap_b64 = "data:image/jpeg;base64," + base64.b64encode(jpg_buf.tobytes()).decode("ascii")
+
+        class _MockVlmPlateResp:
+            def __init__(self, plate_txt: str, vio: str = "none"):
+                self.status_code = 200
+                self._p = plate_txt
+                self._v = vio
+                self.text = ""
+
+            def json(self):
+                return {
+                    "choices": [{"message": {"content": json.dumps({"plate": self._p, "violation_hint": self._v})}}],
+                    "usage": {"prompt_tokens": 260, "completion_tokens": 20},
+                }
+
+        try:
+            # 1) Spacious 3-state `voice.*` HTML & Single-Fetch `include_map=1` + `ETag/304`
+            with urllib.request.urlopen(f"http://127.0.0.1:{v_port}/", timeout=5) as r_vh:
+                vh_txt = r_vh.read().decode("utf-8")
+            self.assertIn('id="vgPageLive"', vh_txt)
+            self.assertIn('id="vgPageAi"', vh_txt)
+            self.assertIn('id="vgPageVisitor"', vh_txt)
+            self.assertNotIn('id="vgPageShortcut"', vh_txt)
+            self.assertIn('id="vgLifeShowcaseCard"', vh_txt)
+
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/voice/brief?unit=8-1&include_map=1&format=json",
+                timeout=5,
+            ) as r_vb1:
+                vb_etag = r_vb1.headers.get("ETag", "")
+                self.assertTrue(vb_etag)
+                vb_json = json.loads(r_vb1.read().decode("utf-8"))
+                self.assertIn("map_overview", vb_json)
+
+            req_vb2 = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/voice/brief?unit=8-1&include_map=1&format=json",
+                headers={"If-None-Match": vb_etag},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_vb304:
+                urllib.request.urlopen(req_vb2, timeout=5)
+            self.assertEqual(cm_vb304.exception.code, 304)
+
+            # 2) Short-Visit Pass: Unbound 4-digit code + Snap-Plate-to-Bind-and-Admit!
+            req_create_short = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=json.dumps({"unit_id": "8-1", "pass_kind": "short_visit", "duration_key": "today"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_create_short, timeout=5) as r_cs:
+                short_pass = json.loads(r_cs.read().decode("utf-8"))["pass"]
+            self.assertEqual(len(short_pass["pass_code"]), 4)
+            self.assertEqual(short_pass["status"], "PENDING_PLATE")
+
+            # Guard snaps visitor's car plate (`鄂A66889`) at gate to bind & admit `short_pass` in 1 step!
+            with patch("requests.post", return_value=_MockVlmPlateResp("鄂A66889")):
+                req_snap_bind = urllib.request.Request(
+                    f"http://127.0.0.1:{v_port}/api/patrol/verify-visitor",
+                    data=json.dumps(
+                        {
+                            "query": short_pass["pass_code"],
+                            "image_base64": snap_b64,
+                            "confirm_admit": True,
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Parking-Token": "guard_r3_777"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_snap_bind, timeout=5) as r_sb:
+                    sb_res = json.loads(r_sb.read().decode("utf-8"))
+            self.assertTrue(sb_res["admitted"])
+            self.assertEqual(sb_res["pass"]["plate_number"], "鄂A66889")
+            self.assertEqual(sb_res["pass"]["status"], "ENTERED")
+
+            # 3) Family Long-Term Pass (`30d` & `90d`): Requires plate binding + max 2 active per unit + Fuzzy OCR auto-admit!
+            req_fam1 = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=json.dumps({"unit_id": "3-1", "pass_kind": "family_long", "duration_key": "30d"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_fam1, timeout=5) as r_f1:
+                fam1 = json.loads(r_f1.read().decode("utf-8"))["pass"]
+
+            # Before plate binding, `family_long` CANNOT be admitted solely by 4-digit code
+            req_fam_premature = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/patrol/verify-visitor",
+                data=json.dumps({"query": fam1["pass_code"], "confirm_admit": True}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Parking-Token": "guard_r3_777"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_fam_need_plate:
+                urllib.request.urlopen(req_fam_premature, timeout=5)
+            self.assertEqual(cm_fam_need_plate.exception.code, 400)
+
+            # Visitor opens WeChat link (`invite_token`) and binds plate `粤BD12340` + move-car phone `13899996666`
+            req_bind = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/bind-plate",
+                data=json.dumps(
+                    {
+                        "invite_token": fam1["invite_token"],
+                        "plate_number": "粤B·D12340",
+                        "visitor_phone": "13899996666",
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_bind, timeout=5) as r_bd:
+                bd_res = json.loads(r_bd.read().decode("utf-8"))
+            self.assertEqual(bd_res["pass"]["status"], "ACTIVE")
+            self.assertEqual(bd_res["pass"]["plate_number"], "粤BD12340")
+            # Public invite endpoint NEVER leaks visitor_phone!
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/visitor/invite?invite_token={fam1['invite_token']}",
+                timeout=5,
+            ) as r_inv_pub:
+                inv_pub = json.loads(r_inv_pub.read().decode("utf-8"))
+                self.assertNotIn("visitor_phone", inv_pub["pass"])
+
+            # Guard snaps plate at gate with 1-char OCR confusion (`粤BD1234D` vs `粤BD12340`) -> Fuzzy match auto-admits!
+            with patch("requests.post", return_value=_MockVlmPlateResp("粤BD1234D")):
+                req_ocr_admit = urllib.request.Request(
+                    f"http://127.0.0.1:{m_port}/api/patrol/verify-visitor",
+                    data=json.dumps({"image_base64": snap_b64, "confirm_admit": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Parking-Token": "guard_r3_777"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_ocr_admit, timeout=5) as r_oa:
+                    oa_res = json.loads(r_oa.read().decode("utf-8"))
+            self.assertTrue(oa_res["admitted"])
+            self.assertTrue(oa_res["fuzzy_matched"])
+            self.assertEqual(oa_res["pass"]["pass_id"], fam1["pass_id"])
+
+            # 2nd `family_long` for unit `3-1` succeeds; 3rd is blocked by `unit_active_cap == 2`!
+            req_fam2 = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=json.dumps({"unit_id": "3-1", "pass_kind": "family_long", "duration_key": "90d", "plate_number": "鄂A99999"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            urllib.request.urlopen(req_fam2, timeout=5).read()
+            req_fam3 = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=json.dumps({"unit_id": "3-1", "pass_kind": "family_long", "duration_key": "90d"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_cap:
+                urllib.request.urlopen(req_fam3, timeout=5)
+            self.assertEqual(cm_cap.exception.code, 400)
+
+            # 4) Yard Inspection: `no_parking_zone` capacity exclusion + `>=180s` violation/straddle debounce + Patrol violation snap
+            base_tot_cap = sum(z["total_capacity"] for z in ctx.recommender.get_zone_summaries())
+            cam0 = ctx.db.list_cameras()[0]["camera_id"]
+            now_t = time.time()
+            ctx.db.apply_sitemap_layout(
+                spots_payload=[
+                    {
+                        "spot_id": "SP_FIRE_LANE_01",
+                        "camera_id": cam0,
+                        "zone_id": "Z_NORTH",
+                        "label": "消防通道口",
+                        "spot_type": "no_parking_zone",
+                        "capacity": 0,
+                        "map_x": 35.0,
+                        "map_y": 50.0,
+                        "map_w": 5.0,
+                        "map_h": 2.0,
+                        "map_custom": 1,
+                    }
+                ]
+            )
+            after_tot_cap = sum(z["total_capacity"] for z in ctx.recommender.get_zone_summaries())
+            self.assertEqual(after_tot_cap, base_tot_cap)  # `no_parking_zone` NEVER inflates public parking capacity!
+
+            # Occupied for only 40s (<180s) -> NO premature ticket!
+            ctx.db.update_spot_state(
+                "SP_FIRE_LANE_01",
+                {"status": "OCCUPIED", "free_units": 0, "occupied_units": 1, "last_changed_at": now_t - 40, "last_seen_at": now_t},
+            )
+            sp_std = next(s for s in ctx.db.list_spots() if s["spot_type"] == "standard" and s["camera_id"] != "UNASSIGNED")
+            ctx.db.update_spot_state(
+                sp_std["spot_id"],
+                {
+                    "status": "OCCUPIED",
+                    "free_units": 0,
+                    "occupied_units": 1,
+                    "action_hint": "一车跨线占用相邻车位",
+                    "last_reason": "maneuvering 倒库中",
+                    "last_changed_at": now_t - 240,
+                    "last_seen_at": now_t,
+                },
+            )
+            tks_early = ctx.telemetry.sync_governance_tickets(ctx.db.list_spots(), ctx.db.list_cameras(), now_ts=now_t)
+            self.assertFalse(any(t["ticket_type"] in ("no_parking_violation", "multi_stall_straddle") for t in tks_early))
+
+            # Sustained >= 200s stationary -> BOTH `no_parking_violation` AND `multi_stall_straddle` open!
+            ctx.db.update_spot_state(
+                "SP_FIRE_LANE_01",
+                {"status": "OCCUPIED", "free_units": 0, "occupied_units": 1, "last_changed_at": now_t - 220, "last_seen_at": now_t},
+            )
+            ctx.db.update_spot_state(
+                sp_std["spot_id"],
+                {
+                    "status": "OCCUPIED",
+                    "free_units": 0,
+                    "occupied_units": 1,
+                    "action_hint": "一车跨线占用相邻车位",
+                    "last_reason": "parked_stationary",
+                    "last_changed_at": now_t - 220,
+                    "last_seen_at": now_t,
+                },
+            )
+            tks_sustained = ctx.telemetry.sync_governance_tickets(ctx.db.list_spots(), ctx.db.list_cameras(), now_ts=now_t)
+            tk_types = {t["ticket_type"] for t in tks_sustained}
+            self.assertIn("no_parking_violation", tk_types)
+            self.assertIn("multi_stall_straddle", tk_types)
+
+            # Patrol snaps an illegally parked visitor car (`粤BD12340`) -> returns `13899996666` for 1-tap move-car call!
+            with patch("requests.post", return_value=_MockVlmPlateResp("粤BD12340", "multi_stall")):
+                req_vio = urllib.request.Request(
+                    f"http://127.0.0.1:{v_port}/api/patrol/report-violation",
+                    data=json.dumps({"zone_id": "Z_NORTH", "image_base64": snap_b64}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Parking-Token": "guard_r3_777"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_vio, timeout=5) as r_vr:
+                    vr_res = json.loads(r_vr.read().decode("utf-8"))
+            self.assertTrue(vr_res["ok"])
+            self.assertEqual(vr_res["ticket"]["ticket_type"], "multi_stall_straddle")
+            self.assertEqual(vr_res["visitor_contact"]["visitor_phone"], "13899996666")
+
+            # Patrol spot-count audit updates live zone free count
+            first_zid = ctx.db.list_zones()[0]["zone_id"]
+            req_aud = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/patrol/spot-audit",
+                data=json.dumps({"zone_id": first_zid, "free_count": 1}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Parking-Token": "guard_r3_777"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_aud, timeout=5) as r_au:
+                self.assertTrue(json.loads(r_au.read().decode("utf-8"))["ok"])
+
+            # 5) 7-day PII scrubber erases raw plate & phone after `valid_until + 8d`
+            future_8d_after_90d = now_t + (98 * 86400.0)
+            scrubbed_n = ctx.visitor_passes.scrub_expired_pii(now_ts=future_8d_after_90d)
+            self.assertGreaterEqual(scrubbed_n, 3)
+            after_lookup = ctx.visitor_passes.lookup_plate_for_move_car("粤BD12340")
+            self.assertFalse(after_lookup["found"])
+        finally:
+            reg.update_workspace("default", {"clear_patrol_token": True})
+            auth_shield.reset_all()
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
+    def test_prod_council_round4_auto_inspection_3lights_voice_invite_simulator_zoom_and_ops(self) -> None:
+        """Round-4 permanent regression gates covering all 10 HITL review points."""
+        import time
+        from app.visitor_pass import extract_code_or_plate_from_speech, normalize_cn_plate
+        from app.security_shield import auth_shield
+
+        # 1) Spoken homophone & military digit calibration
+        c4, p_none = extract_code_or_plate_from_speech("门岗请核验放行码幺洞拐八")
+        self.assertEqual(c4, "1078")
+        self.assertEqual(p_none, "")
+        self.assertEqual(normalize_cn_plate("鄂A八八九九洞"), "鄂A88990")
+        self.assertEqual(normalize_cn_plate("粤B滴一二三四五"), "粤BD12345")
+
+        auth_shield.reset_all()
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace("default", {"patrol_token": "guard_r4_888"})
+        config_manager.reset_finops_ledger()
+        config_manager.update(
+            {
+                "finops": {"daily_budget_cny": 5.0},
+                "vlm": {
+                    "mode": "hybrid",
+                    "base_url": "https://foundry-ocr.openai.azure.com",
+                    "model": "gpt-4o",
+                    "api_key": "ocr-test-key",
+                },
+            }
+        )
+
+        adm_srv = create_http_server("127.0.0.1", 0, ctx)
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        v_port = voice_srv.server_address[1]
+        m_port = mob_srv.server_address[1]
+
+        try:
+            # 2) Host 1-sentence voice invite parser (`POST /api/visitor/parse-speech`)
+            units = ctx.db.list_units()
+            target_uid = units[0]["unit_id"]
+            bldg_prefix = target_uid.split("-")[0]
+            req_parse = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/parse-speech",
+                data=json.dumps({"text": f"爸妈粤B滴一二三四五来{bldg_prefix}号楼探亲常住30天"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_parse, timeout=5) as rp:
+                parsed = json.loads(rp.read().decode("utf-8"))
+            self.assertTrue(parsed["ok"])
+            self.assertEqual(parsed["plate_number"], "粤BD12345")
+            self.assertEqual(parsed["pass_kind"], "family_long")
+            self.assertEqual(parsed["duration_key"], "30d")
+            self.assertTrue(parsed["unit_id"].startswith(bldg_prefix))
+
+            # 3) Dignified visitor welcome speech + WeChat OpenGraph `<meta property="og:title">` injection
+            vp = ctx.visitor_passes.create_pass(
+                unit_id=target_uid,
+                unit_name=units[0]["name"],
+                pass_kind="short_visit",
+                duration_key="today",
+                plate_number="鄂A88990",
+            )
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/visitor/invite?invite_token={vp['invite_token']}", timeout=5
+            ) as ri:
+                inv_json = json.loads(ri.read().decode("utf-8"))
+            self.assertIn("尊敬的", inv_json["visitor_welcome_text"])
+            self.assertIn("访客您好", inv_json["visitor_welcome_text"])
+
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/?visit={vp['invite_token']}", timeout=5
+            ) as r_html:
+                visit_html = r_html.read().decode("utf-8")
+            self.assertIn('property="og:title"', visit_html)
+            self.assertIn("贵宾来访通行证", visit_html)
+
+            # 4) In-transit soft-lock counter (`in_transit_ahead >= 1`)
+            ctx.recommender.recommend(unit_id=target_uid, vehicle_type="sedan", acquire_lock=True)
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/voice/brief?unit={target_uid}&format=json", timeout=5
+            ) as rb:
+                br_data = json.loads(rb.read().decode("utf-8"))
+            self.assertGreaterEqual(int(br_data.get("in_transit_ahead") or 0), 1)
+
+            # 5) 3-Light Automatic Yard Inspection Board (`red` no-parking + `yellow` straddle + `orange` e-bike)
+            now_t = time.time()
+            cam0 = ctx.db.list_cameras()[0]["camera_id"]
+            ctx.db.apply_sitemap_layout(
+                spots_payload=[
+                    {
+                        "spot_id": "NP_R4_FIRE",
+                        "camera_id": cam0,
+                        "zone_id": ctx.db.list_zones()[0]["zone_id"],
+                        "label": "消防通道红灯位",
+                        "spot_type": "no_parking_zone",
+                        "capacity": 0,
+                        "map_x": 36.0,
+                        "map_y": 50.0,
+                        "map_w": 5.0,
+                        "map_h": 2.0,
+                        "map_custom": 1,
+                    }
+                ]
+            )
+            ctx.db.update_spot_state(
+                "NP_R4_FIRE",
+                {"status": "OCCUPIED", "free_units": 0, "occupied_units": 1, "last_changed_at": now_t - 260, "last_seen_at": now_t},
+            )
+            regular_spots = [s for s in ctx.db.list_spots() if s.get("spot_type") != "no_parking_zone" and s["camera_id"] != "UNASSIGNED"]
+            ctx.db.update_spot_state(
+                regular_spots[0]["spot_id"],
+                {
+                    "status": "OCCUPIED",
+                    "free_units": 0,
+                    "occupied_units": 1,
+                    "action_hint": "一车占多位跨线停放",
+                    "last_reason": "parked_stationary",
+                    "last_changed_at": now_t - 260,
+                    "last_seen_at": now_t,
+                },
+            )
+            ctx.db.update_spot_state(
+                regular_spots[1]["spot_id"],
+                {
+                    "status": "BLOCKED",
+                    "free_units": 0,
+                    "occupied_units": 1,
+                    "action_hint": "电瓶车占机动车位",
+                    "last_reason": "ebike_parked",
+                    "last_changed_at": now_t - 700,
+                    "last_seen_at": now_t,
+                },
+            )
+            req_ov = urllib.request.Request(
+                f"http://127.0.0.1:{m_port}/api/patrol/overview",
+                headers={"X-Parking-Token": "guard_r4_888"},
+            )
+            with urllib.request.urlopen(req_ov, timeout=5) as rov:
+                pov = json.loads(rov.read().decode("utf-8"))
+            lights = pov["inspection_board"]["lights"]
+            self.assertGreaterEqual(lights["red_no_parking_count"], 1)
+            self.assertGreaterEqual(lights["yellow_straddle_count"], 1)
+            self.assertGreaterEqual(lights["orange_ebike_blocked_count"], 1)
+            tk_types_r4 = {t["ticket_type"] for t in pov["tickets"]}
+            self.assertIn("ebike_occupying_stall", tk_types_r4)
+
+            # 6) Connected Camera 1-Click Gate Verification (`camera_id` in RAM, 0 disk writes)
+            img_arr = np.full((100, 200, 3), 210, dtype=np.uint8)
+            _, jpg_buf = cv2.imencode(".jpg", img_arr)
+            tiny_jpeg = base64.b64encode(jpg_buf.tobytes()).decode("ascii")
+            ctx.db.save_camera_template(cam0, tiny_jpeg, "", {}, 200, 100)
+
+            class _MockCamPlateResp:
+                status_code = 200
+
+                def json(self_inner):
+                    return {
+                        "choices": [{"message": {"content": json.dumps({"plate": "鄂A88990", "violation_hint": "none"})}}],
+                        "usage": {"prompt_tokens": 180, "completion_tokens": 16},
+                    }
+
+            with patch("requests.post", return_value=_MockCamPlateResp()):
+                req_cam_v = urllib.request.Request(
+                    f"http://127.0.0.1:{v_port}/api/patrol/verify-visitor",
+                    data=json.dumps({"camera_id": cam0, "confirm_admit": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Parking-Token": "guard_r4_888"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_cam_v, timeout=5) as rcv:
+                    cv_res = json.loads(rcv.read().decode("utf-8"))
+            self.assertTrue(cv_res["ok"])
+            self.assertTrue(cv_res["admitted"])
+            self.assertEqual(cv_res["pass"]["plate_number"], "鄂A88990")
+
+            # 7) UI & DOM invariants across `:18791`, `:18790`, and `:8790`
+            root_dir = Path(__file__).resolve().parents[1]
+            v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+            m_html = (root_dir / "static" / "mobile.html").read_text(encoding="utf-8")
+            i_html = (root_dir / "static" / "index.html").read_text(encoding="utf-8")
+            a_js = (root_dir / "static" / "app.js").read_text(encoding="utf-8")
+
+            self.assertIn("推荐车位已满 · 换下一处", v_html)
+            self.assertIn("推荐车位已满 · 换下一处", m_html)
+            self.assertIn("🚘 语音伴航", m_html)
+            self.assertIn("🗺️ 全屏大图", v_html)
+            self.assertIn("vgAutoInspectBoard", v_html)
+            self.assertIn("vgGuardAlbumFileInput", v_html)
+            self.assertIn("simScaleBox", i_html)
+            self.assertIn("btnAdsPublicLedgerCopy", i_html)
+            self.assertIn("Math.max(0.5,", a_js)
+        finally:
+            reg.update_workspace("default", {"clear_patrol_token": True})
+            auth_shield.reset_all()
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
+    def test_prod_council_round5_courier_wayfinding_tenant_delegation_gate_cameras_and_siri_shutter_ui(self) -> None:
+        """Round-5 permanent regression gates: Siri recording pill, courier sanitized wayfinding, tenant RBAC & gate-only cameras."""
+        from app.visitor_pass import extract_code_or_plate_from_speech, normalize_cn_plate
+        from app.security_shield import auth_shield
+
+        # 1) Punctuation scrubbing (`9029。` -> `9029`) & zero hallucinated plate when no CN province char exists
+        c_punc, p_empty = extract_code_or_plate_from_speech("9029。")
+        self.assertEqual(c_punc, "9029")
+        self.assertEqual(p_empty, "")
+        self.assertEqual(normalize_cn_plate("今天2A3Q7成九会临时过来。"), "")
+
+        auth_shield.reset_all()
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace(
+            "default",
+            {"patrol_token": "guard_r5_999", "arrival_lat": 30.5812, "arrival_lon": 114.3055, "arrival_radius_m": 250},
+        )
+
+        adm_srv = create_http_server("127.0.0.1", 0, ctx)
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        v_port = voice_srv.server_address[1]
+        m_port = mob_srv.server_address[1]
+
+        try:
+            # 2) Spoken courier invite parsing (`外卖闪送`) + Courier `pedestrian_only` wayfinding (`0` stalls leaked)
+            req_sp = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/parse-speech",
+                data=json.dumps({"text": "帮我发一个5栋1单元的外卖闪送码"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_sp, timeout=5) as rsp:
+                sp_parsed = json.loads(rsp.read().decode("utf-8"))
+            self.assertEqual(sp_parsed["pass_kind"], "courier")
+            self.assertEqual(sp_parsed["duration_key"], "45m")
+            self.assertEqual(sp_parsed["plate_number"], "")
+
+            req_cour = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=json.dumps({"unit_id": "5-1", "pass_kind": "courier", "duration_key": "45m"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_cour, timeout=5) as rc:
+                cour_pass = json.loads(rc.read().decode("utf-8"))["pass"]
+            self.assertTrue(cour_pass["pedestrian_only"])
+
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/visitor/invite?invite_token={cour_pass['invite_token']}", timeout=5
+            ) as r_ci:
+                cour_inv = json.loads(r_ci.read().decode("utf-8"))
+            wf = cour_inv["wayfinding"]
+            self.assertTrue(wf["ok"])
+            self.assertTrue(wf["pedestrian_only"])
+            self.assertEqual(wf["spots"], [])  # Strictly zero stall polygons exposed to couriers!
+            self.assertTrue(len(wf["path_points"]) >= 2)
+            self.assertTrue(any(k in wf["headline_turn"] for k in ("左转", "右转", "直达")))
+
+            # Tap-to-relocate (`origin_x=72, origin_y=30`) updates origin and route dynamically
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/visitor/wayfinding?invite_token={cour_pass['invite_token']}&origin_x=72&origin_y=30",
+                timeout=5,
+            ) as r_reloc:
+                wf_reloc = json.loads(r_reloc.read().decode("utf-8"))
+            self.assertAlmostEqual(wf_reloc["origin"]["x"], 72.0, delta=0.5)
+
+            # Motor-vehicle barrier admission (`bind_plate` / `plate_ocr`) MUST be blocked on `courier` pass!
+            req_cour_car = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/patrol/verify-visitor",
+                data=json.dumps(
+                    {"query": cour_pass["pass_code"], "bind_plate": "鄂A88990", "confirm_admit": True, "method": "snap_bind"}
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Parking-Token": "guard_r5_999"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_ped:
+                urllib.request.urlopen(req_cour_car, timeout=5)
+            self.assertEqual(cm_ped.exception.code, 400)
+
+            # 3) Landlord-to-Tenant Scoped Delegation (`L2` Unit-Isolated + Move-Car Phone + 0ms Cascade Revoke)
+            req_td = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/tenant/create",
+                data=json.dumps({"unit_id": "5-1", "valid_days": 90, "max_plates": 1}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_td, timeout=5) as rtd:
+                td_rec = json.loads(rtd.read().decode("utf-8"))["delegation"]
+            ttok = td_rec["tenant_token"]
+
+            req_tself = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/tenant/update-self",
+                data=json.dumps({"tenant_token": ttok, "plate_number": "粤B77889", "tenant_phone": "13911112222"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_tself, timeout=5) as rts:
+                self.assertTrue(json.loads(rts.read().decode("utf-8"))["ok"])
+
+            # Patrol move-car lookup finds tenant's phone directly!
+            t_lookup = ctx.visitor_passes.lookup_plate_for_move_car("粤B77889")
+            self.assertTrue(t_lookup["found"])
+            self.assertEqual(t_lookup["matches"][0]["visitor_phone"], "13911112222")
+
+            # Tenant can issue short_visit for own unit `5-1`, but gets 403 for other unit `3-1` or `family_long`!
+            req_t_ok = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=json.dumps({"unit_id": "5-1", "pass_kind": "short_visit", "tenant_token": ttok}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_t_ok, timeout=5) as rtok:
+                t_issued_pass = json.loads(rtok.read().decode("utf-8"))["pass"]
+
+            for bad_body in (
+                {"unit_id": "3-1", "pass_kind": "short_visit", "tenant_token": ttok},
+                {"unit_id": "5-1", "pass_kind": "family_long", "duration_key": "30d", "tenant_token": ttok},
+            ):
+                req_bad = urllib.request.Request(
+                    f"http://127.0.0.1:{v_port}/api/visitor/create",
+                    data=json.dumps(bad_body).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as cm_forbid:
+                    urllib.request.urlopen(req_bad, timeout=5)
+                self.assertEqual(cm_forbid.exception.code, 403)
+
+            # Landlord 1-click revoke cascades to tenant's issued passes in 0ms!
+            req_trev = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/tenant/revoke",
+                data=json.dumps({"delegation_id": td_rec["delegation_id"]}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_trev, timeout=5) as rtr:
+                self.assertTrue(json.loads(rtr.read().decode("utf-8"))["ok"])
+            self.assertEqual(ctx.visitor_passes.get_by_invite_token(t_issued_pass["invite_token"])["status"], "REVOKED")
+
+            # 4) Gate-Only Camera Separation + Arrival Geofence Status
+            req_pov1 = urllib.request.Request(
+                f"http://127.0.0.1:{m_port}/api/patrol/overview",
+                headers={"X-Parking-Token": "guard_r5_999"},
+            )
+            with urllib.request.urlopen(req_pov1, timeout=5) as rp1:
+                pov1 = json.loads(rp1.read().decode("utf-8"))
+            # Default overhead yard cameras MUST NOT appear in `gate_cameras`!
+            self.assertEqual(pov1["inspection_board"]["gate_cameras"], [])
+
+            ctx.db.save_camera_ingest_config("CAM_SOUTH_01", {"camera_role": "gate_entry", "entry_gate_id": "south"})
+            with urllib.request.urlopen(req_pov1, timeout=5) as rp2:
+                pov2 = json.loads(rp2.read().decode("utf-8"))
+            gate_cids = [c["camera_id"] for c in pov2["inspection_board"]["gate_cameras"]]
+            self.assertEqual(gate_cids, ["CAM_SOUTH_01"])
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{v_port}/api/voice/status", timeout=5) as r_st:
+                st_data = json.loads(r_st.read().decode("utf-8"))
+            self.assertAlmostEqual(st_data["arrival_lat"], 30.5812, places=3)
+            self.assertAlmostEqual(st_data["arrival_lon"], 114.3055, places=3)
+
+            # 5) Static Apple HIG / Figma UI checks
+            root_dir = Path(__file__).resolve().parents[1]
+            v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+            v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+            i_html = (root_dir / "static" / "index.html").read_text(encoding="utf-8")
+            self.assertIn("vgShutterModal", v_html)
+            self.assertIn("vgWayfindingCard", v_html)
+            self.assertIn("vgTenantModal", v_html)
+            self.assertIn("bindSiriVoicePill", v_js)
+            self.assertIn("camCfgRoleSelect", i_html)
+        finally:
+            reg.update_workspace("default", {"clear_patrol_token": True, "arrival_lat": None, "arrival_lon": None})
+            auth_shield.reset_all()
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
+    def test_prod_council_round6_homophone_2A_plate_multi_anchor_gps_role_voices_and_guest_isolation(self) -> None:
+        """Round-6 permanent regression gates: '2A17345'->'鄂A17345' homophone, Gate+Unit GPS solver, role voices & guest isolation."""
+        from app.security_shield import auth_shield
+
+        auth_shield.reset_all()
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+
+        adm_srv = create_http_server("127.0.0.1", 0, ctx)
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        v_port = voice_srv.server_address[1]
+
+        try:
+            # 1) Exact user HITL case: '今天下午会有朋友过来访他的车牌号是2A17345。' -> '鄂A17345' + uncertain_province=True
+            for raw_txt, exp_plate, exp_tail in (
+                ("今天下午会有朋友过来访他的车牌号是2A17345。", "鄂A17345", "A17345"),
+                ("明天月BD12345来5栋探亲", "粤BD12345", "BD12345"),
+                ("朋友车牌是A99887来坐坐", "", "A99887"),
+            ):
+                req_p = urllib.request.Request(
+                    f"http://127.0.0.1:{v_port}/api/visitor/parse-speech",
+                    data=json.dumps({"text": raw_txt}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_p, timeout=5) as rp:
+                    dp = json.loads(rp.read().decode("utf-8"))
+                self.assertEqual(dp["plate_number"], exp_plate)
+                self.assertEqual(dp["plate_tail_candidate"], exp_tail)
+                self.assertTrue(dp["plate_uncertain_province"])
+
+            # 2) Multi-Anchor Gate + Unit Door GPS-to-Floorplan Similarity Solver + Road Snap
+            smap = ctx.db.get_site_map(include_backdrop=False)
+            gates = list((smap.get("topology") or {}).get("gates") or [])
+            gates[0]["lat"] = 30.580000
+            gates[0]["lon"] = 114.300000
+            units = ctx.db.list_units()
+            u5 = next(u for u in units if u["unit_id"] == "5-1")
+            u5["door_lat"] = 30.581200
+            u5["door_lon"] = 114.299700
+            ctx.db.apply_sitemap_layout(units_payload=[u5], topology_patch={"gates": gates})
+
+            vp = ctx.visitor_passes.create_pass(unit_id="5-1", unit_name=u5["name"], pass_kind="courier", duration_key="45m")
+            # Midpoint inside compound -> solved via 2 anchors & road-snapped!
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/visitor/wayfinding?invite_token={vp['invite_token']}&user_lat=30.580600&user_lon=114.299850&accuracy_m=12",
+                timeout=5,
+            ) as r_in:
+                wf_in = json.loads(r_in.read().decode("utf-8"))
+            self.assertTrue(wf_in["ok"])
+            self.assertGreaterEqual(wf_in["gps_location"]["anchor_count"], 2)
+            self.assertIn("靠近", wf_in["gps_location"]["landmark_label"])
+
+            # 600m outside compound -> cleanly reports `outside_compound=True`
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/visitor/wayfinding?invite_token={vp['invite_token']}&user_lat=30.586500&user_lon=114.305000&accuracy_m=10",
+                timeout=5,
+            ) as r_out:
+                wf_out = json.loads(r_out.read().decode("utf-8"))
+            self.assertFalse(wf_out["ok"])
+            self.assertTrue(wf_out.get("outside_compound"))
+
+            # 3) Role-Tailored Voice Broadcasts (`visitor` vs `tenant` vs `courier`)
+            for role_k, expect_sub in (
+                ("visitor", "贵宾您好"),
+                ("tenant", "欢迎回到"),
+                ("courier", "骑手您好"),
+            ):
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{v_port}/api/voice/brief?unit=5-1&actor_role={role_k}&format=json",
+                    timeout=5,
+                ) as r_vb:
+                    vb = json.loads(r_vb.read().decode("utf-8"))
+                self.assertIn(expect_sub, vb["single_text"])
+
+            # 4) UI Isolation & Editable Speech / GPS Locate Gates
+            root_dir = Path(__file__).resolve().parents[1]
+            v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+            v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+            i_html = (root_dir / "static" / "index.html").read_text(encoding="utf-8")
+            self.assertIn("vgHostSpeechEditInput", v_html)
+            self.assertIn("vgProvinceQuickBar", v_html)
+            self.assertIn("vgWfLocateMeBtn", v_html)
+            self.assertIn("enforceSharedGuestIsolation", v_js)
+            self.assertIn("renderWayfindingCard(lastWfData)", v_js)
+            self.assertIn("mapNodeGpsInput", i_html)
+        finally:
+            auth_shield.reset_all()
             for s in (adm_srv, mob_srv, voice_srv):
                 s.shutdown()
                 s.server_close()

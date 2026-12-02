@@ -1,6 +1,21 @@
 (function () {
   "use strict";
 
+  try {
+    const rp = new URLSearchParams(window.location.search);
+    if (rp.get("reset_local_identity") === "1") {
+      Object.keys(localStorage).forEach((k) => {
+        if (k.startsWith("parking_mobile_") || k.startsWith("cp_mob_")) localStorage.removeItem(k);
+      });
+      Object.keys(sessionStorage).forEach((k) => {
+        if (k.startsWith("parking_mobile_") || k.startsWith("cp_mob_")) sessionStorage.removeItem(k);
+      });
+      rp.delete("reset_local_identity");
+      const qsClean = rp.toString();
+      window.history.replaceState(null, "", window.location.pathname + (qsClean ? `?${qsClean}` : "") + window.location.hash);
+    }
+  } catch (_e) {}
+
   function detectWorkspaceId() {
     const m = (window.location.pathname || "").match(/^\/w\/([a-zA-Z0-9_-]{1,40})(?:\/|$)/);
     if (m && m[1]) return m[1];
@@ -23,6 +38,8 @@
     showBackdrop: `parking_mobile_${WS_KEY_PREFIX}show_backdrop`,
     voiceUri: `parking_mobile_${WS_KEY_PREFIX}voice_uri`,
     token: `parking_mobile_${WS_KEY_PREFIX}token`,
+    tagFilter: `parking_mobile_${WS_KEY_PREFIX}tag_filter`,
+    fontScale: `parking_mobile_${WS_KEY_PREFIX}font_scale`,
   };
 
   const POLL_INTERVAL_MS = 4000;
@@ -69,6 +86,9 @@
     pollTimer: null,
     fetching: false,
     fetchAbortCtrl: null,
+    lastOverviewEtag: "",
+    excludedGroups: [],
+    prefsExpanded: false,
   };
 
   const els = {
@@ -112,6 +132,13 @@
     authTitle: document.getElementById("mobileAuthTitle"),
     tokenInput: document.getElementById("mobileTokenInput"),
     btnSaveToken: document.getElementById("btnSaveMobileToken"),
+    btnPrefsToggle: document.getElementById("btnMobPrefsToggle"),
+    broadcastRow: document.getElementById("mobBroadcastRow"),
+    freshnessPill: document.getElementById("mobFreshnessPill"),
+    inTransitPill: document.getElementById("mobInTransitPill"),
+    privacyBadge: document.getElementById("mobPrivacyBadge"),
+    btnRerouteFull: document.getElementById("btnMobRerouteFull"),
+    liveTagText: document.getElementById("liveTagText"),
   };
 
   function mobileAuthHeaders() {
@@ -168,7 +195,17 @@
       const savedVeh = (localStorage.getItem(STORAGE_KEYS.vehicleType) || "").trim();
       state.vehicleType = (qVeh || savedVeh) === "ev" ? "ev" : "sedan";
       const qTag = (urlParams.get("tag") || urlParams.get("tag_filter") || "").trim();
+      const savedTag = (localStorage.getItem(STORAGE_KEYS.tagFilter) || "").trim();
       if (qTag) state.tagFilter = qTag;
+      else if (savedTag) state.tagFilter = savedTag;
+
+      const savedScale = (localStorage.getItem(STORAGE_KEYS.fontScale) || "").trim();
+      if (savedScale === "lg" || savedScale === "xl") {
+        state.fontScale = savedScale;
+        document.documentElement.classList.add(`font-scale-${savedScale}`);
+      } else {
+        state.fontScale = "md";
+      }
 
       const savedRepeat = localStorage.getItem(STORAGE_KEYS.repeatCount);
       const savedCont = localStorage.getItem(STORAGE_KEYS.continuous);
@@ -222,6 +259,8 @@
         localStorage.setItem(STORAGE_KEYS.unitId, state.unitId);
       }
       localStorage.setItem(STORAGE_KEYS.vehicleType, state.vehicleType || "sedan");
+      localStorage.setItem(STORAGE_KEYS.tagFilter, state.tagFilter || "");
+      localStorage.setItem(STORAGE_KEYS.fontScale, state.fontScale || "md");
       localStorage.setItem(STORAGE_KEYS.repeatCount, String(state.repeatCount));
       localStorage.setItem(
         STORAGE_KEYS.continuous,
@@ -767,27 +806,38 @@
   }
 
   function applySvgViewBox() {
-    const z = Math.max(1, Math.min(4.5, Number(state.zoom || 1)));
+    const z = Math.max(0.55, Math.min(4.5, Number(state.zoom || 1)));
     const vw = state.worldW / z;
     const vh = state.worldH / z;
-    const maxX = Math.max(0, state.worldW - vw);
-    const maxY = Math.max(0, state.worldH - vh);
-    state.panX = Math.max(0, Math.min(maxX, state.panX));
-    state.panY = Math.max(0, Math.min(maxY, state.panY));
+    let px = state.panX;
+    let py = state.panY;
+    if (z < 0.999) {
+      px = (state.worldW - vw) / 2;
+      py = (state.worldH - vh) / 2;
+      state.panX = px;
+      state.panY = py;
+    } else {
+      const maxX = Math.max(0, state.worldW - vw);
+      const maxY = Math.max(0, state.worldH - vh);
+      px = Math.max(0, Math.min(maxX, state.panX));
+      py = Math.max(0, Math.min(maxY, state.panY));
+      state.panX = px;
+      state.panY = py;
+    }
     els.mapSvg.setAttribute(
       "viewBox",
-      `${state.panX.toFixed(2)} ${state.panY.toFixed(2)} ${vw.toFixed(
+      `${px.toFixed(2)} ${py.toFixed(2)} ${vw.toFixed(
         2
       )} ${vh.toFixed(2)}`
     );
     if (els.btnZoomReset) {
-      els.btnZoomReset.hidden = z <= 1.02;
+      els.btnZoomReset.hidden = Math.abs(z - 1.0) <= 0.02;
     }
   }
 
   function zoomAroundRatio(newZoom, anchorRatioX = 0.5, anchorRatioY = 0.5) {
-    const oldZ = Math.max(1, Math.min(4.5, Number(state.zoom || 1)));
-    const targetZ = Math.max(1, Math.min(4.5, Number(newZoom || 1)));
+    const oldZ = Math.max(0.55, Math.min(4.5, Number(state.zoom || 1)));
+    const targetZ = Math.max(0.55, Math.min(4.5, Number(newZoom || 1)));
     const oldVw = state.worldW / oldZ;
     const oldVh = state.worldH / oldZ;
     const focusWorldX = state.panX + oldVw * anchorRatioX;
@@ -796,10 +846,13 @@
     const newVw = state.worldW / targetZ;
     const newVh = state.worldH / targetZ;
     state.zoom = targetZ;
-    if (targetZ <= 1.001) {
+    if (Math.abs(targetZ - 1.0) <= 0.015) {
       state.zoom = 1.0;
       state.panX = 0;
       state.panY = 0;
+    } else if (targetZ < 1.0) {
+      state.panX = (state.worldW - newVw) / 2;
+      state.panY = (state.worldH - newVh) / 2;
     } else {
       state.panX = focusWorldX - newVw * anchorRatioX;
       state.panY = focusWorldY - newVh * anchorRatioY;
@@ -895,7 +948,7 @@
         2
       )}" height="${(worldH - 0.5).toFixed(
         2
-      )}" rx="2.6" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="0.4"/>
+      )}" rx="2.6" fill="var(--map-canvas, #F8FAFC)" stroke="var(--map-stroke, #E2E8F0)" stroke-width="0.4"/>
     `;
 
     if (state.showBackdrop && state.backdropDataUrl) {
@@ -974,7 +1027,7 @@
       return chevHtml;
     };
 
-    // 1. Unified 2F Vehicular Roads Layer
+    // 1. Unified 2F Vehicular Roads Layer (Apple Maps 3-Layer Road Deck)
     roads.forEach((r) => {
       const ptsArr = (r.points || []).map(([rx, ry]) => [px(rx), py(ry)]);
       if (ptsArr.length < 2) return;
@@ -982,38 +1035,40 @@
       const rw = Math.max(1.8, Number(r.width || 4.4));
       const isTwoWay = r.one_way === false || r.direction === "twoway";
       const roadFillStroke = state.showBackdrop
-        ? "rgba(148, 163, 184, 0.38)"
+        ? "rgba(248, 250, 252, 0.76)"
         : "#E2E8F0";
-      const centerDashStroke = state.showBackdrop
-        ? "rgba(2, 132, 199, 0.62)"
-        : "rgba(14, 165, 233, 0.45)";
       html += `
         <g pointer-events="none">
+          <polyline points="${ptsStr}" fill="none" stroke="rgba(30, 41, 59, 0.22)"
+                    stroke-width="${(rw + 0.5).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>
           <polyline points="${ptsStr}" fill="none" stroke="${roadFillStroke}"
-                    stroke-width="${rw}" stroke-linecap="round" stroke-linejoin="round"/>
-          <polyline points="${ptsStr}" fill="none" stroke="${centerDashStroke}"
-                    stroke-width="0.40" stroke-dasharray="1.6,1.3"/>
+                    stroke-width="${rw.toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>
+          ${
+            isTwoWay
+              ? `<polyline points="${ptsStr}" fill="none" stroke="rgba(100, 116, 139, 0.36)" stroke-width="0.28" stroke-dasharray="1.4,1.4"/>`
+              : ""
+          }
           ${renderChevronAlongSegments(
             ptsArr,
-            "rgba(2, 132, 199, 0.80)",
-            0.92,
+            "rgba(3, 105, 161, 0.72)",
+            0.88,
             isTwoWay
           )}
         </g>
       `;
     });
 
-    // 2. 2F Courtyard Pedestrian Walkways Layer
+    // 2. 2F Courtyard Pedestrian Walkways Layer (Contrast White Halo + Emerald Dots)
     walkways.forEach((wk) => {
       const ptsArr = (wk.points || []).map(([wx, wy]) => [px(wx), py(wy)]);
       if (ptsArr.length < 2) return;
       const ptsStr = ptsArr.map(([x, y]) => `${x},${y}`).join(" ");
       html += `
         <g pointer-events="none">
-          <polyline points="${ptsStr}" fill="none" stroke="rgba(16, 185, 129, 0.16)"
-                    stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>
-          <polyline points="${ptsStr}" fill="none" stroke="#10B981"
-                    stroke-width="0.46" stroke-dasharray="1.05,0.85" stroke-linecap="round" stroke-linejoin="round"/>
+          <polyline points="${ptsStr}" fill="none" stroke="rgba(255, 255, 255, 0.88)"
+                    stroke-width="1.24" stroke-linecap="round" stroke-linejoin="round"/>
+          <polyline points="${ptsStr}" fill="none" stroke="#0D9488"
+                    stroke-width="0.58" stroke-dasharray="0.22,1.06" stroke-linecap="round" stroke-linejoin="round"/>
         </g>
       `;
     });
@@ -1087,12 +1142,12 @@
 
       const effSt = sp.effective_status || sp.status || "FREE";
       const obsType = String(sp.obstacle_type || "none").toLowerCase();
-      let fill = "#24B83B";
+      let fill = "#059669";
       if (effSt === "FREE" && obsType === "movable") fill = "#0D9488";
       else if (effSt === "FREE" && obsType === "pedestrian") fill = "#0284C7";
-      else if (effSt === "OCCUPIED") fill = "#F03226";
-      else if (effSt === "BLOCKED") fill = "#F58A00";
-      else if (effSt === "UNKNOWN") fill = "#64748B";
+      else if (effSt === "OCCUPIED") fill = "#64748B";
+      else if (effSt === "BLOCKED") fill = "#D97706";
+      else if (effSt === "UNKNOWN") fill = "#475569";
 
       const isUnassigned = !sp.camera_id || sp.camera_id === "UNASSIGNED";
       if (isUnassigned) {
@@ -1195,54 +1250,49 @@
             2
           )}" stroke="rgba(255,255,255,0.62)" stroke-width="0.18" stroke-dasharray="0.45,0.35"/>`;
         }
-      } else if (w > h * 1.22) {
-        const cw = w * 0.76;
-        const ch = h * 0.68;
-        html += `
-          <rect x="${(-cw / 2).toFixed(2)}" y="${(-ch / 2).toFixed(
-            2
-          )}" width="${cw.toFixed(2)}" height="${ch.toFixed(2)}" rx="${(
-            ch * 0.28
-          ).toFixed(
-            2
-          )}" fill="rgba(255,255,255,0.16)" stroke="rgba(255,255,255,0.58)" stroke-width="0.13"/>
-          <polygon points="${(cw * 0.1).toFixed(2)},${(-ch * 0.36).toFixed(
-            2
-          )} ${(cw * 0.32).toFixed(2)},${(-ch * 0.28).toFixed(2)} ${(
-            cw * 0.32
-          ).toFixed(2)},${(ch * 0.28).toFixed(2)} ${(cw * 0.1).toFixed(2)},${(
-            ch * 0.36
-          ).toFixed(2)}" fill="rgba(255,255,255,0.34)"/>
-          <line x1="${(w / 2 - 0.34).toFixed(2)}" y1="${(-h * 0.26).toFixed(
-            2
-          )}" x2="${(w / 2 - 0.34).toFixed(2)}" y2="${(h * 0.26).toFixed(
-            2
-          )}" stroke="rgba(255,255,255,0.88)" stroke-width="0.20" stroke-linecap="round"/>
-        `;
-      } else {
-        const cw = w * 0.7;
-        const ch = h * 0.76;
-        html += `
-          <rect x="${(-cw / 2).toFixed(2)}" y="${(-ch / 2).toFixed(
-            2
-          )}" width="${cw.toFixed(2)}" height="${ch.toFixed(2)}" rx="${(
-            cw * 0.28
-          ).toFixed(
-            2
-          )}" fill="rgba(255,255,255,0.16)" stroke="rgba(255,255,255,0.58)" stroke-width="0.13"/>
-          <polygon points="${(-cw * 0.36).toFixed(2)},${(-ch * 0.1).toFixed(
-            2
-          )} ${(cw * 0.36).toFixed(2)},${(-ch * 0.1).toFixed(2)} ${(
-            cw * 0.28
-          ).toFixed(2)},${(-ch * 0.32).toFixed(2)} ${(-cw * 0.28).toFixed(
-            2
-          )},${(-ch * 0.32).toFixed(2)}" fill="rgba(255,255,255,0.34)"/>
-          <line x1="${(-w * 0.28).toFixed(2)}" y1="${(-h / 2 + 0.36).toFixed(
-            2
-          )}" x2="${(w * 0.28).toFixed(2)}" y2="${(-h / 2 + 0.36).toFixed(
-            2
-          )}" stroke="rgba(255,255,255,0.88)" stroke-width="0.20" stroke-linecap="round"/>
-        `;
+      } else if (effSt === "OCCUPIED") {
+        // Colorblind-safe dual encoding: ONLY draw car silhouette inside OCCUPIED stalls!
+        if (w > h * 1.22) {
+          const cw = w * 0.76;
+          const ch = h * 0.68;
+          html += `
+            <rect x="${(-cw / 2).toFixed(2)}" y="${(-ch / 2).toFixed(
+              2
+            )}" width="${cw.toFixed(2)}" height="${ch.toFixed(2)}" rx="${(
+              ch * 0.28
+            ).toFixed(
+              2
+            )}" fill="rgba(255,255,255,0.22)" stroke="rgba(255,255,255,0.68)" stroke-width="0.13"/>
+            <polygon points="${(cw * 0.1).toFixed(2)},${(-ch * 0.36).toFixed(
+              2
+            )} ${(cw * 0.32).toFixed(2)},${(-ch * 0.28).toFixed(2)} ${(
+              cw * 0.32
+            ).toFixed(2)},${(ch * 0.28).toFixed(2)} ${(cw * 0.1).toFixed(2)},${(
+              ch * 0.36
+            ).toFixed(2)}" fill="rgba(255,255,255,0.42)"/>
+          `;
+        } else {
+          const cw = w * 0.7;
+          const ch = h * 0.76;
+          html += `
+            <rect x="${(-cw / 2).toFixed(2)}" y="${(-ch / 2).toFixed(
+              2
+            )}" width="${cw.toFixed(2)}" height="${ch.toFixed(2)}" rx="${(
+              cw * 0.28
+            ).toFixed(
+              2
+            )}" fill="rgba(255,255,255,0.22)" stroke="rgba(255,255,255,0.68)" stroke-width="0.13"/>
+            <polygon points="${(-cw * 0.36).toFixed(2)},${(-ch * 0.1).toFixed(
+              2
+            )} ${(cw * 0.36).toFixed(2)},${(-ch * 0.1).toFixed(2)} ${(
+              cw * 0.28
+            ).toFixed(2)},${(-ch * 0.32).toFixed(2)} ${(-cw * 0.28).toFixed(
+              2
+            )},${(-ch * 0.32).toFixed(2)}" fill="rgba(255,255,255,0.42)"/>
+          `;
+        }
+      } else if (effSt === "BLOCKED") {
+        html += `<line x1="${(-w * 0.34).toFixed(2)}" y1="${(-h * 0.34).toFixed(2)}" x2="${(w * 0.34).toFixed(2)}" y2="${(h * 0.34).toFixed(2)}" stroke="rgba(255,255,255,0.85)" stroke-width="0.22"/><line x1="${(w * 0.34).toFixed(2)}" y1="${(-h * 0.34).toFixed(2)}" x2="${(-w * 0.34).toFixed(2)}" y2="${(h * 0.34).toFixed(2)}" stroke="rgba(255,255,255,0.85)" stroke-width="0.22"/>`;
       }
 
       if (sp.pending_status) {
@@ -1258,12 +1308,14 @@
 
       const minDim = Math.min(w, h);
       if (sp.spot_type === "elastic_strip") {
-        const lblTxt = `${sp.label || "顺停"} 余${sp.free_units ?? 0}/${
-          sp.capacity || 1
-        }`;
-        html += `<text x="0" y="0.42" font-size="1.15" fill="#FFFFFF" font-weight="700" text-anchor="middle">${escapeHtml(
+        const capN = Math.max(1, Number(sp.capacity || 1));
+        const lblTxt = isUnassigned
+          ? `顺停·约${capN}辆`
+          : `顺停 余${sp.free_units ?? 0}/${capN}`;
+        const flipRot = Math.abs(angle) > 90 ? 180 : 0;
+        html += `<g transform="rotate(${flipRot})" pointer-events="none"><text x="0" y="0.38" font-size="0.96" fill="#FFFFFF" font-weight="700" text-anchor="middle">${escapeHtml(
           lblTxt
-        )}</text>`;
+        )}</text></g>`;
       } else if (minDim >= 1.1) {
         const shortLbl = shortenSpotLabel(sp.label, idx);
         const fontSz = Math.min(1.18, Math.max(0.82, minDim * 0.56)).toFixed(2);
@@ -1633,6 +1685,10 @@
       `;
     }
 
+    if (state.lastSvgHtml === html) {
+      return;
+    }
+    state.lastSvgHtml = html;
     els.mapSvg.innerHTML = html;
   }
 
@@ -1679,8 +1735,10 @@
     }
     state.backdropLoading = true;
     try {
-      const resp = await fetch(appendWorkspaceQuery("/api/mobile/backdrop"), {
-        cache: "no-store",
+      const updVer = Math.floor(Number((state.overview && state.overview.site_map && state.overview.site_map.updated_at) || 0));
+      const bgUrl = appendWorkspaceQuery(updVer > 0 ? `/api/mobile/backdrop?v=${updVer}` : "/api/mobile/backdrop");
+      const resp = await fetch(bgUrl, {
+        cache: updVer > 0 ? "default" : "no-store",
         headers: mobileAuthHeaders(),
       });
       if (resp.ok) {
@@ -1766,6 +1824,15 @@
         nearestWalkM != null ? `最近 ${nearestWalkM}m` : "周边临停";
       els.recBackupText.textContent =
         rec.voice_text || "当前暂无可用空位，请留意周边临停导引";
+      if (els.btnRerouteFull) els.btnRerouteFull.hidden = true;
+      if (els.inTransitPill) els.inTransitPill.hidden = true;
+      if (els.freshnessPill) {
+        els.freshnessPill.className = "cp-fresh-pill is-warn";
+        els.freshnessPill.textContent =
+          state.excludedGroups.length > 0
+            ? "🟡 已跳过反馈区域 · 点选楼栋可重置"
+            : "🟡 全场实时巡检中";
+      }
       return;
     }
 
@@ -1785,6 +1852,42 @@
     els.recFreePill.hidden = false;
     els.recFreePill.textContent = `净余 ${freeCnt} 位`;
     els.recWalkPill.textContent = `步行 ${walkM}`;
+
+    if (els.freshnessPill) {
+      let ageSec = primary.freshest_seen_age_sec;
+      if (ageSec == null && Array.isArray(ov.spot_groups)) {
+        const gMatch = ov.spot_groups.find(
+          (g) => g.group_code === primary.group_code || g.zone_id === primary.zone_id
+        );
+        if (gMatch) ageSec = gMatch.freshest_seen_age_sec;
+      }
+      if (ageSec != null && ageSec <= 60) {
+        els.freshnessPill.className = "cp-fresh-pill is-fresh";
+        els.freshnessPill.textContent = "🟢 刚刚视觉确认";
+      } else if (ageSec != null && ageSec <= 300) {
+        els.freshnessPill.className = "cp-fresh-pill is-fresh";
+        els.freshnessPill.textContent = `🟢 ${Math.max(1, Math.round(ageSec / 60))}分钟内视觉确认`;
+      } else if (ageSec != null) {
+        els.freshnessPill.className = "cp-fresh-pill is-warn";
+        els.freshnessPill.textContent = `🟡 ${Math.round(ageSec / 60)}分钟前快照`;
+      } else {
+        els.freshnessPill.className = "cp-fresh-pill is-fresh";
+        els.freshnessPill.textContent = "🟢 实时态势在线";
+      }
+    }
+
+    if (els.inTransitPill) {
+      const aheadCnt = Number(primary.soft_locked || 0);
+      els.inTransitPill.hidden = aheadCnt <= 0;
+      if (aheadCnt > 0) {
+        els.inTransitPill.textContent = `🚗 前方 ${aheadCnt} 台车正前往`;
+      }
+    }
+
+    if (els.btnRerouteFull) {
+      els.btnRerouteFull.hidden = !(primary.group_code || primary.zone_id);
+      els.btnRerouteFull.dataset.groupCode = primary.group_code || primary.zone_id || "";
+    }
 
     const b0 =
       rec.backup || (Array.isArray(rec.backups) ? rec.backups[0] : null);
@@ -1819,15 +1922,26 @@
       if (state.tagFilter) {
         ovParams.set("tag", state.tagFilter);
       }
+      if (state.excludedGroups.length > 0) {
+        ovParams.set("exclude_groups", state.excludedGroups.join(","));
+      }
       const baseOv = ovParams.toString()
         ? `/api/mobile/overview?${ovParams.toString()}`
         : "/api/mobile/overview";
+      const reqHeaders = mobileAuthHeaders();
+      if (!forceSpeak && state.lastOverviewEtag && state.overview) {
+        reqHeaders["If-None-Match"] = `"${state.lastOverviewEtag}"`;
+      }
       const resp = await fetch(appendWorkspaceQuery(baseOv), {
         cache: "no-store",
-        headers: mobileAuthHeaders(),
+        headers: reqHeaders,
         signal: ctrl ? ctrl.signal : undefined,
       });
-      if (resp.status === 401) {
+      if (resp.status === 304 && state.overview) {
+        els.liveDot.classList.remove("is-offline");
+        return true;
+      }
+      if (resp.status === 401 || resp.status === 429) {
         const authErr = await resp.json().catch(() => ({}));
         if (authErr.workspace_name) {
           els.communityName.textContent = authErr.workspace_name;
@@ -1835,14 +1949,26 @@
         if (els.authCard) {
           els.authCard.hidden = false;
           if (els.authTitle) {
-            els.authTitle.textContent = `🔐 请输入「${authErr.workspace_name || "当前场所"}」访问口令`;
+            els.authTitle.textContent = state.token
+              ? `❌ 口令不正确，请重新输入「${authErr.workspace_name || "当前场所"}」访问口令`
+              : `🔐 请输入「${authErr.workspace_name || "当前场所"}」访问口令`;
+            els.authTitle.style.color = state.token ? "#dc2626" : "";
           }
         }
-        return;
+        return false;
       }
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      if (els.authCard) els.authCard.hidden = true;
+      const isOfflineSnap = resp.headers.get("X-Parking-Offline-Snapshot") === "1";
+      const rawEtag = (resp.headers.get("ETag") || "").replace(/"/g, "").trim();
+      if (rawEtag) state.lastOverviewEtag = rawEtag;
+      if (els.authCard) {
+        els.authCard.hidden = true;
+        if (els.authTitle) els.authTitle.style.color = "";
+      }
       const data = await resp.json();
+      if (els.liveTagText) {
+        els.liveTagText.textContent = isOfflineSnap ? "⚠️ 离线快照" : "实时";
+      }
 
       if (data.workspace && data.workspace.preferred_voice_lang != null) {
         state.preferredVoiceLang = data.workspace.preferred_voice_lang || "";
@@ -1893,11 +2019,32 @@
 
       const resolvedUnit = data.selected_unit_id || state.unitId;
       if (resolvedUnit && resolvedUnit !== state.unitId) {
+        const hadPrevUnit = Boolean(state.unitId);
         state.unitId = resolvedUnit;
         persistSettings();
+        if (hadPrevUnit) {
+          showMapToast(`原收藏单元已变更，已为您同步至 ${resolvedUnit}`);
+        }
       }
       syncUrlUnitParam(state.unitId);
       populateUnitSelect(data.units || [], state.unitId);
+
+      const voiceLinkEl = document.getElementById("mobOpenVoicePortalLink");
+      if (voiceLinkEl) {
+        const loc = window.location;
+        const vPort = loc.port === "18790" ? "18791" : loc.port;
+        let vOrigin = `${loc.protocol}//${loc.hostname}${vPort ? `:${vPort}` : ""}`;
+        if (loc.hostname.startsWith("parking.")) {
+          vOrigin = `${loc.protocol}//voice.${loc.hostname.slice("parking.".length)}${vPort ? `:${vPort}` : ""}`;
+        }
+        const vUrl = new URL("/", vOrigin);
+        if (state.workspaceId && state.workspaceId !== "default") vUrl.searchParams.set("ws", state.workspaceId);
+        if (state.unitId) vUrl.searchParams.set("unit", state.unitId);
+        if (state.vehicleType) vUrl.searchParams.set("vehicle_type", state.vehicleType);
+        if (state.tagFilter) vUrl.searchParams.set("tag", state.tagFilter);
+        if (state.token) vUrl.searchParams.set("token", state.token);
+        voiceLinkEl.href = vUrl.toString();
+      }
 
       const hasBackdrop = Boolean(data.site_map && data.site_map.has_backdrop);
       if (hasBackdrop && !state.backdropPreferenceSaved) {
@@ -1951,6 +2098,8 @@
     const cleanId = String(nextUnitId || "").trim();
     if (!cleanId) return;
     state.unitId = cleanId;
+    state.excludedGroups = [];
+    state.lastOverviewEtag = "";
     els.unitSelect.value = cleanId;
     persistSettings();
     syncUrlUnitParam(cleanId);
@@ -2174,7 +2323,10 @@
     }
     if (meta.rental_window || meta.rental_price) {
       const rp = [meta.rental_window, meta.rental_price].filter(Boolean).join(" · ");
-      detailLines.push(`<div>🤝 共享招租：<strong>${escapeHtml(rp)}</strong></div>`);
+      detailLines.push(
+        `<div class="m-ss-contact-row"><span>🤝 共享招租：<strong>${escapeHtml(rp)}</strong></span>` +
+          `<button type="button" class="m-ss-action-btn" data-ics-spot="${escapeHtml(found.label || found.spot_id)}" data-ics-win="${escapeHtml(meta.rental_window || "19:00-07:30")}">📅 离场闹钟</button></div>`
+      );
     }
     if (meta.rental_contact) {
       const telMatch = String(meta.rental_contact).match(/(\+?\d[\d-]{6,14}\d)/);
@@ -2258,6 +2410,53 @@
     }
     if (els.spotSheet) {
       els.spotSheet.addEventListener("click", (ev) => {
+        const icsBtn = ev.target.closest("[data-ics-spot]");
+        if (icsBtn) {
+          const spLbl = icsBtn.getAttribute("data-ics-spot") || "共享车位";
+          const winStr = icsBtn.getAttribute("data-ics-win") || "19:00-07:30";
+          const mEnd = winStr.match(/[-~至到]\s*(?:次日\s*)?(\d{1,2}):(\d{2})/);
+          const endH = mEnd ? Number(mEnd[1]) : 7;
+          const endM = mEnd ? Number(mEnd[2]) : 30;
+          const target = new Date();
+          target.setHours(endH, endM, 0, 0);
+          if (target.getTime() <= Date.now() + 600000) {
+            target.setDate(target.getDate() + 1);
+          }
+          const alarmAt = new Date(target.getTime() - 15 * 60 * 1000);
+          const fmtIcs = (d) =>
+            d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+          const icsBody = [
+            "BEGIN:VCALENDAR",
+            "VERSION:2.0",
+            "PRODID:-//CommunityParking//SharedSpotAlarm//CN",
+            "BEGIN:VEVENT",
+            `UID:cp-shared-${Date.now()}@parking.local`,
+            `DTSTAMP:${fmtIcs(new Date())}`,
+            `DTSTART:${fmtIcs(alarmAt)}`,
+            `DTEND:${fmtIcs(target)}`,
+            `SUMMARY:⏰ 错峰共享车位(${spLbl})准时挪车提醒`,
+            `DESCRIPTION:您停放的错峰共享车位(${winStr})将于15分钟后结束共享时段，请及时挪车守护邻里信用。`,
+            "BEGIN:VALARM",
+            "TRIGGER:-PT0M",
+            "ACTION:DISPLAY",
+            "DESCRIPTION:错峰共享车位挪车提醒",
+            "END:VALARM",
+            "END:VEVENT",
+            "END:VCALENDAR",
+          ].join("\r\n");
+          const blob = new Blob([icsBody], { type: "text/calendar;charset=utf-8" });
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = `shared-spot-${spLbl}.ics`;
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(() => {
+            URL.revokeObjectURL(a.href);
+            a.remove();
+          }, 800);
+          icsBtn.textContent = "✅ 已导出日历";
+          return;
+        }
         const copyBtn = ev.target.closest("[data-copy-contact]");
         if (!copyBtn) return;
         const txt = copyBtn.getAttribute("data-copy-contact") || "";
@@ -2265,6 +2464,42 @@
           navigator.clipboard.writeText(txt).catch(() => {});
         }
         copyBtn.textContent = "已复制";
+      });
+    }
+
+    if (els.btnPrefsToggle && els.broadcastRow) {
+      els.btnPrefsToggle.addEventListener("click", () => {
+        state.prefsExpanded = !state.prefsExpanded;
+        els.broadcastRow.classList.toggle("is-collapsed", !state.prefsExpanded);
+        els.btnPrefsToggle.classList.toggle("is-open", state.prefsExpanded);
+        els.btnPrefsToggle.setAttribute("aria-expanded", state.prefsExpanded ? "true" : "false");
+      });
+    }
+
+    if (els.btnRerouteFull) {
+      els.btnRerouteFull.addEventListener("click", async () => {
+        const gc = els.btnRerouteFull.dataset.groupCode || "";
+        if (!gc) return;
+        state.userInteracted = true;
+        els.btnRerouteFull.disabled = true;
+        const prevTxt = els.btnRerouteFull.textContent;
+        els.btnRerouteFull.textContent = "⏳ 正在切换备选…";
+        try {
+          if (!state.excludedGroups.includes(gc)) {
+            state.excludedGroups.push(gc);
+          }
+          state.lastOverviewEtag = "";
+          await fetch(appendWorkspaceQuery("/api/mobile/feedback-full"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...mobileAuthHeaders() },
+            body: JSON.stringify({ group_code: gc, visitor_fp: adState.visitorFp }),
+          }).catch(() => {});
+          await fetchOverview({ forceSpeak: true });
+          showMapToast("✅ 已为您避开该排并切换备选车位");
+        } finally {
+          els.btnRerouteFull.disabled = false;
+          els.btnRerouteFull.textContent = prevTxt;
+        }
       });
     }
 
@@ -2356,13 +2591,41 @@
       renderFloorPlanSvg();
     });
 
+    const btnFontScale = document.getElementById("btnMobFontScale");
+    if (btnFontScale) {
+      const syncAaLabel = () => {
+        btnFontScale.textContent = state.fontScale === "xl" ? "Aa+" : state.fontScale === "lg" ? "Aa·" : "Aa";
+      };
+      syncAaLabel();
+      btnFontScale.addEventListener("click", () => {
+        const order = ["md", "lg", "xl"];
+        const next = order[(order.indexOf(state.fontScale || "md") + 1) % order.length];
+        state.fontScale = next;
+        document.documentElement.classList.remove("font-scale-lg", "font-scale-xl");
+        if (next === "lg" || next === "xl") {
+          document.documentElement.classList.add(`font-scale-${next}`);
+        }
+        persistSettings();
+        syncAaLabel();
+        showMapToast(next === "xl" ? "已切换：特大字号" : next === "lg" ? "已切换：大字模式" : "已恢复：标准字号");
+      });
+    }
+
     if (els.btnSaveToken) {
-      const submitMobToken = () => {
+      const submitMobToken = async () => {
         state.token = String((els.tokenInput && els.tokenInput.value) || "").trim();
         try {
           localStorage.setItem(STORAGE_KEYS.token, state.token);
         } catch (_e) {}
-        fetchOverview({ forceSpeak: false });
+        const origLbl = els.btnSaveToken.textContent;
+        els.btnSaveToken.disabled = true;
+        els.btnSaveToken.textContent = "验证中…";
+        try {
+          await fetchOverview({ forceSpeak: false });
+        } finally {
+          els.btnSaveToken.disabled = false;
+          els.btnSaveToken.textContent = origLbl;
+        }
       };
       els.btnSaveToken.addEventListener("click", submitMobToken);
       if (els.tokenInput) {
@@ -2423,12 +2686,14 @@
 
   async function postMobileAdEvent(campaignId, eventType, extra = {}) {
     if (!campaignId) return null;
+    const itemObj = adState.items.find((i) => i.campaign_id === campaignId);
     try {
       const resp = await fetch(appendWorkspaceQuery("/api/public/ad-event"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           campaign_id: campaignId,
+          ad_tok: (itemObj && itemObj.ad_tok) || "",
           event_type: eventType,
           surface: "18790_mobile",
           visitor_fp: adState.visitorFp,
@@ -2569,10 +2834,11 @@
       let mediaHtml = "";
       if (cur.layout === "video" && cur.video_url) {
         mediaHtml = `<div class="m-ad-video-wrap">
-          <video src="${escapeHtml(cur.video_url)}" autoplay muted loop playsinline webkit-playsinline preload="metadata" data-vid-cid="${escapeHtml(cur.campaign_id)}"></video>
+          <video src="${escapeHtml(cur.video_url)}" muted playsinline webkit-playsinline preload="none" data-vid-cid="${escapeHtml(cur.campaign_id)}"></video>
         </div>`;
-      } else if (cur.image_data_url || cur.hud_thumb_data_url) {
-        mediaHtml = `<img class="m-ad-thumb" src="${escapeHtml(cur.image_data_url || cur.hud_thumb_data_url)}" alt="" />`;
+      } else if (cur.image_url || cur.hud_thumb_url || cur.image_data_url || cur.hud_thumb_data_url) {
+        const rawSrc = cur.hud_thumb_url || cur.image_url || cur.image_data_url || cur.hud_thumb_data_url;
+        mediaHtml = `<img class="m-ad-thumb" src="${escapeHtml(rawSrc)}" alt="" loading="lazy" />`;
       }
       slot.innerHTML = `
         <div class="m-ad-rich-card" data-open-ad="${escapeHtml(cur.campaign_id)}">
@@ -2592,7 +2858,6 @@
 
       const vid = slot.querySelector("video[data-vid-cid]");
       if (vid) {
-        vid.play().catch(() => {});
         vid.addEventListener("timeupdate", () => {
           const vcid = vid.getAttribute("data-vid-cid");
           if (vid.currentTime >= 2.0 && vcid && !adState.videoViewedIds.has(vcid)) {
@@ -2666,10 +2931,14 @@
 
     if (ad.action_type === "coupon" && !adState.issuedCoupons[ad.campaign_id]) {
       const res = await postMobileAdEvent(ad.campaign_id, "issue_coupon");
-      const code = res && res.coupon && res.coupon.coupon_code ? res.coupon.coupon_code : "VIP-8888";
-      adState.issuedCoupons[ad.campaign_id] = code;
       const codeEl = document.getElementById("mobCouponCodeTxt");
-      if (codeEl) codeEl.textContent = code;
+      if (res && res.coupon && res.coupon.coupon_code) {
+        adState.issuedCoupons[ad.campaign_id] = res.coupon.coupon_code;
+        if (codeEl) codeEl.textContent = res.coupon.coupon_code;
+      } else if (codeEl) {
+        codeEl.textContent = "⚠️ 领券失败，请稍后重试";
+        codeEl.style.color = "#dc2626";
+      }
     }
   }
 
@@ -2746,6 +3015,9 @@
     bindControls();
     bindMapGestures();
     fetchOverview({ forceSpeak: false });
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
     state.pollTimer = setInterval(() => {
       if (!document.hidden) {
         fetchOverview({ forceSpeak: false });

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="parking-frontend-version" content="20260420h" />
   <title>邻里停 · 社区公益智能寻位</title>
+  <link rel="stylesheet" href="/tokens.css?v=20260420h" />
   <link rel="stylesheet" href="/styles.css?v=20260420h" />
   <script>
     window.getEffectiveSpotStatusClient = window.getEffectiveSpotStatusClient || function (sp) {
@@ -40,7 +41,7 @@
               </button>
             </div>
           </div>
-          <span class="brand-sub">多站点独立空间 · 自定义尊享播报语 · 原图零落盘寻位</span>
+          <span class="brand-sub">平台空间与工程总控台 · 物业日常门岗/巡检请直接用 /patrol 或 :18791</span>
         </div>
       </div>
 
@@ -71,6 +72,18 @@
           <span>净余 <strong id="statTotalFree" class="accent-green">-</strong>/<span id="statTotalCap">-</span></span>
         </div>
 
+        <button id="headerAlertBellBtn" class="model-pill-btn hidden" type="button" style="border-color:rgba(217,119,6,0.5);background:rgba(217,119,6,0.12);color:#d97706;font-weight:700;" title="查看待处置的违停、跨位停车或占道巡检告警">
+          <span id="headerAlertBellText">🚨 巡检告警 0</span>
+        </button>
+
+        <button id="btnOpenMultiDeviceSim" class="model-pill-btn" type="button" title="一键同屏预览 PC / iPad / 手机竖屏 / 车载横屏 真实效果">
+          <span>📱 多端预览</span>
+        </button>
+
+        <button id="btnOpenShareCard" class="model-pill-btn" type="button" title="生成业主群通知文案、专属免输口令链接与物业巡逻端入口">
+          <span>🔗 业主分享</span>
+        </button>
+
         <button id="btnOpenModelModal" class="model-pill-btn" type="button">
           <span id="modelStatusDot" class="status-dot dot-idle"></span>
           <span id="modelStatusText">配置 Azure 模型</span>
@@ -83,6 +96,15 @@
   </header>
 
   <main class="page-shell">
+    <!-- 新建站点 5 步零指导开荒向导条（全部完成后可一键收起） -->
+    <section id="cpSetupStepperBanner" class="cp-setup-stepper hidden" aria-label="站点快速开通向导">
+      <div>
+        <strong style="font-size:13.5px;">🚀 新站点 5 步极速开通向导</strong>
+        <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">点击任意步骤即可直达对应配置页，零说明书完成上线</div>
+      </div>
+      <div class="cp-stepper-pills" id="cpStepperPills"></div>
+    </section>
+
     <!-- ==================== TAB 1: DRIVER GUIDANCE ==================== -->
     <section id="tab-driver" class="tab-panel active">
       <div class="bento-driver" id="driverBentoGrid">
@@ -233,18 +255,21 @@
               <div id="softLocksList" class="locks-container">暂无在途预占车辆，空位全部开放</div>
             </div>
 
-            <!-- 6. Siri 快捷指令与车载语音端入口 -->
+            <!-- 6. 车主端与物业管家端快捷直达（精简清爽，告别冗余接口代码展示） -->
             <div class="drv-module-box drv-shortcut-module">
-              <div class="drv-module-head">
-                <h3>Siri 与车载快捷指令</h3>
+              <div class="drv-module-head" style="margin-bottom:0;">
+                <h3>多角色轻量化直达入口</h3>
                 <div class="drv-module-links">
                   <a id="drvOpenVoicePortalLink" class="drv-portal-pill" href="http://127.0.0.1:18791" target="_blank" rel="noopener">
-                    打开 :18791 ↗
+                    🚘 语音伴航 :18791 ↗
                   </a>
-                  <button id="btnCopySiri" class="link-btn" type="button">复制链接</button>
+                  <a id="drvOpenPatrolPortalLink" class="drv-portal-pill" href="/patrol" target="_blank" rel="noopener">
+                    🛡️ 物业巡检台 ↗
+                  </a>
+                  <button id="btnCopySiri" class="link-btn hidden" type="button">复制</button>
                 </div>
               </div>
-              <code id="siriEndpointCode" class="drv-endpoint-code">GET /api/recommend/voice?unit_id=3-1&amp;vehicle_type=sedan</code>
+              <code id="siriEndpointCode" class="drv-endpoint-code hidden"></code>
             </div>
           </div>
         </div>
@@ -300,17 +325,41 @@
 
             <div class="map-studio-right">
               <button
+                id="btnUploadSiteMapInlineEdit"
+                class="btn-apple btn-apple-secondary btn-apple-xs"
+                type="button"
+                title="更换或重新上传小区原始平面底图"
+              >
+                🖼️ 换底图
+              </button>
+              <button
+                id="btnToggleMapBackdropEdit"
+                class="btn-apple btn-apple-secondary btn-apple-xs"
+                type="button"
+                title="一键切换右侧画布底图叠显或纯白矢量"
+              >
+                👁️ 底图
+              </button>
+              <button
+                id="btnMapStudioFullscreen"
+                class="btn-apple btn-apple-secondary btn-apple-xs"
+                type="button"
+                title="切换全窗口沉浸式大画布编辑模式（自适应超宽屏与笔记本，快捷键 F）"
+              >
+                ⛶ 沉浸全屏
+              </button>
+              <button
                 id="btnToggleInspectorDrawer"
                 class="btn-apple btn-apple-secondary btn-apple-xs"
                 type="button"
                 title="展开或收起右侧编辑属性侧栏"
               >
-                ◨ 属性侧栏
+                ◨ 属性栏
               </button>
               <button id="btnMapUndo" class="btn-apple btn-apple-secondary btn-apple-xs" type="button" disabled title="撤销 (Ctrl/⌘+Z)">↶ 撤销</button>
               <button id="btnMapRedo" class="btn-apple btn-apple-secondary btn-apple-xs" type="button" disabled title="重做 (Ctrl/⌘+Shift+Z)">↷ 重做</button>
               <button id="btnSaveMapLayout" class="btn-apple btn-apple-primary btn-apple-sm" type="button">保存平面图与路径</button>
-              <button id="btnCancelMapLayout" class="btn-apple btn-apple-ghost btn-apple-sm" type="button">取消</button>
+              <button id="btnCancelMapLayout" class="btn-apple btn-apple-ghost btn-apple-sm" type="button">完成退出</button>
             </div>
           </div>
 
@@ -414,57 +463,66 @@
               <div id="mapInspectorSpots" class="map-studio-inspector">
                 <div class="sidebar-sec">
                   <div class="sidebar-sec-head-row">
-                    <div class="sidebar-sec-title">1. 按组拖放车型（每批独立成组）</div>
-                    <button id="btnToggleSpotPlaceMode" class="place-mode-pill" type="button" title="开启后可在左原图或右态势图上按住拉线动态拖出多辆车，或单击落位新一组（Esc 退出）">
-                      🎯 拉线/点选摆组
+                    <div class="sidebar-sec-title">车位类型（划线分格 / 无划线顺停）</div>
+                    <button id="btnToggleSpotPlaceMode" class="place-mode-pill" type="button" title="开启后直接在图上按住拉线或点击落位（快捷键 Esc 退出）">
+                      🎯 拉线摆位
                     </button>
                   </div>
 
                   <div id="activeGroupWorkflowBar" class="group-workflow-bar">
-                    <span id="nextGroupHintBadge" class="group-workflow-badge">新拖入自动建独立新组，绝不串联旧组</span>
-                    <button id="btnFinishCurrentGroup" class="btn-apple btn-apple-primary btn-apple-xs btn-finish-group" type="button" title="锁定当前这组车并清空选框手柄，准备独立添加下一组车（快捷键 Enter）">
-                      ✓ 完成本组 · 再加一组
+                    <span id="nextGroupHintBadge" class="group-workflow-badge">每拉一线自动独立成组</span>
+                    <button id="btnFinishCurrentGroup" class="btn-apple btn-apple-primary btn-apple-xs btn-finish-group" type="button" title="锁定当前组并准备画下一组（快捷键 Enter）">
+                      ＋ 新建下一组
                     </button>
                   </div>
 
-                  <div id="vehicleModelPalette" class="vehicle-palette-grid" aria-label="拖拽式车辆模型库">
-                    <button type="button" class="vmodel-chip active" draggable="true" data-vmodel="sedan" title="按住直接拖到左原图或右态势图指定位置落位（按所选辆数一次生成独立一组；拖拽中可滚轮增减辆数）">
-                      <span class="vm-title">🚗 标准竖停 V</span>
-                      <small>1.9×3.5m · 按组拖入</small>
+                  <div class="palette-group-caption">有划线标准车位（自动分格）</div>
+                  <div id="vehicleModelPalette" class="vehicle-palette-grid" aria-label="车位类型模板库">
+                    <button type="button" class="vmodel-chip active" draggable="true" data-vmodel="sedan" title="标准垂直划线车位（2.5×5.0m 比例），支持拉线成排或拖入">
+                      <span class="vm-title">▯ 垂直标准位</span>
+                      <small>划线竖停</small>
                     </button>
-                    <button type="button" class="vmodel-chip" draggable="true" data-vmodel="parallel" title="横向侧方顺停位，按住直接拖到指定位置一次生成独立一组">
-                      <span class="vm-title">🚙 横向顺停 H</span>
-                      <small>3.8×1.9m · 按组拖入</small>
+                    <button type="button" class="vmodel-chip" draggable="true" data-vmodel="parallel" title="道路侧方划线顺停位，支持沿路拉线成排">
+                      <span class="vm-title">▭ 侧方顺停位</span>
+                      <small>划线横停</small>
                     </button>
-                    <button type="button" class="vmodel-chip" draggable="true" data-vmodel="suv" title="SUV / MPV 加宽车位模型，按住直接拖到指定位置一次生成独立一组">
-                      <span class="vm-title">🚐 SUV宽体位</span>
-                      <small>2.1×3.7m · 按组拖入</small>
+                    <button type="button" class="vmodel-chip" draggable="true" data-vmodel="suv" title="加宽 SUV / MPV 友好划线车位">
+                      <span class="vm-title">▯+ 宽体大车位</span>
+                      <small>SUV 加宽</small>
                     </button>
-                    <button type="button" class="vmodel-chip" draggable="true" data-vmodel="compact" title="转角紧凑迷你车位（大SUV寻位时自动过滤），按住直接拖到指定位置">
-                      <span class="vm-title">🏎️ 紧凑小车位</span>
-                      <small>1.6×2.9m · 按组拖入</small>
+                    <button type="button" class="vmodel-chip" draggable="true" data-vmodel="angled" title="45° 斜列式快速进出划线车位">
+                      <span class="vm-title">▱ 45° 斜列位</span>
+                      <small>斜向好倒库</small>
                     </button>
-                    <button type="button" class="vmodel-chip vmodel-chip-wide" draggable="true" data-vmodel="angled" title="45° 斜列式快速进出车位，按住直接拖到指定位置一次生成独立一组">
-                      <span class="vm-title">📐 45° 斜列快速进出车位</span>
-                      <small>斜停 45° · 按组拖入</small>
+                    <button type="button" class="vmodel-chip" draggable="true" data-vmodel="compact" title="转角或树旁紧凑小型划线车位（大SUV寻位时自动避开）">
+                      <span class="vm-title">▫ 紧凑小车位</span>
+                      <small>仅限小车</small>
+                    </button>
+                    <button type="button" class="vmodel-chip vmodel-chip-elastic" draggable="true" data-vmodel="elastic" title="小区路边/树下没有画分格白线的顺停长条区：按拉线总长度自动测算可停几辆车">
+                      <span class="vm-title">〰️ 无划线顺停区</span>
+                      <small>路沿弹性带</small>
+                    </button>
+                    <button type="button" class="vmodel-chip vmodel-chip-wide" draggable="true" data-vmodel="nopark" style="border-style:dashed;border-color:rgba(220,38,38,0.4);" title="标注消防通道、单元门口或转角禁停监测区（不计入车位总数，有车违停驻留自动通知物业）">
+                      <span class="vm-title" style="color:#dc2626;">🚫 非停车禁停监测区</span>
+                      <small>违停驻留自动告警物业</small>
                     </button>
                   </div>
 
-                  <div class="spot-count-selector" aria-label="一次拖动摆放的车辆数量">
+                  <div class="spot-count-selector" aria-label="拉线与车位数量模式">
                     <div class="spot-count-head">
-                      <span>一次拖放车辆数（拖入中滚轮可调）</span>
-                      <button id="btnFlipSpotPlaceDir" class="btn-apple btn-apple-secondary btn-apple-xs" type="button" title="摆放预览时翻转车头/延伸方向 (快捷键 R)">⇄ 换向(R)</button>
+                      <span>生成数量方式</span>
+                      <button id="btnFlipSpotPlaceDir" class="btn-apple btn-apple-secondary btn-apple-xs" type="button" title="翻转车头或排布方向 (快捷键 R)">⇄ 换向(R)</button>
                     </div>
-                    <div id="spotCountPills" class="spot-count-pills">
-                      <button type="button" class="spot-count-pill is-auto active" data-count-mode="auto" title="在画布上按住拖拉线段时，根据拖动长度实时自动增减本组车辆数（1→2→3...）">📏拉线定数</button>
-                      <button type="button" class="spot-count-pill" data-count-val="1" title="一次拖入 1 辆车">1</button>
-                      <button type="button" class="spot-count-pill" data-count-val="2" title="一次拖入 2 辆车（独立一组）">2</button>
-                      <button type="button" class="spot-count-pill" data-count-val="3" title="一次拖入 3 辆车（独立一组）">3</button>
-                      <button type="button" class="spot-count-pill" data-count-val="4" title="一次拖入 4 辆车（独立一组）">4</button>
-                      <button type="button" class="spot-count-pill" data-count-val="5" title="一次拖入 5 辆车（独立一组）">5</button>
-                      <button type="button" class="spot-count-pill" data-count-val="6" title="一次拖入 6 辆车（独立一组）">6</button>
-                      <button type="button" class="spot-count-pill" data-count-val="8" title="一次拖入 8 辆车（独立一组）">8</button>
-                      <input type="number" id="spotPlaceCountInput" class="map-mini-input spot-count-num" min="1" max="40" value="1" title="自定义一次拖入/摆放的车辆数量（1~40 辆）" />
+                    <div id="spotCountPills" class="spot-count-mode-bar">
+                      <div class="spot-count-seg">
+                        <button type="button" class="spot-count-pill is-auto active" data-count-mode="auto" title="在图上按住拉线多长，就自动生成对应数量的划线车位或测算顺停容量">📏 拉线定数</button>
+                        <button type="button" class="spot-count-pill" data-count-mode="fixed" title="每次固定生成指定数量的车位">🔢 固定数量</button>
+                      </div>
+                      <div id="spotFixedCountStepper" class="spot-fixed-stepper hidden">
+                        <button type="button" id="btnSpotCountMinus" class="stepper-mini-btn" aria-label="减少数量">−</button>
+                        <input type="number" id="spotPlaceCountInput" class="map-mini-input spot-count-num" min="1" max="40" value="4" title="指定生成的车位数（1~40）" />
+                        <button type="button" id="btnSpotCountPlus" class="stepper-mini-btn" aria-label="增加数量">＋</button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -633,6 +691,7 @@
                         <option value="suv">SUV宽</option>
                         <option value="compact">小车位</option>
                         <option value="angled">45°斜</option>
+                        <option value="elastic">无划线顺停</option>
                       </select>
                     </label>
                     <label class="sidebar-mini-field">
@@ -729,6 +788,13 @@
                     <span>单元代号 / 出入口名称（如 9-2 自动识别为 9号楼2单元）</span>
                     <input type="text" id="mapNodeNameInput" class="map-mini-input" placeholder="如 9-2 或 西门入口" maxlength="24" />
                   </label>
+                  <div class="sidebar-mini-field">
+                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                      <span>📍 地理坐标锚点（选填 · 供访客/骑手定位我在哪）</span>
+                      <button id="btnMapCaptureNodeGps" class="link-btn" type="button" title="站在该大门或单元门口时一键读取手机/电脑当前经纬度">采集当前位置</button>
+                    </div>
+                    <input type="text" id="mapNodeGpsInput" class="map-mini-input" placeholder="纬度, 经度（配 ≥2 处即可解算全院定位）" maxlength="44" />
+                  </div>
                   <div id="mapUnitDoorControls" class="unit-door-studio-box">
                     <div class="unit-door-studio-info">
                       <span>🚪 单元门测距锚点</span>
@@ -823,6 +889,21 @@
               <strong id="govKpiFreeRatio" class="accent-green">--</strong>
               <span id="govKpiGroupsSub" class="kpi-sub">-- 组平面车位</span>
             </div>
+          </div>
+
+          <!-- Phase 3: Split Telemetry ROI & Property Clearance Flywheel Strip -->
+          <div id="govTelemetryFlywheelPanel" style="margin-top:12px;padding:12px 14px;border-radius:14px;background:rgba(15,23,42,0.03);border:0.5px solid rgba(15,23,42,0.08);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+              <div style="font-size:12.5px;font-weight:600;color:#1d1d1f;">
+                📊 独立遥测账本 (<code style="font-size:11px;">telemetry.db</code>)：
+                零付费算力拦截率 <strong id="govTelZeroComputePct" style="color:#059669;">100%</strong> ·
+                Prompt 缓存命中率 <strong id="govTelCacheHitPct">0%</strong> ·
+                累计为业主省时 <strong id="govTelSavedTime">0 小时</strong> ·
+                AI 真实成本 <strong id="govTelCostCny">¥0.0000</strong>
+              </div>
+              <button id="btnRefreshGovTelemetry" type="button" class="btn-apple btn-apple-ghost btn-apple-xs">↻ 刷新治理工单</button>
+            </div>
+            <div id="govTicketsList" style="margin-top:8px;display:flex;flex-direction:column;gap:6px;font-size:12px;color:#515154;"></div>
           </div>
 
           <!-- Unified Segmented View Switcher & Instant Search -->
@@ -932,6 +1013,7 @@
                   <button class="mode-btn calib-menu-item" data-mode="perspective_row" type="button">📐 4点透视连排</button>
                   <button class="mode-btn calib-menu-item" data-mode="irregular_poly" type="button">🔶 异形单车位</button>
                   <button class="mode-btn calib-menu-item" data-mode="elastic_strip" type="button">📏 弹性顺停带</button>
+                  <button class="mode-btn calib-menu-item" id="btnCalibQuickNoPark" data-mode="irregular_poly" type="button">🚫 禁停/消防道监测框</button>
                 </div>
               </details>
             </div>
@@ -1127,6 +1209,9 @@
             <div class="toolbar-controls">
               <label class="apple-check">
                 <input type="checkbox" id="irrCompactOnly" /> 小车位
+              </label>
+              <label class="apple-check" title="勾选后作为非停车区/消防通道监测框（不计入可用车位数，违停超3分钟自动通知物业）">
+                <input type="checkbox" id="irrNoParkingZone" /> 🚫 禁停监测区
               </label>
               <button id="btnFinishIrregular" class="btn-apple btn-apple-primary btn-apple-sm" type="button" disabled>完成绘制</button>
               <button id="btnCancelIrregular" class="btn-apple btn-apple-ghost btn-apple-sm" type="button">重绘</button>
@@ -1439,21 +1524,21 @@
         <div class="bento-card cam-hub-hero-card">
           <div class="cam-hub-head">
             <div>
-              <span class="eyebrow">主流安防与家用 IPC 全协议接入 · 原图零落盘 · 平面图车位带一对一绑定</span>
-              <h2>摄像头接入管理与车位绑定中心</h2>
+              <span class="eyebrow">标准流媒体与低功耗推送协议 · 10~20s 俯拍自动巡检 · 原图零落盘</span>
+              <h2>摄像头接入与车位绑定</h2>
               <p class="muted-p cam-hub-sub">
-                原生兼容海康威视、大华、萤石、乐橙、TP-LINK 普联、宇视、华为好望、小米/米家网关、Reolink、海雀/乔安、天地伟业、Axis、博世、韩华、ONVIF 通用、4G 太阳能抓拍机与本机 USB 采集卡。所有拉流与抓拍均在内存中瞬时解码裁切并销毁。
+                凡支持标准 <code>RTSP / ONVIF / HTTP 抓拍</code> 或 <code>FTP / HTTP 定时推送</code> 协议的摄像机与 NVR 均可直接接入，内存瞬时识位即焚。
               </p>
             </div>
             <div class="cam-hub-cta">
               <button id="btnCamHubDiscoverToggle" class="btn-apple btn-apple-tinted btn-apple-sm" type="button">
-                📡 局域网扫描发现
+                📡 局域网扫描
               </button>
               <button id="btnCamHubPullAll" class="btn-apple btn-apple-secondary btn-apple-sm" type="button" title="立即对全部已启用主动拉流的摄像头执行一次抓拍与车位识别">
-                🔄 一键巡检拉帧
+                🔄 立即巡检拉帧
               </button>
               <button id="btnCamHubAddCamera" class="btn-apple btn-apple-primary btn-apple-sm" type="button">
-                ＋ 接入主流摄像头
+                ＋ 接入摄像头
               </button>
             </div>
           </div>
@@ -1461,33 +1546,29 @@
           <!-- 4 Apple Bento KPI Tiles -->
           <div class="cam-hub-kpi-grid">
             <button type="button" class="cam-hub-kpi is-active" data-cam-filter="all">
-              <span class="kpi-label">已登记摄像头总数</span>
+              <span class="kpi-label">已登记机位</span>
               <strong id="camKpiTotal">0</strong>
-              <span id="camKpiTotalSub" class="kpi-sub">覆盖主流安防与 IPC 协议</span>
+              <span id="camKpiTotalSub" class="kpi-sub">标准协议即插即用</span>
             </button>
             <button type="button" class="cam-hub-kpi" data-cam-filter="pull">
-              <span class="kpi-label">主动拉流在线 / 轮询中</span>
+              <span class="kpi-label">主动轮询在线</span>
               <strong id="camKpiPullOnline" class="accent-blue">0</strong>
-              <span id="camKpiPullSub" class="kpi-sub">RTSP · ONVIF · HTTP 抓拍 · HLS</span>
+              <span id="camKpiPullSub" class="kpi-sub">RTSP · ONVIF · HTTP</span>
             </button>
             <button type="button" class="cam-hub-kpi" data-cam-filter="bound">
-              <span class="kpi-label">已绑定平面图车位带</span>
+              <span class="kpi-label">已绑平面图车位带</span>
               <strong id="camKpiBound" class="accent-green">0</strong>
-              <span id="camKpiBoundSub" class="kpi-sub">实时驱动寻位播报与净余统计</span>
+              <span id="camKpiBoundSub" class="kpi-sub">实时驱动寻位与三色巡检</span>
             </button>
             <button type="button" class="cam-hub-kpi" data-cam-filter="unbound">
-              <span class="kpi-label">待绑定车位组 / 待接入</span>
+              <span class="kpi-label">待绑定车位带</span>
               <strong id="camKpiUnbound" class="accent-amber">0</strong>
-              <span id="camKpiUnboundSub" class="kpi-sub">点击卡片一键绑定平面图车位</span>
+              <span id="camKpiUnboundSub" class="kpi-sub">一键关联平面图车位</span>
             </button>
           </div>
 
-          <!-- Supported Mainstream Brands Quick-Create Ribbon -->
-          <div class="cam-brand-showcase">
-            <div class="cam-brand-showcase-head">
-              <span class="cam-brand-showcase-title">点选品牌一键带入标准 RTSP / ISAPI / CGI / ONVIF 接入模板：</span>
-              <span class="cam-brand-showcase-note">支持 NVR 多通道接入、Digest 摘要认证与 4G 太阳能低功耗定时 FTP/HTTP 推送</span>
-            </div>
+          <!-- Preserved hidden hook for preset quick-create compatibility (brand list kept inside modal only) -->
+          <div class="cam-brand-showcase hidden" aria-hidden="true">
             <div id="camHubVendorStrip" class="cam-vendor-strip"></div>
           </div>
 
@@ -1521,26 +1602,32 @@
           <!-- Unbound Floor-Plan Spot Groups Quick-Bind Strip -->
           <div id="camHubUnboundGroupsStrip" class="cam-unbound-groups-strip hidden"></div>
 
-          <!-- Toolbar: Segmented Filter + Search -->
+          <!-- Toolbar: Segmented Filter + View Mode Switcher + Search -->
           <div class="cam-hub-toolbar">
             <div class="gov-view-seg" role="tablist" aria-label="摄像头筛选">
-              <button type="button" class="cam-filter-btn active" data-cam-filter="all">全部机位</button>
-              <button type="button" class="cam-filter-btn" data-cam-filter="bound">已绑平面图</button>
-              <button type="button" class="cam-filter-btn" data-cam-filter="unbound">待绑车位组</button>
+              <button type="button" class="cam-filter-btn active" data-cam-filter="all">全部</button>
+              <button type="button" class="cam-filter-btn" data-cam-filter="bound">已绑车位</button>
+              <button type="button" class="cam-filter-btn" data-cam-filter="unbound">待绑定</button>
               <button type="button" class="cam-filter-btn" data-cam-filter="pull">主动拉流</button>
-              <button type="button" class="cam-filter-btn" data-cam-filter="push">被动推送 (FTP/HTTP)</button>
+              <button type="button" class="cam-filter-btn" data-cam-filter="push">被动推送</button>
             </div>
-            <div class="gov-search-box">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.5"/>
-                <path d="M10.7 10.7L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-              </svg>
-              <input
-                type="search"
-                id="camHubSearchInput"
-                placeholder="搜索品牌、机位名称、IP、协议、组编码(如 5LV7)…"
-                autocomplete="off"
-              />
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div class="gov-view-seg" id="camHubViewModeSeg" role="group" aria-label="卡片展示视图">
+                <button type="button" class="cam-view-mode-btn active" data-cam-view="visual">🖼️ 视觉卡片</button>
+                <button type="button" class="cam-view-mode-btn" data-cam-view="compact">☰ 清爽列表</button>
+              </div>
+              <div class="gov-search-box">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.5"/>
+                  <path d="M10.7 10.7L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                </svg>
+                <input
+                  type="search"
+                  id="camHubSearchInput"
+                  placeholder="搜索机位名称、协议、车位组…"
+                  autocomplete="off"
+                />
+              </div>
             </div>
           </div>
         </div>
@@ -1556,21 +1643,24 @@
         <div class="bento-card gov-hero-card ads-hero-card">
           <div class="gov-hero-top">
             <div>
-              <span class="eyebrow">双端差异化版面 · 4D 场景精准触发 · IAB 防刷去重 · 合作商透明对账单</span>
-              <h2>社区车主服务与广告运营中心</h2>
+              <span class="eyebrow">零弹窗克制触达 · 物业急事置顶 · 满位周边错峰救急 · 顺路商户阳光补贴</span>
+              <h2>社区车主服务与惠民运营中心</h2>
               <p class="gov-hero-sub">
-                统一编排 <code>:18790</code> 视觉寻位页、<code>:18791</code> 车主生活橱窗、Siri/小艺快捷指令执行后版面（含平面图 HUD、文字卡与首遍语音冠名），覆盖 CPT/CPM/CPC/CPA/CPS 全合作结算模式。
+                以车主真实场景心理为核心：平时<strong>物业便民广播免费置顶</strong>、晚高峰满位时<strong>周边临停错峰救急导引</strong>、顺路提供<strong>洗车/超充/保养业主专享核销礼遇</strong>，反哺社区智慧寻位算力运维。
               </p>
             </div>
             <div class="gov-hero-cta">
-              <button id="btnAdsSeedDemos" class="btn-apple btn-apple-secondary btn-apple-sm" type="button" title="一键载入洗车CPS券、新能源快充、满位周边地库、晚市生鲜4个典型样板">
-                ✨ 载入行业样板
+              <button id="btnAdsSeedDemos" class="btn-apple btn-apple-secondary btn-apple-sm" type="button" title="一键载入洗车业主价、新能源超充、满位周边地库救急、晚市生鲜4个社区惠民样板">
+                ✨ 载入社区惠民样板
+              </button>
+              <button id="btnAdsPublicLedgerCopy" class="btn-apple btn-apple-tinted btn-apple-sm" type="button" title="一键生成面向业主群的阳光补贴公示文案，提升邻里信任度">
+                📊 生成阳光补贴公示
               </button>
               <button id="btnAdsExportCsv" class="btn-apple btn-apple-secondary btn-apple-sm" type="button">
-                📥 导出对账 CSV
+                📥 导出对账单
               </button>
               <button id="btnAdsCreateCampaign" class="btn-apple btn-apple-primary btn-apple-sm" type="button">
-                ＋ 新建推广计划
+                ＋ 新建服务/惠民计划
               </button>
             </div>
           </div>
@@ -1779,8 +1869,11 @@
           </label>
           <div class="key-input-group">
             <input
-              type="password"
+              type="text"
               id="vlmApiKey"
+              style="-webkit-text-security:disc;"
+              autocomplete="off"
+              spellcheck="false"
               placeholder="粘贴 Azure AI Foundry 密钥（留空保存则保留现有密钥）"
             />
             <button id="btnToggleKeyVis" class="btn-apple btn-apple-ghost btn-apple-sm" type="button">显示</button>
@@ -1830,7 +1923,7 @@
               <label for="vgCfgAccessToken">
                 共享访问口令 <span id="vgTokenSavedPill" class="saved-key-pill"></span>
               </label>
-              <input type="password" id="vgCfgAccessToken" placeholder="如 xiaoqu888（留空保持原状态）" />
+              <input type="text" id="vgCfgAccessToken" style="-webkit-text-security:disc;" autocomplete="off" spellcheck="false" placeholder="如 xiaoqu888（留空保持原状态）" />
             </div>
             <div class="field">
               <label for="vgCfgDefaultUnit">未指定时默认单元门</label>
@@ -1862,6 +1955,31 @@
               <label for="vgCfgIcloudShortcutUrl">iCloud 快捷指令分享链接（可选 · Linux/Docker 免签分发）</label>
               <input type="url" id="vgCfgIcloudShortcutUrl" placeholder="https://www.icloud.com/shortcuts/xxxx（Mac 本机已自动签名，可留空）" />
             </div>
+          </div>
+
+          <div class="field-grid-2" style="margin-top:8px;">
+            <div class="field">
+              <label for="vgCfgAsrMode">🎤 语音提问听写策略（本地 + 云端混合）</label>
+              <select id="vgCfgAsrMode">
+                <option value="hybrid" selected>混合双擎（本地极速优先 + 微信/弱网自动切 gpt-4o-transcribe）</option>
+                <option value="cloud">云端高准优先（全程调用 gpt-4o-transcribe，方言/地库降噪更准）</option>
+                <option value="browser">纯浏览器本地听写（零云端算力消耗）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="vgCfgAsrModel">云端语音转写模型 / Deployment 名称</label>
+              <input type="text" id="vgCfgAsrModel" value="gpt-4o-transcribe" placeholder="gpt-4o-transcribe 或 gpt-4o-mini-transcribe" />
+            </div>
+          </div>
+
+          <div class="field" style="margin-top:6px;">
+            <label for="vlmBackupEndpointUrl">⚡ 容灾备用模型节点 Base URL（选填 · 主节点 429/超时 0ms 自动切流，支持本地 Ollama）</label>
+            <input type="url" id="vlmBackupEndpointUrl" placeholder="例如 http://127.0.0.1:11434/v1 或备用 Azure Foundry / OpenAI 节点" />
+          </div>
+
+          <div class="field" style="margin-top:6px;">
+            <label for="cfgPropertyWebhookUrl">📢 物业违停与占道巡检通知 Webhook（选填 · 支持企业微信 / 钉钉 / 飞书群机器人自动推送）</label>
+            <input type="url" id="cfgPropertyWebhookUrl" placeholder="例如 https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..." />
           </div>
 
           <div class="options-row" style="margin-top:8px;flex-direction:column;align-items:flex-start;gap:6px;">
@@ -2250,7 +2368,7 @@
                   密码 / 验证码 <span id="camCfgPwdSavedPill" class="saved-key-pill hidden">已加密保存</span>
                 </label>
                 <div class="key-input-group">
-                  <input type="password" id="camCfgPasswordInput" placeholder="相机密码或机身6位验证码" autocomplete="new-password" />
+                  <input type="text" id="camCfgPasswordInput" style="-webkit-text-security:disc;" placeholder="相机密码或机身6位验证码" autocomplete="off" spellcheck="false" />
                   <button id="btnToggleCamPwdVis" class="btn-apple btn-apple-ghost btn-apple-xs" type="button">显示</button>
                 </div>
               </div>
@@ -2427,7 +2545,24 @@
 
           <div class="field-grid-2">
             <div class="field">
-              <label for="camCfgBindGroupSelect">绑定 2F 态势平面图车位组（强烈推荐）</label>
+              <label for="camCfgRoleSelect">机位职能角色（门岗相机 vs 院内俯拍车位机）</label>
+              <select id="camCfgRoleSelect">
+                <option value="yard_stall" selected>🅿️ 院内车位俯拍/巡检机（默认 · 不出现在门岗识牌列表）</option>
+                <option value="gate_entry">🚧 门岗入口识牌机（供门岗一键调用抓拍核验放行）</option>
+                <option value="both">🔄 门岗入口 + 顺带车位巡检</option>
+              </select>
+            </div>
+            <div class="field" id="camCfgEntryGateWrap">
+              <label for="camCfgEntryGateSelect">所属大门入口（多入口岗亭精准匹配）</label>
+              <select id="camCfgEntryGateSelect">
+                <option value="">自动 / 通用入口</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field-grid-2">
+            <div class="field">
+              <label for="camCfgBindGroupSelect">绑定 2F 态势平面图车位组（院内车位机推荐）</label>
               <select id="camCfgBindGroupSelect"></select>
               <span class="field-caption">选择平面图上「待绑定」或已有车位带（如 <code>5BV7</code>、<code>10BH2</code>），自动继承车位数与片区。</span>
             </div>
@@ -2612,29 +2747,45 @@
               <label for="wsAccessTokenInput">
                 业主/员工查看与播报口令 <span id="wsViewerTokPill" class="saved-key-pill"></span>
               </label>
-              <input type="password" id="wsAccessTokenInput" placeholder="留空不修改（新空间留空则免口令）" autocomplete="off" />
+              <input type="text" id="wsAccessTokenInput" style="-webkit-text-security:disc;" placeholder="留空不修改（新空间留空则免口令）" autocomplete="off" spellcheck="false" />
             </div>
             <div class="field">
               <label for="wsAdminTokenInput">
                 物业站点管理口令（选填） <span id="wsAdminTokPill" class="saved-key-pill"></span>
               </label>
-              <input type="password" id="wsAdminTokenInput" placeholder="可选独立后台管理口令" autocomplete="off" />
+              <input type="text" id="wsAdminTokenInput" style="-webkit-text-security:disc;" placeholder="可选独立后台管理口令" autocomplete="off" spellcheck="false" />
             </div>
             <div class="field">
-              <label for="wsArrivalPlaceInput">到达自动播报地标（选填）</label>
+              <label for="wsArrivalPlaceInput">到达自动播报大门地标（选填）</label>
               <input type="text" id="wsArrivalPlaceInput" placeholder="如：阳光花园东门 / 万科中心南门" />
+            </div>
+            <div class="field">
+              <label for="wsArrivalCoordsInput">大门经纬度（供 Web 车载近门250m自动播报，选填）</label>
+              <input type="text" id="wsArrivalCoordsInput" placeholder="格式：纬度, 经度（如 30.5812, 114.3055）" />
             </div>
           </div>
 
-          <div class="options-row" style="margin-top:6px;gap:16px;">
-            <label class="apple-check">
-              <input type="checkbox" id="wsClearAccessTokenChk" />
-              清空业主/员工查看口令
-            </label>
-            <label class="apple-check">
-              <input type="checkbox" id="wsClearAdminTokenChk" />
-              清空物业管理口令
-            </label>
+          <div class="field-grid-2" style="margin-top:6px;">
+            <div class="field">
+              <label for="wsPatrolTokenInput">
+                🛡️ 一线保安巡逻端专属口令（选填 · 仅限清障与发应急通知） <span id="wsPatrolTokPill" class="saved-key-pill"></span>
+              </label>
+              <input type="text" id="wsPatrolTokenInput" style="-webkit-text-security:disc;" placeholder="留空不修改（保安扫码访问 /patrol 即可极简清障）" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="options-row" style="margin-top:22px;gap:14px;flex-wrap:wrap;">
+              <label class="apple-check">
+                <input type="checkbox" id="wsClearAccessTokenChk" />
+                清空业主口令
+              </label>
+              <label class="apple-check">
+                <input type="checkbox" id="wsClearPatrolTokenChk" />
+                清空巡逻口令
+              </label>
+              <label class="apple-check">
+                <input type="checkbox" id="wsClearAdminTokenChk" />
+                清空管理口令
+              </label>
+            </div>
           </div>
 
           <div id="wsExclusiveLinksBox" class="ws-links-bar">
@@ -2788,26 +2939,26 @@
                   <select id="adFormCategory"></select>
                 </div>
                 <div class="field">
-                  <label for="adFormBilling">对账计费模式</label>
+                  <label for="adFormBilling">合作与补贴方式</label>
                   <select id="adFormBilling">
-                    <option value="CPS">🎟️ CPS 按到店核销分润</option>
-                    <option value="CPT">📅 CPT 按天/包月买断</option>
-                    <option value="CPM">👁️ CPM 按千次有效触达</option>
-                    <option value="CPC">👆 CPC 按去重有效点击</option>
-                    <option value="CPA">📞 CPA 按留资/拨号线索</option>
-                    <option value="PUBLIC">📢 物业免费公益通知</option>
+                    <option value="CPS">🎟️ 到店输码核销分成（零风险推荐）</option>
+                    <option value="CPT">📅 社区固定展位包月赞助</option>
+                    <option value="CPA">📞 车主预约留资/咨询补贴</option>
+                    <option value="CPC">🧭 顺路导航/有效点击补贴</option>
+                    <option value="CPM">👁️ 千次业主触达展示</option>
+                    <option value="PUBLIC">📢 物业便民急事通知（免费公益）</option>
                   </select>
                 </div>
                 <div class="field">
-                  <label for="adFormUnitPrice" id="adFormUnitPriceLabel">结算单价 (¥)</label>
+                  <label for="adFormUnitPrice" id="adFormUnitPriceLabel">单次补贴/包月价 (¥)</label>
                   <input type="number" id="adFormUnitPrice" value="5" min="0" step="0.1" />
                 </div>
                 <div class="field">
-                  <label for="adFormTier">瀑布流优先级</label>
+                  <label for="adFormTier">展示场景层级</label>
                   <select id="adFormTier">
-                    <option value="1">Tier 1 · 紧急/置顶优先</option>
-                    <option value="2" selected>Tier 2 · 周边合作直客</option>
-                    <option value="3">Tier 3 · 联盟余量兜底</option>
+                    <option value="1">置顶优先 · 物业急事 / 满位救急</option>
+                    <option value="2" selected>顺路精选 · 周边品质合作商户</option>
+                    <option value="3">闲时惠民 · 社区生活补充权益</option>
                   </select>
                 </div>
               </div>
@@ -2999,6 +3150,69 @@
       <div class="sheet-footer">
         <button id="btnCancelAdCampaignModal" class="btn-apple btn-apple-ghost" type="button">取消</button>
         <button id="btnSaveAdCampaignModal" class="btn-apple btn-apple-primary" type="button">保存并发布推广计划</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MULTI-DEVICE WYSIWYG SIMULATOR MODAL ==================== -->
+  <div id="multiDeviceSimModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="multiSimTitle">
+    <div id="multiDeviceSimBackdrop" class="modal-backdrop"></div>
+    <div class="modal-sheet cp-sim-modal-sheet">
+      <div class="sheet-header">
+        <div>
+          <span class="eyebrow">等比自适应完整同屏 · 多终端响应式与车载伴航真机验证</span>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <h2 id="multiSimTitle">多设备端完整预览器</h2>
+            <span id="simZoomInfoPill" class="badge-pill">390×844 · 自适应完整显示</span>
+          </div>
+        </div>
+        <button id="btnCloseMultiDeviceSim" class="icon-close-btn" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet-body cp-sim-sheet-body">
+        <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;">
+          <div class="segmented-nav" id="simSurfaceTabs">
+            <button type="button" class="tab-btn active" data-sim-surface="18790">🗺️ :18790 全屏大图</button>
+            <button type="button" class="tab-btn" data-sim-surface="18791">🚘 :18791 语音伴航与通行</button>
+            <button type="button" class="tab-btn" data-sim-surface="patrol">🛡️ /patrol 物业巡检台</button>
+          </div>
+          <div class="segmented-nav" id="simDeviceTabs">
+            <button type="button" class="tab-btn active" data-w="390" data-h="844">📱 手机竖屏</button>
+            <button type="button" class="tab-btn" data-w="844" data-h="390">🚗 车载横屏</button>
+            <button type="button" class="tab-btn" data-w="820" data-h="1080">📲 iPad 平板</button>
+            <button type="button" class="tab-btn" data-w="1280" data-h="800">💻 PC 宽屏</button>
+          </div>
+        </div>
+        <div class="cp-sim-frame-wrap" id="simViewportStage">
+          <div id="simScaleBox" class="cp-sim-scale-box">
+            <div id="simDeviceBezel" class="cp-sim-device-bezel" style="width:390px;height:844px;">
+              <iframe id="simPreviewIframe" title="多终端实时预览" src="about:blank"></iframe>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== RESIDENT & PATROL SHARE CARD MODAL ==================== -->
+  <div id="residentShareModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="shareCardTitle">
+    <div id="residentShareBackdrop" class="modal-backdrop"></div>
+    <div class="modal-sheet" style="max-width:640px;">
+      <div class="sheet-header">
+        <div>
+          <span class="eyebrow">零指导开箱即用 · 微信业主群公告与保安巡检入口</span>
+          <h2 id="shareCardTitle">一键生成业主群分享文案与多角色入口</h2>
+        </div>
+        <button id="btnCloseShareCard" class="icon-close-btn" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet-body" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="inset-group">
+          <h3 style="margin:0 0 6px;font-size:14px;">📢 业主微信群直接转发文案（已自动拼好当前站点地址）</h3>
+          <textarea id="shareGroupCopyText" rows="6" style="width:100%;border-radius:12px;padding:10px 12px;border:1px solid var(--hairline-strong);background:var(--surface-subtle);color:var(--text-primary);font-size:13px;line-height:1.55;"></textarea>
+          <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
+            <button type="button" id="btnCopyShareNotice" class="btn-apple btn-apple-primary btn-apple-sm">📋 一键复制群公告</button>
+            <a id="shareOpenPatrolLink" href="/patrol" target="_blank" rel="noopener" class="btn-apple btn-apple-tinted btn-apple-sm">🛡️ 打开物业保安手机巡检台 ↗</a>
+          </div>
+        </div>
       </div>
     </div>
   </div>

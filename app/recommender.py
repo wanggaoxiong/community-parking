@@ -72,6 +72,24 @@ class ParkingRecommender:
         with self._lock:
             self._soft_locks.clear()
 
+    def reconcile_locks(self) -> int:
+        """Purge any in-transit soft locks referencing deleted/renamed zones or spot_groups."""
+        valid_zones = {str(z.get("zone_id") or "") for z in (self.db.list_zones() or [])}
+        valid_groups = {
+            str(s.get("group_code") or "")
+            for s in (self.db.list_spots() or [])
+            if str(s.get("group_code") or "").strip()
+        }
+        with self._lock:
+            before = len(self._soft_locks)
+            self._soft_locks = [
+                lk
+                for lk in self._soft_locks
+                if str(lk.get("zone_id") or "") in valid_zones
+                and (not str(lk.get("group_code") or "").strip() or str(lk.get("group_code")) in valid_groups)
+            ]
+            return before - len(self._soft_locks)
+
     def get_zone_summaries(
         self, vehicle_type: str = "sedan", now: Optional[float] = None
     ) -> List[Dict[str, Any]]:
@@ -132,13 +150,14 @@ class ParkingRecommender:
 
             enriched_zone_spots: List[Dict[str, Any]] = []
             for sp in z_spots:
-                cap = int(sp["capacity"])
+                is_no_park_zone = str(sp.get("spot_type") or "") == "no_parking_zone"
+                cap = 0 if is_no_park_zone else int(sp["capacity"])
                 sp_tags = list(sp.get("tags") or [])
                 sp_tag_meta = dict(sp.get("tag_meta") or {})
-                is_ev_spot = "ev_charging" in sp_tags
-                is_rentable_spot = "rentable" in sp_tags
-                is_private_spot = "private" in sp_tags
-                private_reserved = is_spot_privately_reserved(sp_tags, sp_tag_meta)
+                is_ev_spot = (not is_no_park_zone) and ("ev_charging" in sp_tags)
+                is_rentable_spot = (not is_no_park_zone) and ("rentable" in sp_tags)
+                is_private_spot = (not is_no_park_zone) and ("private" in sp_tags)
+                private_reserved = is_no_park_zone or is_spot_privately_reserved(sp_tags, sp_tag_meta)
                 if is_ev_spot:
                     ev_total += cap
                 if is_rentable_spot:
@@ -303,6 +322,7 @@ class ParkingRecommender:
                         "occupied_units": eff_occ_u,
                         "total_meters": sp["total_meters"],
                         "last_reason": sp["last_reason"],
+                        "last_seen_at": sp.get("last_seen_at"),
                         "is_calibrated": is_spot_calibrated,
                         "tags": sp_tags,
                         "tag_meta": sp_tag_meta,
@@ -334,12 +354,15 @@ class ParkingRecommender:
             is_calibrated_zone = calibrated_spot_count > 0 or any(
                 bool(c.get("has_template")) for c in z_cams
             )
+            seen_vals = [float(s["last_seen_at"]) for s in enriched_zone_spots if s.get("last_seen_at")]
+            freshest_age_sec = max(0, int(round(ts - max(seen_vals)))) if seen_vals else None
 
             summaries.append(
                 {
                     **z,
                     "is_calibrated": is_calibrated_zone,
                     "any_system_calibrated": any_real_calibrated,
+                    "freshest_seen_age_sec": freshest_age_sec,
                     "cameras": [
                         {
                             "camera_id": c["camera_id"],
@@ -609,7 +632,7 @@ class ParkingRecommender:
             total_cap = sum(
                 int(s.get("capacity") or 1)
                 for s in g_spots
-                if not bool(s.get("is_private_reserved"))
+                if not bool(s.get("is_private_reserved")) and str(s.get("spot_type") or "") != "no_parking_zone"
             )
             raw_free_grp = 0
             clean_free = 0
@@ -623,6 +646,8 @@ class ParkingRecommender:
             unk_cnt = 0
             pend_cnt = 0
             for s in g_spots:
+                if str(s.get("spot_type") or "") == "no_parking_zone":
+                    continue
                 if s.get("is_ev"):
                     ev_total_grp += int(s.get("capacity") or 1)
                 if s.get("is_rentable"):
@@ -711,6 +736,11 @@ class ParkingRecommender:
                     "blocked": blk_cnt,
                     "unknown": unk_cnt,
                     "pending_confirming": pend_cnt,
+                    "freshest_seen_age_sec": (
+                        max(0, int(round(time.time() - max(float(s["last_seen_at"]) for s in g_spots if s.get("last_seen_at")))))
+                        if any(s.get("last_seen_at") for s in g_spots)
+                        else None
+                    ),
                     "door_distances": door_distances,
                     "selected_door_walk": selected_walk,
                     "spots": g_spots,
@@ -1055,6 +1085,8 @@ class ParkingRecommender:
         entry_gate_id: Optional[str] = None,
         tag_filter: Optional[str] = None,
         now: Optional[float] = None,
+        lock_owner_key: str = "",
+        exclude_groups: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         ts = now if now is not None else time.time()
         cfg = config_manager.get()
@@ -1485,25 +1517,45 @@ class ParkingRecommender:
                 "all_candidates": [],
             }
 
+        excluded_set = {str(g).strip() for g in (exclude_groups or []) if str(g).strip()}
+        if excluded_set and len(candidates) > 1:
+            filtered_cands = [
+                c for c in candidates
+                if c.get("group_code") not in excluded_set and c.get("zone_id") not in excluded_set
+            ]
+            if filtered_cands:
+                candidates = filtered_cands
+
         primary = candidates[0]
         backup = candidates[1] if len(candidates) > 1 else None
 
         lock_created = None
         if acquire_lock and ttl > 0:
-            lock_created = {
-                "lock_id": uuid.uuid4().hex[:8],
-                "zone_id": primary["zone_id"],
-                "group_code": primary.get("group_code", ""),
-                "zone_name": primary["zone_name"],
-                "driver_tag": driver_tag,
-                "unit_id": unit_info["unit_id"],
-                "created_at": ts,
-                "expires_at": ts + ttl,
-            }
+            clean_owner = str(lock_owner_key or "").strip()[:80]
             with self._lock:
                 self._purge_expired(ts)
+                if clean_owner:
+                    self._soft_locks = [
+                        lk for lk in self._soft_locks if lk.get("owner_key") != clean_owner
+                    ]
+                lock_created = {
+                    "lock_id": uuid.uuid4().hex[:8],
+                    "owner_key": clean_owner,
+                    "zone_id": primary["zone_id"],
+                    "group_code": primary.get("group_code", ""),
+                    "zone_name": primary["zone_name"],
+                    "driver_tag": driver_tag,
+                    "unit_id": unit_info["unit_id"],
+                    "created_at": ts,
+                    "expires_at": ts + ttl,
+                }
                 if len(self._soft_locks) >= MAX_SOFT_LOCKS:
-                    del self._soft_locks[: len(self._soft_locks) - MAX_SOFT_LOCKS + 1]
+                    # Prefer evicting oldest unkeyed lock before touching keyed driver locks
+                    unkeyed_idx = next(
+                        (idx for idx, lk in enumerate(self._soft_locks) if not lk.get("owner_key")),
+                        0,
+                    )
+                    del self._soft_locks[unkeyed_idx]
                 self._soft_locks.append(lock_created)
             primary["effective_free_after_lock"] = max(0, primary["effective_free"] - 1)
 

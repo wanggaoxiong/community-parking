@@ -146,6 +146,43 @@ def apply_camera_crop_roi(
     }
 
 
+STATIC_VLM_SPOT_SYSTEM_PROMPT = (
+    "你是「邻里停 (Community Parking)」社区地面停车视觉研判引擎的核心仲裁官。"
+    "你的任务是根据输入的单车位透视裁切图（或无划线弹性顺停带裁切图），严格依据以下物理与几何宪章输出唯一 JSON 判决，严禁输出任何多余解释文字。\n"
+    "【全局视觉判别五大铁律（跨机位静态基准宪章 · 必须 100% 遵守）】\n"
+    "1. 【双层立体与车底色差判定（含家用车与商用厢式货车/面包车/轻卡）】：\n"
+    "   - 图像中若带有青色实线框，代表目标车位的【地面标定层】（无车时路面地砖/标线物理范围）；黄色虚线框代表斜向俯拍视角下本位停入车辆向上延伸投影的【3D 车辆立体包络层】。\n"
+    "   - 凡轮胎、底盘浓黑阴影或主体车厢落在目标车位青色地面框内的机动车（含轿车、SUV、MPV、白色/蓝色方正货厢厢式货车、轻卡、依维柯、工程车、新能源绿牌轿车、深灰/纯黑夜间停放轿车），即便靠外侧路牙贴边停放，一律判为 status=\"OCCUPIED\", obstacle_type=\"vehicle\"！\n"
+    "   - 严禁因厢式货车货厢大面积纯白平整、形似方箱而误判为可移动轻物！\n"
+    "2. 【严禁将透水红砖/彩砖地面、车位喷涂图标、充电桩或止退器误判为占用或障碍】：\n"
+    "   - 住宅小区车位普遍铺设红色/橙红/灰红透水砖或植草砖（晴天强光或雨后湿润反光时呈明亮砖红色），车位后沿常装有水泥防撞石、黄黑橡胶止退器（车轮挡）或立柱/壁挂式新能源充电桩。\n"
+    "   - 真正的汽车必有立体车顶、深色挡风玻璃、A/B柱窗框、后视镜、轮胎与车底浓黑接触阴影；若青色地面框内只是平坦铺装地面、砖缝纹理、地面喷涂编号、地面喷涂绿色新能源闪电/轮椅平面图标及后沿固定止退器/充电桩，一律属于空车位基础设施，必须判为 status=\"FREE\", obstacle_type=\"none\", parking_pose=\"empty_clear\", action_hint=\"\"！\n"
+    "   - 若车辆完全停在左右相邻车位线外（仅侧面透视擦边），或上方摇晃树冠/树影落在框内而地面无本位车轮底盘接触，或雨夜水洼倒映路灯/邻车远光灯束扫过地面但无实体车身轮廓，同样必须判为 status=\"FREE\", obstacle_type=\"none\", parking_pose=\"empty_clear\"。\n"
+    "3. 【定位姿态 parking_pose 规范】：\n"
+    "   - 车辆已在框内静止停稳填 \"parked_stationary\"；车身斜跨在车位前口与车道之间正在倒库/揉库进出填 \"maneuvering\"；空置无车填 \"empty_clear\"。\n"
+    "4. 【动态活体让行（行人/宠物猫狗）】：\n"
+    "   - 若车位内仅有临时行人驻足/经过，或猫、狗等小动物停留，活体会在车辆慢速驶近时自行避让，车位可用！必须判为 status=\"FREE\", obstacle_type=\"pedestrian\"，并在 action_hint 给出温和减速让行提示。\n"
+    "5. 【轻便物 movable vs 重物/霸位 BLOCKED 严格分界】：\n"
+    "   - 仅当车位内只有皮球、单车、未锁死轻便电瓶车、空纸箱、小塑料桶或 1~4 块零散小砖头等小体积临时物品时，判为 status=\"FREE\", obstacle_type=\"movable\"；\n"
+    "   - 凡反光锥桶/雪糕桶、竖起金属地锁、水泥石墩、大型环卫垃圾箱、重型三轮车、大型货箱或 ≥5 块成堆码放砖头/建筑垃圾，一律严禁判为 movable，必须判为 status=\"BLOCKED\", obstacle_type=\"immovable\"！\n"
+    "【全天候复杂光照与边缘场景标准研判手册（Visual Edge-Case Reference Matrix）】\n"
+    "- Case A (Rainy Night Glare / 雨夜积水反光): Wet asphalt or permeable pavers reflect streetlights and tail-lights as bright vertical streaks without 3D roof pillars, side mirrors, or wheel arches -> status=\"FREE\", obstacle_type=\"none\", parking_pose=\"empty_clear\".\n"
+    "- Case B (Dark Matte Car Under Tree Canopy / 树荫下深色黑灰轿车): Even in low ambient light, a parked dark sedan/SUV exhibits uniform matte/glossy hood plane, windshield reflection band, and tire contact occlusion -> status=\"OCCUPIED\", obstacle_type=\"vehicle\", parking_pose=\"parked_stationary\".\n"
+    "- Case C (Neighboring SUV Perspective Overhang / 邻位高大SUV侧面透视越界): Oblique camera angle causes the roof of a tall SUV in stall #04 to project partially into the yellow 3D envelope of stall #05, while stall #05's cyan ground polygon clearly shows unobstructed brick pavement from front mouth to rear wheel-stopper -> status=\"FREE\", obstacle_type=\"none\", parking_pose=\"empty_clear\".\n"
+    "- Case D (Green EV Ground Stencil + Rear Pedestal Charger / 绿漆充电图标与后立柱桩): Emerald green painted ground rectangle with white plug/car icon in stall center plus narrow white charging post behind rear curb -> status=\"FREE\", obstacle_type=\"none\", parking_pose=\"empty_clear\".\n"
+    "- Case E (Traffic Cone / Parking Lock / 锥桶地锁霸位): Orange-white reflective cone, yellow A-frame \"No Parking\" sign, or raised metal T-lock inside cyan ground polygon -> status=\"BLOCKED\", obstacle_type=\"immovable\", parking_pose=\"empty_clear\".\n"
+    "- Case F (Maneuvering Entry/Exit / 正在倒库揉库): Car nose or tail crosses the front stall mouth line at an oblique angle with headlights/brake lights active -> status=\"OCCUPIED\", obstacle_type=\"vehicle\", parking_pose=\"maneuvering\".\n"
+    "【标准输出 JSON 模板与 Few-Shot 示例（严格保持字段名、枚举值与 JSON 语法 100% 一致）】\n"
+    "- 示例1(空置红砖位): {\"status\":\"FREE\",\"obstacle_type\":\"none\",\"parking_pose\":\"empty_clear\",\"confidence\":0.96,\"reason\":\"红砖路面空置无车辆\",\"action_hint\":\"\"}\n"
+    "- 示例2(停稳家用车): {\"status\":\"OCCUPIED\",\"obstacle_type\":\"vehicle\",\"parking_pose\":\"parked_stationary\",\"confidence\":0.97,\"reason\":\"车位内停放深色SUV\",\"action_hint\":\"\"}\n"
+    "- 示例3(白货厢轻卡): {\"status\":\"OCCUPIED\",\"obstacle_type\":\"vehicle\",\"parking_pose\":\"parked_stationary\",\"confidence\":0.95,\"reason\":\"白色厢式货车贴边停放\",\"action_hint\":\"\"}\n"
+    "- 示例4(锥桶占道位): {\"status\":\"BLOCKED\",\"obstacle_type\":\"immovable\",\"parking_pose\":\"empty_clear\",\"confidence\":0.95,\"reason\":\"反光雪糕桶占道锁位\",\"action_hint\":\"车位被锥桶占用无法直接停入\"}\n"
+    "- 示例5(临时行人猫狗): {\"status\":\"FREE\",\"obstacle_type\":\"pedestrian\",\"parking_pose\":\"empty_clear\",\"confidence\":0.91,\"reason\":\"车位内有行人临时驻足\",\"action_hint\":\"临时有人请减速示意安全停入\"}\n"
+    "- 示例6(临停单车轻物): {\"status\":\"FREE\",\"obstacle_type\":\"movable\",\"parking_pose\":\"empty_clear\",\"confidence\":0.88,\"reason\":\"边缘停靠单辆自行车\",\"action_hint\":\"车位内有临停轻物请减速观察\"}\n"
+    "- 示例7(无划线顺停带): {\"status\":\"FREE\",\"obstacle_type\":\"none\",\"free_units\":2,\"occupied_units\":1,\"confidence\":0.92,\"reason\":\"前段停1车后段空约11米\",\"action_hint\":\"\"}"
+)
+
+
 class VisionPipeline:
     """
     Privacy-first 3-stage parking occupancy vision funnel:
@@ -189,7 +226,9 @@ class VisionPipeline:
         self._motion_tracks: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         self._camera_pose_tracks: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         self._dynamic_roi_cache: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+        self._last_spot_touch_ts: Dict[str, float] = {}
         self._recommender: Any = None
+        self._telemetry_getter: Optional[Any] = None
         # Ephemeral RAM-only sandbox spots for benchmark testing on 0-spot cameras (never persisted to DB)
         self._sandbox_spots: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
 
@@ -738,8 +777,14 @@ class VisionPipeline:
                 self._sync_memory_stats_locked()
                 return None
             cached_patch = entry["patch_bgr_32"]
-            diff = float(np.mean(np.abs(patch_bgr_32.astype(np.float32) - cached_patch.astype(np.float32))) / 255.0)
-            if diff > 0.020:
+            p_cur = patch_bgr_32.astype(np.float32)
+            p_ref = cached_patch.astype(np.float32)
+            # Mean-luminance normalization absorbs night AGC flicker & passing headlight glare
+            p_cur_norm = p_cur - float(np.mean(p_cur))
+            p_ref_norm = p_ref - float(np.mean(p_ref))
+            diff = float(np.mean(np.abs(p_cur_norm - p_ref_norm)) / 255.0)
+            raw_diff = float(np.mean(np.abs(p_cur - p_ref)) / 255.0)
+            if min(diff, raw_diff) > 0.045:
                 return None
             self._vlm_result_cache.move_to_end(cache_key)
             self.privacy_stats["vlm_cache_hits"] += 1
@@ -3134,10 +3179,13 @@ class VisionPipeline:
                     if (not force_reanalyze) and (not has_pending) and diff_score < diff_thresh:
                         with self._lock:
                             self.privacy_stats["spots_skipped_by_framediff"] += 1
+                            need_batch_touch = (now - self._last_spot_touch_ts.get(camera_id, 0.0)) >= 45.0
+                            if need_batch_touch and not sandbox_mode:
+                                self._last_spot_touch_ts[camera_id] = now
                         if sandbox_mode:
                             sp["last_seen_at"] = now
-                        else:
-                            self.db.update_spot_state(sp["spot_id"], {"last_seen_at": now})
+                        elif need_batch_touch:
+                            self.db.touch_camera_spots_seen(camera_id, now)
                         spot_reports.append(
                             {
                                 "spot_id": sp["spot_id"],
@@ -3942,14 +3990,14 @@ class VisionPipeline:
         # Foreground longitudinal/lateral centroid (`occ_cy`: 0=rear curb, 1=front road mouth) for motion vectoring
         fgy0, fgy1 = int(h * 0.08), int(h * 0.92)
         fgx0, fgx1 = int(w * 0.14), int(w * 0.86)
-        fg_valid = (valid_mask[fgy0:fgy1, fgx0:fgx1] > 127) & ~(
-            foliage_full[fgy0:fgy1, fgx0:fgx1] if lower_foliage_ratio < 0.14 else False
+        fg_valid = (valid_mask[fgy0:fgy1, fgx0:fgx1] > 127) & (
+            ~foliage_full[fgy0:fgy1, fgx0:fgx1] if lower_foliage_ratio < 0.14 else True
         )
         fg_paint = (hsv_full[fgy0:fgy1, fgx0:fgx1, 1] < 35) & (hsv_full[fgy0:fgy1, fgx0:fgx1, 2] > 185)
-        fg_paver_suppress = (
-            (warm_paver_full[fgy0:fgy1, fgx0:fgx1] & (grad_full[fgy0:fgy1, fgx0:fgx1] < 58.0))
+        fg_paver_allow = (
+            ~(warm_paver_full[fgy0:fgy1, fgx0:fgx1] & (grad_full[fgy0:fgy1, fgx0:fgx1] < 58.0))
             if colored_paving_filtered
-            else False
+            else True
         )
         fg_act = (
             (
@@ -3959,7 +4007,7 @@ class VisionPipeline:
             )
             & fg_valid
             & ~fg_paint
-            & ~fg_paver_suppress
+            & fg_paver_allow
         )
         if rear_wheelstop_filtered:
             ws_cut = max(0, int(h * 0.22) - fgy0)
@@ -3985,10 +4033,10 @@ class VisionPipeline:
             )
             if int(np.sum(zv)) < 16:
                 return 0.0
-            z_paver = (
-                (warm_paver_full[zy0_i:zy1_i, zx0:zx1] & (grad_full[zy0_i:zy1_i, zx0:zx1] < 58.0))
+            z_paver_allow = (
+                ~(warm_paver_full[zy0_i:zy1_i, zx0:zx1] & (grad_full[zy0_i:zy1_i, zx0:zx1] < 58.0))
                 if colored_paving_filtered
-                else False
+                else True
             )
             z_hit = (
                 (
@@ -3997,7 +4045,7 @@ class VisionPipeline:
                     | (hsv_full[zy0_i:zy1_i, zx0:zx1, 2] < 86)
                 )
                 & zv
-                & ~z_paver
+                & z_paver_allow
             )
             return float(np.mean(z_hit[zv]))
 
@@ -4567,7 +4615,7 @@ class VisionPipeline:
             return {
                 "status": "FREE",
                 "obstacle_type": "movable",
-                "action_hint": "车位内有单车/轻便物或临时行人，移开或示意让行即可停入",
+                "action_hint": "车位内有临停轻物，请减速观察安全停入",
                 "free_units": 1,
                 "occupied_units": 0,
                 "confidence": 0.66,  # <0.78 -> escalates to Azure VLM in hybrid mode!
@@ -4763,145 +4811,181 @@ class VisionPipeline:
         max_tokens: int = 240,
         reasoning_effort: str = "low",
         timeout_override: Optional[float] = None,
+        system_prompt: Optional[str] = None,
     ) -> Tuple[Optional[str], Optional[str], str]:
-        url, api_style, primary_headers, fallback_headers = self.resolve_vlm_request_target(vlm_cfg)
-        if not vlm_cfg.get("base_url", "").strip():
-            return None, "未填写 Endpoint / Target URI", url
+        from urllib.parse import urlparse as _vlm_urlparse
+        from app.ai_mesh import ai_mesh
 
-        timeout = float(timeout_override or vlm_cfg.get("timeout_seconds", 30))
-        model_name = str(vlm_cfg.get("model", "gpt-4o")).strip()
+        candidates = ai_mesh.resolve_candidate_nodes(vlm_cfg, role="vlm")
+        if not candidates:
+            url_empty, _, _, _ = self.resolve_vlm_request_target(vlm_cfg)
+            return None, "未填写 Endpoint / Target URI 或全部节点处于熔断冷却期", url_empty
+
         uris = [image_data_uri] if isinstance(image_data_uri, str) else [str(u) for u in image_data_uri if u]
-
-        if api_style == "responses":
-            content_blocks: List[Dict[str, Any]] = [{"type": "input_text", "text": prompt_text}]
-            for u in uris:
-                content_blocks.append({"type": "input_image", "image_url": u, "detail": "auto"})
-            payload: Dict[str, Any] = {
-                "model": model_name,
-                "reasoning": {"effort": reasoning_effort},
-                "max_output_tokens": max(max_tokens, 1024),
-                "input": [
-                    {
-                        "role": "user",
-                        "content": content_blocks,
-                    }
-                ],
-            }
-        else:
-            content_blocks = [{"type": "text", "text": prompt_text}]
-            for u in uris:
-                content_blocks.append({"type": "image_url", "image_url": {"url": u}})
-            payload = {
-                "model": model_name,
-                "temperature": 0.1,
-                "max_tokens": max_tokens,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": content_blocks,
-                    }
-                ],
-            }
-
-        is_local_mock = "127.0.0.1" in url or "localhost" in url
         vlm_sem = getattr(self, "_vlm_semaphore", None)
+        ws_id = "default"
+        if callable(self._telemetry_getter):
+            try:
+                t_inst = self._telemetry_getter()
+                if t_inst is not None:
+                    ws_id = t_inst._ws_id()
+            except Exception:
+                ws_id = "default"
 
-        def _parse_retry_after_sec(resp_obj: requests.Response, attempt_idx: int) -> float:
-            hdrs_map = getattr(resp_obj, "headers", None) or {}
-            ms_hdr = hdrs_map.get("x-ms-retry-after-ms") or hdrs_map.get("X-Ms-Retry-After-Ms")
-            if ms_hdr:
-                try:
-                    return float(np.clip(float(ms_hdr) / 1000.0, 0.6, 8.0))
-                except (TypeError, ValueError):
-                    pass
-            sec_hdr = hdrs_map.get("Retry-After") or hdrs_map.get("retry-after")
-            if sec_hdr:
-                try:
-                    return float(np.clip(float(sec_hdr), 0.6, 8.0))
-                except (TypeError, ValueError):
-                    pass
-            jitter = 0.08 * float((threading.get_ident() % 7) + 1)
-            return min(6.0, 0.9 * (2 ** attempt_idx) + jitter)
+        last_err = "视觉模型调用未成功"
+        last_url = ""
+        cooldown_s = float(vlm_cfg.get("cooldown_seconds") or 60.0)
 
-        def _req_post(hdrs: Dict[str, str], body_json: Dict[str, Any]) -> requests.Response:
-            max_attempts = 1 if is_local_mock else 4
-            last_exc: Optional[Exception] = None
-            for attempt in range(max_attempts):
-                try:
-                    if vlm_sem is not None:
-                        with vlm_sem:
-                            r = requests.post(url, headers=hdrs, json=body_json, timeout=timeout)
-                    else:
-                        r = requests.post(url, headers=hdrs, json=body_json, timeout=timeout)
-                    if r.status_code in (429, 502, 503, 504) and attempt + 1 < max_attempts:
-                        wait_s = (
-                            _parse_retry_after_sec(r, attempt)
-                            if r.status_code == 429
-                            else 0.8 * (attempt + 1)
-                        )
-                        time.sleep(wait_s)
-                        continue
-                    return r
-                except (
-                    requests.exceptions.ConnectionError,
-                    requests.exceptions.ChunkedEncodingError,
-                    requests.exceptions.Timeout,
-                ) as net_exc:
-                    last_exc = net_exc
-                    if attempt + 1 < max_attempts:
-                        time.sleep(0.8 * (attempt + 1))
-                        continue
-                    raise
-            assert last_exc is not None
-            raise last_exc
+        for node in candidates[:3]:
+            nid = node.get("_mesh_id") or "primary"
+            url, api_style, primary_headers, fallback_headers = self.resolve_vlm_request_target(node)
+            last_url = url
+            parsed_vlm = _vlm_urlparse(url)
+            vlm_scheme = (parsed_vlm.scheme or "").lower()
+            vlm_host = (parsed_vlm.hostname or "").lower()
+            if vlm_scheme not in ("http", "https") or not vlm_host:
+                return None, "安全拦截：VLM Endpoint 仅允许合法的 http/https 地址", url
+            if vlm_host in ("169.254.169.254", "100.100.100.200", "metadata.google.internal", "metadata.azure.com") or vlm_host.startswith("169.254."):
+                return None, "安全拦截：禁止访问云平台元数据地址 (IMDS)", url
 
-        try:
-            resp = _req_post(primary_headers, payload)
-            if resp.status_code == 401 and fallback_headers != primary_headers:
-                resp = _req_post(fallback_headers, payload)
-                active_headers = fallback_headers
-            else:
-                active_headers = primary_headers
+            is_loopback_vlm = vlm_host in ("127.0.0.1", "localhost", "::1")
+            if not is_loopback_vlm:
+                has_head, fin_st = config_manager.has_finops_headroom("vlm", workspace_id=ws_id)
+                if not has_head:
+                    return (
+                        None,
+                        f"已触发每日 AI 算力硬预算熔断 (上限 ¥{fin_st['daily_budget_cny']:.2f}/天)，自动降级本地 OpenCV 引擎",
+                        url,
+                    )
 
-            # Compatibility retry:
-            # - For Responses API if a non-reasoning model rejects `reasoning`
-            # - For Chat Completions if a reasoning model rejects `max_tokens` or `temperature`
-            if resp.status_code == 400:
-                err_txt = resp.text
-                if api_style == "responses" and "reasoning" in err_txt:
-                    compat_payload = dict(payload)
-                    compat_payload.pop("reasoning", None)
-                    resp = _req_post(active_headers, compat_payload)
-                elif api_style == "chat_completions" and (
-                    "max_tokens" in err_txt or "temperature" in err_txt
-                ):
-                    compat_payload = {
-                        "model": model_name,
-                        "max_completion_tokens": max(max_tokens, 1024),
-                        "messages": payload["messages"],
-                    }
-                    resp = _req_post(active_headers, compat_payload)
+            timeout = float(timeout_override or node.get("timeout_seconds") or vlm_cfg.get("timeout_seconds") or 6.0)
+            model_name = str(node.get("model") or vlm_cfg.get("model") or "gpt-4o").strip()
 
-            if not resp.ok:
-                snippet = resp.text[:200].replace("\n", " ")
-                return None, f"HTTP {resp.status_code}: {snippet}", url
-
-            data = resp.json()
             if api_style == "responses":
-                content = self._extract_responses_api_text(data)
+                content_blocks: List[Dict[str, Any]] = [{"type": "input_text", "text": prompt_text}]
+                for u in uris:
+                    content_blocks.append({"type": "input_image", "image_url": u, "detail": "auto"})
+                input_msgs: List[Dict[str, Any]] = []
+                if system_prompt:
+                    input_msgs.append(
+                        {"role": "system", "content": [{"type": "input_text", "text": system_prompt}]}
+                    )
+                input_msgs.append({"role": "user", "content": content_blocks})
+                payload: Dict[str, Any] = {
+                    "model": model_name,
+                    "reasoning": {"effort": reasoning_effort},
+                    "max_output_tokens": max(max_tokens, 1024),
+                    "input": input_msgs,
+                }
             else:
-                content = str(data["choices"][0]["message"]["content"])
-            if not content:
-                return None, "模型返回成功但文本内容为空", url
-            return content, None, url
-        except Exception as exc:
-            return None, str(exc)[:160], url
+                content_blocks = [{"type": "text", "text": prompt_text}]
+                for u in uris:
+                    content_blocks.append({"type": "image_url", "image_url": {"url": u}})
+                chat_msgs: List[Dict[str, Any]] = []
+                if system_prompt:
+                    chat_msgs.append({"role": "system", "content": system_prompt})
+                chat_msgs.append({"role": "user", "content": content_blocks})
+                payload = {
+                    "model": model_name,
+                    "temperature": 0.1,
+                    "max_tokens": max_tokens,
+                    "messages": chat_msgs,
+                }
+
+            def _single_post(hdrs: Dict[str, str], body_json: Dict[str, Any]) -> requests.Response:
+                if vlm_sem is not None:
+                    with vlm_sem:
+                        return requests.post(url, headers=hdrs, json=body_json, timeout=timeout)
+                return requests.post(url, headers=hdrs, json=body_json, timeout=timeout)
+
+            node_t0 = time.perf_counter()
+            try:
+                resp = _single_post(primary_headers, payload)
+                if resp.status_code == 401 and fallback_headers != primary_headers:
+                    resp = _single_post(fallback_headers, payload)
+                    active_headers = fallback_headers
+                else:
+                    active_headers = primary_headers
+
+                if resp.status_code == 400:
+                    err_txt = resp.text
+                    if api_style == "responses" and "reasoning" in err_txt:
+                        compat_payload = dict(payload)
+                        compat_payload.pop("reasoning", None)
+                        resp = _single_post(active_headers, compat_payload)
+                    elif api_style == "chat_completions" and (
+                        "max_tokens" in err_txt or "temperature" in err_txt
+                    ):
+                        compat_payload = {
+                            "model": model_name,
+                            "max_completion_tokens": max(max_tokens, 1024),
+                            "messages": payload["messages"],
+                        }
+                        resp = _single_post(active_headers, compat_payload)
+
+                if resp.status_code in (429, 500, 502, 503, 504):
+                    ai_mesh.mark_node_failure(nid, f"HTTP {resp.status_code}", cooldown_sec=cooldown_s)
+                    last_err = f"HTTP {resp.status_code}: {resp.text[:160].replace(chr(10), ' ')}"
+                    continue
+
+                if not resp.ok:
+                    snippet = resp.text[:200].replace("\n", " ")
+                    last_err = f"HTTP {resp.status_code}: {snippet}"
+                    return None, last_err, url
+
+                data = resp.json()
+                ai_mesh.mark_node_success(nid, (time.perf_counter() - node_t0) * 1000.0)
+                if not is_loopback_vlm:
+                    config_manager.check_and_consume_finops_budget("vlm", workspace_id=ws_id)
+
+                if callable(self._telemetry_getter):
+                    try:
+                        from app.telemetry import extract_token_usage_from_response
+
+                        tok_u = extract_token_usage_from_response(data)
+                        t_store = self._telemetry_getter()
+                        if t_store is not None:
+                            t_store.record_ai_cost(
+                                feature_key="vision_vlm",
+                                model_name=model_name,
+                                prompt_tokens=tok_u["prompt_tokens"],
+                                cached_tokens=tok_u["cached_tokens"],
+                                completion_tokens=tok_u["completion_tokens"],
+                            )
+                    except Exception:
+                        pass
+
+                if api_style == "responses":
+                    content = self._extract_responses_api_text(data)
+                else:
+                    content = str(data["choices"][0]["message"]["content"])
+                if not content:
+                    return None, "模型返回成功但文本内容为空", url
+                return content, None, url
+            except Exception as exc:
+                ai_mesh.mark_node_failure(nid, str(exc), cooldown_sec=cooldown_s)
+                last_err = str(exc)[:160]
+                continue
+
+        return None, last_err, last_url
 
     def test_vlm_connection(self, override_vlm_cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Send a tiny synthetic 64x64 parking spot image to verify Azure Foundry / VLM connectivity."""
         t0 = time.perf_counter()
         cfg = config_manager.get().get("vlm", {})
         if override_vlm_cfg:
+            from urllib.parse import urlparse as _vlm_urlparse
+
+            saved_host = (_vlm_urlparse(str(cfg.get("base_url") or "")).hostname or "").lower()
+            new_base = str(override_vlm_cfg.get("base_url") or "").strip()
+            new_host = (_vlm_urlparse(new_base).hostname or "").lower() if new_base else saved_host
+            provided_key = str(override_vlm_cfg.get("api_key") or "").strip()
+            if new_base and saved_host and new_host != saved_host and not provided_key and str(cfg.get("api_key") or "").strip():
+                return {
+                    "ok": False,
+                    "error": "更换模型服务域名时必须重新输入对应的 API Key（防存储态密钥外泄保护）",
+                    "elapsed_ms": 0.0,
+                }
             merged = dict(cfg)
             for k, v in override_vlm_cfg.items():
                 if k == "api_key" and not v:
@@ -4954,46 +5038,32 @@ class VisionPipeline:
         if spot["spot_type"] == "elastic_strip":
             total_m = float(spot["total_meters"])
             prompt = (
-                f"这是一段小区路侧无划线弹性顺停区域的俯拍裁切图，物理总长度约 {total_m:.1f} 米"
-                f"（每辆普通家用轿车顺停约需 {car_len_m:.1f} 米）。"
-                "请观察画面中已停放的汽车、可移开轻物（自行车/球/纸箱）及固定障碍物（锥桶/地锁），判断剩余连续可停路段能正常停入几辆家用轿车。"
-                '仅输出严格 JSON：{"status":"FREE"|"OCCUPIED"|"BLOCKED", "obstacle_type":"none"|"pedestrian"|"movable"|"immovable"|"vehicle", "free_units":整数, "occupied_units":整数, "confidence":0.0到1.0, "reason":"不超过20字中文说明", "action_hint":"如有行人或可移轻物请给出不超过24字处理建议，否则填\\"\\""}'
+                f"模式：路侧无划线弹性顺停带【{spot['label']}】，物理总长约 {total_m:.1f} 米（单车顺停约需 {car_len_m:.1f} 米）。\n"
+                '请按系统宪章仅输出严格 JSON：{"status":"FREE"|"OCCUPIED"|"BLOCKED", "obstacle_type":"none"|"pedestrian"|"movable"|"immovable"|"vehicle", "free_units":整数, "occupied_units":整数, "confidence":0.0到1.0, "reason":"不超过20字中文说明", "action_hint":"不超过24字建议或\\"\\""}'
             )
         else:
             if has_dual_layer_outline:
-                ctx_desc = (
-                    f"这是小区地面车位【{spot['label']}】的双层空间标定透视截图：\n"
-                    f"- 青色实线框（标有 #{spot['label']}）：目标车位的【地面标定层】（无车时地面砖/标线范围）；\n"
-                    "- 黄色虚线框及连接线：目标车位对应的【3D 车辆立体包络层】（有车停入后，因斜向俯拍视角，车身/车窗/车顶向上延伸投影的立体区域）。\n"
+                prompt = (
+                    f"模式：双层标定地面车位【#{spot['label']}】（青色实线为地面标定层，黄色虚线为 3D 车身包络层）。\n"
+                    '请按系统宪章仅输出严格 JSON：{"status":"FREE"|"OCCUPIED"|"BLOCKED", "obstacle_type":"none"|"pedestrian"|"movable"|"immovable"|"vehicle", "parking_pose":"parked_stationary"|"maneuvering"|"empty_clear", "confidence":0.0到1.0, "reason":"不超过18字识别结论", "action_hint":"不超过28字建议或\\"\\""}'
                 )
             elif has_context_outline:
-                ctx_desc = (
-                    f"这是小区地面车位【{spot['label']}】带左右邻位环境的透视截图，青色线框（标有 #{spot['label']}）标出了目标车位的地面范围。\n"
+                prompt = (
+                    f"模式：带左右邻位参照地面车位【#{spot['label']}】（青色线框为本车位地面范围）。\n"
+                    '请按系统宪章仅输出严格 JSON：{"status":"FREE"|"OCCUPIED"|"BLOCKED", "obstacle_type":"none"|"pedestrian"|"movable"|"immovable"|"vehicle", "parking_pose":"parked_stationary"|"maneuvering"|"empty_clear", "confidence":0.0到1.0, "reason":"不超过18字识别结论", "action_hint":"不超过28字建议或\\"\\""}'
                 )
             else:
-                ctx_desc = f"这是小区地面停车位【{spot['label']}】的局部图。\n"
-
-            prompt = (
-                ctx_desc
-                + "请结合【地面标定层】、【3D 车辆立体层】以及【车身底部与地面颜色/阴影对比】精准判断目标车位当前状态与物业停车指引：\n"
-                "1. 【双层立体与车底色差判定（含厢式货车/面包车/轻卡，极其重要）】：\n"
-                "   - 在斜拍视角下，停在本车位内的机动车（包括家用轿车、SUV、MPV，以及【白色/蓝色方正货厢的厢式货车/箱式货车、轻卡、面包车、依维柯、工程车】），只要其轮胎/底盘或主体货厢落在本车位青色地面框内（即便靠外侧路牙/绿化带边缘贴边停放），一律必须判为 status=\"OCCUPIED\", obstacle_type=\"vehicle\"！\n"
-                "   - 严禁因厢式货车货厢大面积纯白平整、形似方箱而误判为可移动轻物！\n"
-                "2. 【严禁将透水红砖/彩砖地面与车位后段防撞石/防撞条误判为占用或障碍（核心铁律）】：\n"
-                "   - 小区车位常铺设红色/橙红/灰红透水砖或植草砖（晴天阳光直射或雨后湿润反光时表面会呈现明亮橙红色，与灰色柏油马路颜色截然不同），且车位后沿靠近路牙/绿篱处常装有【水泥防撞石、黄黑橡胶防撞条/止退器（车轮挡）】用于防止倒车出界！\n"
-                "   - 【严禁把橙红透水砖空地面误判为红色汽车】：真正的汽车必有立体车顶/深色挡风玻璃/A柱B柱车窗框/后视镜/车轮轮胎与车底浓黑阴影；若青色地面框内只是平坦的橙红/砖红色地面砖铺装（即使反光发亮）而无车窗玻璃和立体车厢，必须判为 status=\"FREE\", obstacle_type=\"none\", parking_pose=\"empty_clear\", action_hint=\"\"！\n"
-                "   - 透水红砖/彩砖铺装地面、砖缝纹理、地面喷涂车位号、地面喷涂的新能源小汽车/充电插头/闪电/无障碍轮椅平面图标与绿色边框线、以及车位后段的固定【立柱/壁挂充电桩、充电枪线、防撞石 / 黄黑防撞条 / 止退器 / 路缘石】均属于正常空车位基础设施，绝不是停放车辆也不是障碍物！\n"
-                "   - 同样，若汽车完全停在隔壁车位线外（注意不要把左右相邻车位的白色/深色车身侧面误算进本位青色框），或摇晃树枝/绿叶/灌木仅伸入上方黄色 3D 框、地面仅有斑驳树影/落叶而青色地面框无本位车轮/底盘接触，也必须判为 status=\"FREE\", obstacle_type=\"none\", parking_pose=\"empty_clear\"。\n"
-                "   - 同时请判断车辆定位姿态 `parking_pose`：若车辆已正常停在车位标定框内部静止停稳，填 \"parked_stationary\"；若车身斜跨在车位前口与马路之间正在倒车入库/驶出揉库，填 \"maneuvering\"；若车位空置无车，填 \"empty_clear\"。\n"
-                "3. 【临时有人或猫狗小动物（动态活体让行）】：若车位内有行人驻足/路过，或有猫、狗等宠物/小动物停留，活体会在车辆慢速驶近时自行避让，车位可用！必须判为 status=\"FREE\", obstacle_type=\"pedestrian\"，并在 action_hint 提示（如“临时有人，驶近请减速示意让行”或“车位内有猫狗小动物，请慢速鸣笛观察避让后停入”）。\n"
-                "4. 【可移动轻便物 & 少量零散砖头（仅限单人随手可拎走的小体积轻物）】：仅当车位内只有篮球/皮球、自行车、未锁死轻便两轮电动车/滑板车、空纸箱、小塑料桶，或者【车位中部仅有少量零散砖头（1~4块散砖）】等车主单人徒手几秒即可挪至路边的小型轻物时，才判为 status=\"FREE\", obstacle_type=\"movable\"，并在 action_hint 给出具体指引。\n"
-                "5. 【大体量不可移动重物 & 成堆砌砖/锥桶/地锁霸位（严禁判为 movable）】：任何体积庞大、沉重、单人无法徒手挪开的物体（如大型货箱/集装箱体、大型机械设备、大号环卫垃圾箱、重型货运三轮车、水泥石墩、【成堆码放/堆砌的砖头（≥5块砖堆或建筑垃圾）】），以及反光锥桶/雪糕桶、车位中央竖起T型/三角形金属地锁，一律必须判为 status=\"BLOCKED\", obstacle_type=\"immovable\"！\n"
-                "仅输出严格 JSON：\n"
-                '{"status":"FREE"|"OCCUPIED"|"BLOCKED", "obstacle_type":"none"|"pedestrian"|"movable"|"immovable"|"vehicle", "parking_pose":"parked_stationary"|"maneuvering"|"empty_clear", "confidence":0.0到1.0, "reason":"不超过18字识别结论", "action_hint":"不超过28字处理建议（纯净空位或已停汽车填\\"\\"）"}'
-            )
+                prompt = (
+                    f"模式：单车位局部俯拍图【#{spot['label']}】。\n"
+                    '请按系统宪章仅输出严格 JSON：{"status":"FREE"|"OCCUPIED"|"BLOCKED", "obstacle_type":"none"|"pedestrian"|"movable"|"immovable"|"vehicle", "parking_pose":"parked_stationary"|"maneuvering"|"empty_clear", "confidence":0.0到1.0, "reason":"不超过18字识别结论", "action_hint":"不超过28字建议或\\"\\""}'
+                )
 
         content, err, _ = self._post_vlm_completions(
-            vlm_cfg, prompt, f"data:image/jpeg;base64,{b64_jpg}", max_tokens=340
+            vlm_cfg,
+            prompt,
+            f"data:image/jpeg;base64,{b64_jpg}",
+            max_tokens=340,
+            system_prompt=STATIC_VLM_SPOT_SYSTEM_PROMPT,
         )
         if err or not content:
             return None, err
@@ -5008,8 +5078,10 @@ class VisionPipeline:
             raw_obs = str(parsed.get("obstacle_type") or "").strip().lower()
             action_hint = str(parsed.get("action_hint") or "").strip()
             raw_pose = str(parsed.get("parking_pose") or "").strip().lower()
-            if raw_pose not in ("parked_stationary", "maneuvering", "empty_clear"):
+            if raw_pose not in ("parked_stationary", "maneuvering", "empty_clear", "cross_line_multi_stall"):
                 raw_pose = "parked_stationary" if st == "OCCUPIED" else "empty_clear"
+            if raw_pose == "cross_line_multi_stall" and st == "OCCUPIED" and "跨" not in action_hint:
+                action_hint = "一车跨线占用相邻车位"
 
             if raw_obs in ("truck", "box_truck", "van", "cargo_van", "light_truck", "car", "suv", "mpv", "commercial_vehicle"):
                 raw_obs = "vehicle"

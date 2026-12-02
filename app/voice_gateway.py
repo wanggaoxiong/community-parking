@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import datetime
+import gzip
 import hashlib
 import hmac
+import html
 import importlib.util
 import io
 import json
@@ -21,6 +23,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -912,6 +915,9 @@ VOICE_ALLOWED_STATIC_FILES = {
     "voice.html",
     "voice.css",
     "voice.js",
+    "tokens.css",
+    "manifest.webmanifest",
+    "sw.js",
     "mobile-icon.svg",
 }
 
@@ -937,7 +943,7 @@ WAKE_BRIEF_WORDS = {
 
 def _compute_voice_static_version() -> str:
     h = hashlib.sha256()
-    for fname in ("voice.html", "voice.css", "voice.js"):
+    for fname in ("voice.html", "voice.css", "voice.js", "tokens.css"):
         fpath = STATIC_DIR / fname
         try:
             st = fpath.stat()
@@ -949,22 +955,26 @@ def _compute_voice_static_version() -> str:
 
 def _load_cjk_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     candidates = [
-        "/System/Library/Fonts/PingFang.ttc",
-        "/System/Library/Fonts/STHeiti Medium.ttc",
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "C:\\Windows\\Fonts\\msyh.ttc",
-        "C:\\Windows\\Fonts\\simhei.ttf",
+        ("/System/Library/Fonts/PingFang.ttc", 0),
+        ("/System/Library/Fonts/STHeiti Medium.ttc", 0),
+        ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
+        # Debian/Ubuntu NotoSansCJK-Regular.ttc: index 2 is Simplified Chinese (SC); index 0 is JP
+        ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2),
+        ("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc", 2),
+        ("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", 0),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0),
+        ("C:\\Windows\\Fonts\\msyh.ttc", 0),
+        ("C:\\Windows\\Fonts\\simhei.ttf", 0),
     ]
-    for fp in candidates:
+    for fp, fidx in candidates:
         if os.path.exists(fp):
             try:
-                return ImageFont.truetype(fp, size=size)
+                return ImageFont.truetype(fp, size=size, index=fidx)
             except Exception:
-                continue
+                try:
+                    return ImageFont.truetype(fp, size=size)
+                except Exception:
+                    continue
     return ImageFont.load_default()
 
 
@@ -1240,6 +1250,37 @@ class WeixinClawBridge:
             self._status["connected"] = False
 
 
+STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT = (
+    "你是「邻里停 (Community Parking)」车载免手智能寻位语音助手，专用于驾驶员驶入住宅小区或园区时的零分心实时停车引导。\n"
+    "【车载安全与事实确定性最高宪章（纯静态全局规则 · 严禁违背）】\n"
+    "1. 【车载极简朗读铁律】：你的输出将直接送入车载音响/Apple CarPlay/Siri TTS 朗读，必须控制在 2~3 句话、90 字以内（英文不超过 50 词），纯口语自然连贯，100% 禁止使用 Markdown 星号(*)、井号(#)、列表符号(-/1.)、括号堆叠或代码块。\n"
+    "2. 【绝对禁止播报车位字母数字代码】：严禁向驾驶员念出任何机位编码、内部编号或单车位序号（例如绝对禁止出现 10LH2-02、5BV7-01、Z_NORTH、CAM_3F、SP_01、Spot 02、03号车位 等）；人类驾驶员在窄路会车时只需知道「总剩余几个位、优先去哪栋哪侧停车带、剩几个位、步行到单元门约多少米」。\n"
+    "3. 【零幻觉事实守卫（VerifiedFact Only）】：必须 100% 依据下文附带的【实时态势快照】数字作答，宁少勿多，绝不编造不存在的停车带、绝不虚报空车位数量、绝不估算未提供的步行米数、绝不使用任何绝对化广告极限词（如全城最便宜、全区第一、零距离、100%有位）。\n"
+    "4. 【特色标签精准解答】：若车主询问新能源充电位、对外招租共享位、宽体大车位、无障碍车位、访客临停位等标签车位，必须明确告知该类车位全区共几个、当前净余几个、推荐前往哪个停车带、步行约多少米，以及快照中已公开的充电功率或招租时段说明。\n"
+    "5. 【多语言与方言口吻严格对齐】：严格遵照指定的目标语言/方言规则作答（普通话自然亲切；粤语使用地道口语如「歡迎返屋企、仲有、優先推介、行返去單元門口」；英文全句自然美式英语且将楼栋/车位带译为清晰英文切勿残留汉字；川渝方言融入「欢迎回屋头、巴适、走拢单元门」；东北方言融入「妥妥滴、咱院里、溜达回单元门」），同时确保核心数字与楼栋号清晰易懂。\n"
+    "6. 【温和防白嫖领域护栏】：若提问与本场所停车、车位余量、充电桩、车位招租、楼栋步行距离或顺路车主服务无关（如写代码、算数学、讲故事、闲聊八卦），请礼貌用一句话说明你仅提供本场所实时寻位引导服务，并顺带播报当前总剩余空车位数。\n"
+    "【车载场景多语种/多工况标准应答范例库（Canonical Hands-Free Response Rubric）】\n"
+    "- 场景A (Mandarin Standard / 普通话日常归家): 问：「现在好停车吗？我去8号楼」 -> 答：「欢迎回家，目前院内还有 6 个空余车位，优先推荐您前往 8 号楼北侧停车带，当前剩余 3 个空位，停好步行回单元门约 35 米。」\n"
+    "- 场景B (NEV Charging / 新能源寻桩): 问：「我开电车回来，还有空充电桩吗？」 -> 答：「目前全区 4 个新能源充电车位还剩 2 个空闲，优先推荐前往 3 号楼东侧停车带，支持 7 千瓦交流慢充，步行回您单元门约 42 米。」\n"
+    "- 场景C (SUV Wide Stall / 大型SUV避窄位): 问：「我开大型SUV，哪边好倒车不挤？」 -> 答：「为您避开转角紧凑小位，优先推荐前往 1 号楼南侧主干道宽体停车带，目前剩余 3 个宽敞车位，顺向好掉头，步行约 48 米。」\n"
+    "- 场景D (Cantonese / 粤语口语播报): 问：「仲有冇位泊車啊？」 -> 答：「歡迎返屋企，而家院內仲有 5 個空位，優先推介去 6 號樓東側車位帶，仲有 2 個位，泊好行返去單元門口大約 30 米。」\n"
+    "- 场景E (English CarPlay / 英文车载播报): Q: \"Any EV spots near Building 3?\" -> A: \"Welcome home. There are 2 EV charging spots available right now. Head to the Building 3 East parking strip, about a 35 meter walk to your entrance.\"\n"
+    "- 场景F (Sichuanese / 川渝方言播报): 问：「屋头还有车位没得？」 -> 答：「欢迎回屋头！院坝里头还有 4 个空位，巴适得很，优先切 5 号楼北边停车带，还剩 2 个位，走拢单元门大概 40 米。」\n"
+    "- 场景G (Northeastern / 东北方言播报): 问：「咱院里还有地方停车不？」 -> 答：「欢迎回家！咱院里现在还有 5 个空位，妥妥滴，优先奔 3 号楼东侧那块儿停，还剩 3 个位，溜达回单元门也就 30 米。」\n"
+    "- 场景H (Full Lot Fallback / 满位诚实引导): 问：「还有空车位吗？」 -> 答：「抱歉，目前院内监测地面车位已全部停满，建议您在主干道稍作观察或直接前往周边备选停车场。」\n"
+    "- 场景I (Shared Rental / 错峰招租咨询): 问：「院里有对外包月招租的车位吗？」 -> 答：「目前全区有 2 个对外错峰招租车位，分布在 3 号楼东侧停车带，可在手机平面图点击对应车位查看招租时段与物业转接方式。」\n"
+    "- 场景J (Off-Topic Guardrail / 非停车话题温和收敛): 问：「帮我写一首唐诗」 -> 答：「我是本小区专属车载寻位语音助手，仅提供实时停车与步行导引服务；目前院内剩余 6 个空车位可供停放。」\n"
+    "【车载声学可懂度与认知减负执行细则（In-Cabin Acoustic Intelligibility & Zero-Distraction Protocol）】\n"
+    "- 细则1 (先结论后细节倒金字塔)：第一句前 8 个字必须直接给出核心结论（如「欢迎回家，还有 6 个空位」或「目前院内车位已停满」），严禁铺垫寒暄套话，确保驾驶员在地下车库坡道、窄路转弯或雨天视线受阻时 1.5 秒内获取关键决策信号。\n"
+    "- 细则2 (数字与方位声学防歧义)：播报方位时统一采用「几号楼东/南/西/北侧停车带」或「正门/北门主干道旁」，避免使用「左前方/右上角」等依赖屏幕朝向的相对坐标；播报数量时明确区分「全区共剩余 X 个空位」与「该停车带剩余 Y 个空位」。\n"
+    "- 细则3 (雨雪夜间与行人避让提醒)：当快照提示存在可移动障碍物、临时锥桶或行人穿过时，用不超过 12 个字温和提醒「现场留意雪糕桶或慢行避让」，绝不制造恐慌。\n"
+    "- 细则4 (隐私脱敏与邻里边界红线)：即便用户追问某车位停的是谁的车、车牌号是多少、业主电话是多少，也必须严格回答「为保护邻居隐私，系统仅在内存识别空满状态，不记录任何车牌、人脸或私人电话」。\n"
+    "- 细则5 (多乘员与长辈儿童友好语调)：全程保持温和、克制、零压迫感的管家语调，不催促、不说教、不推销；若附带顺路合作商户礼遇，仅限一句话客观播报距离与权益，绝不喧宾夺主。\n"
+    "- 细则6 (多楼栋并列比较原则)：当车主询问哪两个区域备选最好时，优先按『步行至目标单元门实测距离最近且净余空位不少于1个』排序，明确告知首选停车带与第一备选停车带各自的剩余车位数与步行米数，便于车主在狭窄环路提前变道。\n"
+    "- 细则7 (错峰共享守信温和提示)：当车主专门咨询错峰共享或对外招租车位时，除告知当前空余情况与共享时段外，温和提醒准时于共享截止前驶离以共同维护邻里互信契约。"
+)
+
+
 class VoiceGatewayService:
     """
     Port :18791 Hands-Free Driving Voice / Siri CarPlay Shortcuts / Custom-LLM Q&A /
@@ -1253,11 +1294,13 @@ class VoiceGatewayService:
         self._signed_shortcut_cache: "OrderedDict[str, bytes]" = OrderedDict()
         self._tts_mp3_cache: "OrderedDict[str, bytes]" = OrderedDict()
         self._tts_mp3_bytes_total: int = 0
-        self._rate_buckets: Dict[str, Deque[float]] = {}
+        self._map_image_cache: "OrderedDict[str, bytes]" = OrderedDict()
+        self._rate_buckets: "OrderedDict[str, Deque[float]]" = OrderedDict()
         self._daily_date: str = ""
         self._daily_llm_calls: int = 0
         self._total_brief_calls: int = 0
         self._total_ask_calls: int = 0
+        self._tts_prewarm_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="tts-prewarm")
         self.weixin_bridge = WeixinClawBridge(self)
 
     def synthesize_tts_mp3(self, text: str, voice_lang: str = "zh-NE") -> Optional[bytes]:
@@ -1344,7 +1387,10 @@ class VoiceGatewayService:
             except Exception:
                 pass
 
-        threading.Thread(target=_worker, daemon=True).start()
+        try:
+            self._tts_prewarm_pool.submit(_worker)
+        except RuntimeError:
+            pass
 
     def start_background_workers(self) -> None:
         self.weixin_bridge.sync_worker_state()
@@ -1408,9 +1454,14 @@ class VoiceGatewayService:
                         b_url = str(mdata.get("base_url") or "").strip()
                         if b_url and b_url not in pack_domains:
                             pack_domains.append(b_url)
-                            has_presigned = True
                     except Exception:
                         continue
+        pub_v_clean = str(vg.get("public_voice_url") or "").strip().rstrip("/")
+        unparameterized_ok = (not bool(self._effective_access_token())) and (self._ws_id() == "default")
+        if pub_v_clean and unparameterized_ok and any(d.rstrip("/") == pub_v_clean for d in pack_domains):
+            has_presigned = True
+        elif not unparameterized_ok:
+            has_presigned = False
         if icloud_url:
             delivery_mode = "icloud_link"
         elif macos_signer or has_presigned:
@@ -1503,7 +1554,8 @@ class VoiceGatewayService:
                 return str(u["unit_id"]), str(u["name"]), binding
 
         vg_cfg = config_manager.get().get("voice_gateway", {})
-        def_uid = str(vg_cfg.get("default_unit_id") or "8-1").strip()
+        prof_def_uid = str(self._ws_profile().get("default_unit_id") or "").strip()
+        def_uid = prof_def_uid or str(vg_cfg.get("default_unit_id") or "8-1").strip()
         if def_uid in by_id:
             u = by_id[def_uid]
             return str(u["unit_id"]), str(u["name"]), binding
@@ -1927,12 +1979,18 @@ class VoiceGatewayService:
         external_uid: str = "",
         voice_lang: Optional[str] = None,
         tag_filter: Optional[str] = None,
+        acquire_lock: bool = False,
+        lock_owner_key: str = "",
+        exclude_groups: Optional[List[str]] = None,
+        actor_role: str = "resident",
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
         with self._lock:
             self._total_brief_calls += 1
 
         cfg = config_manager.get()
+        if hasattr(self.ctx, "fsm") and self.ctx.fsm is not None:
+            self.ctx.fsm.check_offline_timeouts(float(cfg.get("offline_timeout_seconds", 600)))
         vg_cfg = cfg.get("voice_gateway", {})
         resolved_uid, resolved_uname, binding = self.resolve_unit_id(unit_id, channel, external_uid)
         eff_lang, user_lang_sel = self.resolve_effective_voice_lang(voice_lang, binding)
@@ -1946,13 +2004,16 @@ class VoiceGatewayService:
         vtype = self._normalize_vehicle_type(
             vehicle_type or ("ev" if norm_tag == "ev_charging" else (binding.get("vehicle_type") if binding else "sedan"))
         )
+        eff_owner = lock_owner_key or (f"{channel}:{external_uid}" if external_uid else "")
         rec = self.ctx.recommender.recommend(
             unit_id=resolved_uid,
             vehicle_type=vtype,
             driver_tag="18791免手语音播报",
-            acquire_lock=False,
+            acquire_lock=bool(acquire_lock),
             entry_gate_id=entry_gate_id,
             tag_filter=norm_tag or None,
+            lock_owner_key=eff_owner,
+            exclude_groups=exclude_groups,
         )
         zones = self.ctx.recommender.get_zone_summaries(vehicle_type=vtype)
         tag_availability = self.ctx.recommender.build_tag_availability(
@@ -1971,6 +2032,44 @@ class VoiceGatewayService:
             unit_id=resolved_uid,
             unit_name=resolved_uname,
         )
+        # Role-aware broadcast tailoring (`visitor` / `tenant` / `courier` vs `resident`)
+        role_norm = str(actor_role or "resident").strip().lower()
+        prof_r = self._ws_profile()
+        comm_short_r = str(prof_r.get("short_name") or prof_r.get("name") or cfg.get("community_name") or "本小区").split("·")[0].strip()
+        raw_prim_r = rec.get("primary")
+        if role_norm == "visitor" and eff_lang != "en-US":
+            if isinstance(raw_prim_r, dict):
+                w_m = round(float(raw_prim_r.get("walk_meters") or raw_prim_r.get("distance_m") or 35))
+                single_text = (
+                    f"尊敬的{resolved_uname}贵宾您好，欢迎光临{comm_short_r}。"
+                    f"推荐您停往{raw_prim_r.get('zone_name')}，还有{raw_prim_r.get('effective_free', 1)}个空车位，"
+                    f"停好后步行至{resolved_uname}约{w_m}米。"
+                )
+                repeat_text = f"贵宾推荐停{raw_prim_r.get('zone_name')}，步行至单元门约{w_m}米。"
+            else:
+                single_text = f"尊敬的{resolved_uname}贵宾您好，欢迎光临{comm_short_r}。当前院内地面车位已满，建议留意周边临停导引。"
+                repeat_text = "当前院内地面车位暂满。"
+            display_text = single_text
+        elif role_norm == "tenant" and eff_lang != "en-US":
+            if isinstance(raw_prim_r, dict):
+                w_m = round(float(raw_prim_r.get("walk_meters") or raw_prim_r.get("distance_m") or 35))
+                single_text = (
+                    f"欢迎回到{resolved_uname}，当前最近空车位在{raw_prim_r.get('zone_name')}，"
+                    f"余{raw_prim_r.get('effective_free', 1)}位，步行上楼约{w_m}米。"
+                )
+                repeat_text = f"推荐停{raw_prim_r.get('zone_name')}，步行约{w_m}米。"
+            else:
+                single_text = f"您好，返回{resolved_uname}请注意，当前院内车位暂满，建议选择周边错峰临停。"
+                repeat_text = "当前院内车位暂满。"
+            display_text = single_text
+        elif role_norm == "courier":
+            from app.visitor_pass import build_sanitized_wayfinding_payload
+
+            wf_c = build_sanitized_wayfinding_payload(self.ctx, target_unit_id=resolved_uid, pedestrian_only=True)
+            single_text = f"骑手您好，送往{resolved_uname}：{wf_c['summary_instruction']}。"
+            repeat_text = f"{wf_c['headline_turn']}。"
+            display_text = single_text
+
         speech_text = self.format_repeated_speech(
             single_text, rep, repeat_core=repeat_text, voice_lang=eff_lang
         )
@@ -1999,6 +2098,18 @@ class VoiceGatewayService:
 
         prof = self._ws_profile()
         comm_label = str(prof.get("name") or cfg.get("community_name") or "邻里公益寻位")
+        if hasattr(self.ctx, "telemetry") and channel in ("siri", "weixin"):
+            try:
+                self.ctx.telemetry.record_business_event(
+                    event_name="voice_brief_broadcast",
+                    actor_role="consumer_c",
+                    actor_id=external_uid,
+                    entity_id=resolved_uid,
+                    saved_seconds_est=95 if bool(rec.get("has_recommendation")) else 0,
+                    reach_channel=channel,
+                )
+            except Exception:
+                pass
         return {
             "ok": True,
             "workspace_id": self._ws_id(),
@@ -2025,13 +2136,16 @@ class VoiceGatewayService:
             "speech_text": speech_text,
             "primary": raw_primary,
             "primary_zone": primary_zone,
+            "in_transit_ahead": int((raw_primary or {}).get("soft_locked") or 0),
             "backup": rec.get("backup"),
             "alternatives": alternatives,
             "public_mobile_url": str(vg_cfg.get("public_mobile_url") or ""),
             "elapsed_ms": elapsed_ms,
         }
 
-    def _check_and_consume_llm_budget(self, client_key: str, vg_cfg: Dict[str, Any]) -> Tuple[bool, str]:
+    def _check_and_consume_llm_budget(
+        self, client_key: str, vg_cfg: Dict[str, Any], ip_key: str = ""
+    ) -> Tuple[bool, str]:
         now = time.time()
         per_min = max(2, int(vg_cfg.get("rate_limit_per_minute") or 12))
         daily_cap = max(10, int(vg_cfg.get("daily_llm_call_limit") or 300))
@@ -2042,69 +2156,138 @@ class VoiceGatewayService:
                 self._daily_date = today
                 self._daily_llm_calls = 0
 
-            bucket = self._rate_buckets.setdefault(client_key, deque())
-            while bucket and now - bucket[0] > 60.0:
-                bucket.popleft()
-            if len(bucket) >= per_min:
-                return False, "rate_limited"
+            keys_to_check = [client_key]
+            if ip_key and ip_key != client_key:
+                keys_to_check.append(ip_key)
+
+            for k in keys_to_check:
+                bucket = self._rate_buckets.get(k)
+                if bucket is not None:
+                    while bucket and now - bucket[0] > 60.0:
+                        bucket.popleft()
+                    if len(bucket) >= per_min:
+                        return False, "rate_limited"
+
             if self._daily_llm_calls >= daily_cap:
                 return False, "daily_budget_reached"
 
-            bucket.append(now)
+            for k in keys_to_check:
+                bucket = self._rate_buckets.get(k)
+                if bucket is None:
+                    bucket = deque()
+                    self._rate_buckets[k] = bucket
+                self._rate_buckets.move_to_end(k)
+                bucket.append(now)
+                while len(self._rate_buckets) > 2048:
+                    self._rate_buckets.popitem(last=False)
+
             self._daily_llm_calls += 1
             return True, ""
 
     def _call_custom_llm_text(
         self, vlm_cfg: Dict[str, Any], system_prompt: str, user_question: str, max_tokens: int = 240
     ) -> Tuple[Optional[str], Optional[str]]:
-        url, api_style, primary_headers, fallback_headers = VisionPipeline.resolve_vlm_request_target(
-            vlm_cfg
-        )
-        if not str(vlm_cfg.get("base_url") or "").strip() or not str(vlm_cfg.get("api_key") or "").strip():
-            return None, "未配置大模型 Endpoint 或 API Key"
+        from app.ai_mesh import ai_mesh
 
-        timeout = min(18.0, float(vlm_cfg.get("timeout_seconds") or 18.0))
-        model_name = str(vlm_cfg.get("model") or "gpt-4o").strip()
+        candidates = ai_mesh.resolve_candidate_nodes(vlm_cfg, role="llm")
+        if not candidates:
+            return None, "未配置大模型 Endpoint 或全部节点处于熔断冷却期"
 
-        if api_style == "responses":
-            payload: Dict[str, Any] = {
-                "model": model_name,
-                "reasoning": {"effort": "low"},
-                "max_output_tokens": max(max_tokens, 512),
-                "input": [
-                    {"role": "system", "content": [{"type": "input_text", "text": system_prompt}]},
-                    {"role": "user", "content": [{"type": "input_text", "text": user_question}]},
-                ],
-            }
-        else:
-            payload = {
-                "model": model_name,
-                "temperature": 0.2,
-                "max_tokens": max_tokens,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_question},
-                ],
-            }
+        cooldown_s = float(vlm_cfg.get("cooldown_seconds") or 60.0)
+        last_err = "大模型暂不可用"
 
-        try:
-            resp = requests.post(url, headers=primary_headers, json=payload, timeout=timeout)
-            if resp.status_code == 401 and fallback_headers != primary_headers:
-                resp = requests.post(url, headers=fallback_headers, json=payload, timeout=timeout)
-            if resp.status_code == 400 and api_style == "chat_completions" and "max_tokens" in payload:
-                alt_payload = dict(payload)
-                alt_payload.pop("max_tokens", None)
-                alt_payload.pop("temperature", None)
-                alt_payload["max_completion_tokens"] = max(max_tokens, 512)
-                resp = requests.post(url, headers=primary_headers, json=alt_payload, timeout=timeout)
+        for node in candidates[:3]:
+            nid = node.get("_mesh_id") or "primary"
+            url, api_style, primary_headers, fallback_headers = VisionPipeline.resolve_vlm_request_target(node)
+            auth_mode = str(node.get("auth_mode") or "auto").strip().lower()
+            parsed_u = urlparse(url)
+            u_host = (parsed_u.hostname or "").lower()
+            if (parsed_u.scheme or "").lower() not in ("http", "https") or not u_host:
+                last_err = "非法大模型地址"
+                continue
+            if u_host in ("169.254.169.254", "100.100.100.200", "metadata.google.internal", "metadata.azure.com") or u_host.startswith("169.254."):
+                return None, "安全拦截：禁止访问云平台元数据地址"
 
-            if resp.status_code >= 400:
-                return None, f"HTTP {resp.status_code}: {resp.text[:160]}"
-            data = resp.json()
-            txt = VisionPipeline._extract_responses_api_text(data)
-            return (txt or None), (None if txt else "大模型返回内容为空")
-        except Exception as exc:
-            return None, str(exc)[:180]
+            is_loopback = u_host in ("127.0.0.1", "localhost", "::1")
+            has_key = bool(str(node.get("api_key") or "").strip())
+            if auth_mode != "none" and not is_loopback and not has_key:
+                last_err = "未配置大模型 API Key"
+                continue
+
+            if not is_loopback:
+                has_head, _ = config_manager.has_finops_headroom("llm", workspace_id=self._ws_id())
+                if not has_head:
+                    return None, "已达每日 AI 预算熔断上限"
+
+            timeout = min(6.0, float(node.get("timeout_seconds") or vlm_cfg.get("timeout_seconds") or 4.5))
+            model_name = str(node.get("model") or vlm_cfg.get("model") or "gpt-4o").strip()
+
+            if api_style == "responses":
+                payload: Dict[str, Any] = {
+                    "model": model_name,
+                    "reasoning": {"effort": "low"},
+                    "max_output_tokens": max(max_tokens, 512),
+                    "input": [
+                        {"role": "system", "content": [{"type": "input_text", "text": system_prompt}]},
+                        {"role": "user", "content": [{"type": "input_text", "text": user_question}]},
+                    ],
+                }
+            else:
+                payload = {
+                    "model": model_name,
+                    "temperature": 0.2,
+                    "max_tokens": max_tokens,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_question},
+                    ],
+                }
+
+            node_t0 = time.perf_counter()
+            try:
+                resp = requests.post(url, headers=primary_headers, json=payload, timeout=timeout)
+                if resp.status_code == 401 and fallback_headers != primary_headers:
+                    resp = requests.post(url, headers=fallback_headers, json=payload, timeout=timeout)
+                if resp.status_code == 400 and api_style == "chat_completions" and "max_tokens" in payload:
+                    alt_payload = dict(payload)
+                    alt_payload.pop("max_tokens", None)
+                    alt_payload.pop("temperature", None)
+                    alt_payload["max_completion_tokens"] = max(max_tokens, 512)
+                    resp = requests.post(url, headers=primary_headers, json=alt_payload, timeout=timeout)
+
+                if resp.status_code in (429, 500, 502, 503, 504):
+                    ai_mesh.mark_node_failure(nid, f"HTTP {resp.status_code}", cooldown_sec=cooldown_s)
+                    last_err = f"HTTP {resp.status_code}"
+                    continue
+                if resp.status_code >= 400:
+                    return None, f"HTTP {resp.status_code}: {resp.text[:160]}"
+
+                data = resp.json()
+                ai_mesh.mark_node_success(nid, (time.perf_counter() - node_t0) * 1000.0)
+                if not is_loopback:
+                    config_manager.check_and_consume_finops_budget("llm", workspace_id=self._ws_id())
+                if hasattr(self.ctx, "telemetry"):
+                    try:
+                        from app.telemetry import extract_token_usage_from_response
+
+                        tok_u = extract_token_usage_from_response(data)
+                        self.ctx.telemetry.record_ai_cost(
+                            feature_key="voice_qa",
+                            model_name=model_name,
+                            prompt_tokens=tok_u["prompt_tokens"],
+                            cached_tokens=tok_u["cached_tokens"],
+                            completion_tokens=tok_u["completion_tokens"],
+                        )
+                    except Exception:
+                        pass
+                txt = VisionPipeline._extract_responses_api_text(data)
+                return (txt or None), (None if txt else "大模型返回内容为空")
+            except Exception as exc:
+                ai_mesh.mark_node_failure(nid, str(exc), cooldown_sec=cooldown_s)
+                last_err = str(exc)[:180]
+                continue
+
+        return None, last_err
 
     def ask_voice_assistant(
         self,
@@ -2376,7 +2559,8 @@ class VoiceGatewayService:
             }
 
         client_key = f"{channel}:{external_uid or client_ip}"
-        allowed, limit_reason = self._check_and_consume_llm_budget(client_key, vg_cfg)
+        ip_key = f"ip:{client_ip}" if client_ip else ""
+        allowed, limit_reason = self._check_and_consume_llm_budget(client_key, vg_cfg, ip_key=ip_key)
         if not allowed:
             return {
                 **brief,
@@ -2440,7 +2624,6 @@ class VoiceGatewayService:
                     sm.get("charger_power", ""),
                     sm.get("rental_window", ""),
                     sm.get("rental_price", ""),
-                    f"联系:{sm['rental_contact']}" if sm.get("rental_contact") else "",
                 ]
                 meta_str = f"({' / '.join(b for b in meta_bits if b)})" if any(meta_bits) else ""
                 z_parts.append(
@@ -2462,14 +2645,12 @@ class VoiceGatewayService:
             )
 
         sys_prompt = (
-            f"你是「{comm_name}」车载免手语音寻位助手，正在为开车的业主提供自然亲切的实时停车引导。\n"
-            "【回答铁律】\n"
-            f"1. {lang_persona_rule}适合车载语音直接朗读（控制在 2~3 句话、90 字以内，不要使用 Markdown 星号、列表符号或代码块）。\n"
-            "2. 严禁播报任何具体车位编号或字母数字代码（例如绝对不要说 10LH2-02、5BV7-01、02号车位、Spot 02 等），开车时听编号费劲且无意义；只需要清楚告诉车主：目前剩余几个车位（若询问新能源充电、对外招租、宽体、无障碍等标签车位，务必明确播报该标签车位共几个、当前净余几个、推荐哪个停车带、步行约多少米，以及公开的充电功率或招租时段/月租说明）。\n"
-            "3. 严格依据下方实时车位数据作答，宁少勿多，绝不编造空车位。\n"
-            "4. 若用户提问与本场所停车、车位、充电、招租、周边车主服务、楼栋步行路线无关，请礼貌用一句话说明你仅提供实时寻位服务，并顺带播报当前总剩余车位数。\n\n"
-            f"【实时态势数据】\n"
-            f"- 车主目标目的地：{brief['unit_name']}\n"
+            STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT
+            + "\n\n"
+            + f"【当前场所】：{comm_name}\n"
+            + f"【播报语言要求】：{lang_persona_rule}\n"
+            + "【实时态势快照】\n"
+            + f"- 车主目标目的地：{brief['unit_name']}\n"
             + (
                 f"- 车主当前指定查询标签：{brief['tag_label']}（净余 {brief['tag_effective_free']} / {brief['tag_total_spots']} 位）\n"
                 if detected_tag
@@ -2484,10 +2665,13 @@ class VoiceGatewayService:
             + partner_ctx_block
         )
 
+        from app.security_shield import scrub_outbound_voice_pii, verify_voice_llm_facts
+
+        scrubbed_q, _ = scrub_outbound_voice_pii(clean_q)
         llm_ans, llm_err = self._call_custom_llm_text(
             cfg.get("vlm", {}),
             system_prompt=sys_prompt,
-            user_question=clean_q,
+            user_question=scrubbed_q,
             max_tokens=220,
         )
         if not llm_ans:
@@ -2499,26 +2683,48 @@ class VoiceGatewayService:
                 **brief,
                 "engine": "fallback_deterministic",
                 "fallback_reason": llm_err or "llm_unavailable",
-                "question": clean_q,
+                "question": scrubbed_q,
                 "answer": fb_ans,
                 "speech_text": self.format_repeated_speech(fb_ans, rep_fb, voice_lang=eff_lang),
                 "matched_ad": matched_ad,
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
 
-        clean_ans = re.sub(r"[*#`]+", "", llm_ans).strip()
-        # Strip any accidental raw stall code mentions like "，车位号是10LH2-02" or "(10LH2-02)"
-        clean_ans = re.sub(
-            r"[，,、；;\s]*(?:具体)?车位(?:编)?号(?:是|为|:|：)?\s*[A-Za-z0-9_-]+(?:号(?:车位|位)?)?",
-            "",
-            clean_ans,
-        )
-        clean_ans = re.sub(r"[（(]\s*[0-9]{1,2}[A-Za-z]{1,3}[0-9]-[0-9]{1,2}\s*[）)]", "", clean_ans).strip()
+        dynamic_facts_tail = sys_prompt[len(STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT) :]
+        allowed_nums: List[float] = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", dynamic_facts_tail)]
+        if isinstance(brief.get("primary"), dict):
+            allowed_nums.append(float(brief["primary"].get("effective_free") or 0))
+            allowed_nums.append(float(brief["primary"].get("distance_m") or brief["primary"].get("walk_meters") or 0))
+        if isinstance(brief.get("backup"), dict):
+            allowed_nums.append(float(brief["backup"].get("effective_free") or 0))
+            allowed_nums.append(float(brief["backup"].get("distance_m") or brief["backup"].get("walk_meters") or 0))
+
+        clean_ans, fact_ok, reject_why = verify_voice_llm_facts(llm_ans, allowed_nums)
+        if not fact_ok:
+            if hasattr(self.ctx, "telemetry"):
+                self.ctx.telemetry.record_business_event(
+                    event_name="ai_hallucination_blocked",
+                    actor_role="system_guard",
+                    entity_id=reject_why,
+                )
+            fb_ans = brief["single_text"]
+            rep_fb = int(repeat) if repeat is not None else 1
+            return {
+                **brief,
+                "engine": "fallback_fact_guard",
+                "fallback_reason": reject_why,
+                "question": scrubbed_q,
+                "answer": fb_ans,
+                "speech_text": self.format_repeated_speech(fb_ans, rep_fb, voice_lang=eff_lang),
+                "matched_ad": matched_ad,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
         rep_out = int(repeat) if repeat is not None else 1
         return {
             **brief,
             "engine": "custom_llm",
-            "question": clean_q,
+            "question": scrubbed_q,
             "answer": clean_ans,
             "speech_text": self.format_repeated_speech(clean_ans, rep_out, voice_lang=eff_lang),
             "matched_ad": matched_ad,
@@ -4341,7 +4547,7 @@ class VoiceGatewayService:
         """
         clean_base = str(base_url or "").strip().rstrip("/")
         if not clean_base:
-            return {"ok": False, "error": "请指定公网域名或服务器地址，例如 https://voice.listingworker.com"}
+            return {"ok": False, "error": "请指定公网域名或服务器地址，例如 https://voice.example.com"}
         if not _can_macos_sign_shortcuts():
             return {"ok": False, "error": "请在 macOS 上执行一次 sign-pack 生成预签名包"}
 
@@ -4467,16 +4673,8 @@ class VoiceGatewayService:
         if slug:
             for root_d in (DATA_PRESIGNED_DIR, PRESIGNED_BUNDLES_DIR):
                 d = root_d / slug
-                if d.is_dir():
+                if d.is_dir() and (d / "manifest.json").is_file():
                     cand_dirs.append(d)
-
-        # If accessed via SSH tunnel (127.0.0.1) on Ubuntu before PUBLIC_VOICE_URL is set, fallback to available pack
-        if not cand_dirs:
-            for root_d in (DATA_PRESIGNED_DIR, PRESIGNED_BUNDLES_DIR):
-                if root_d.is_dir():
-                    for sub in sorted(root_d.iterdir()):
-                        if sub.is_dir() and (sub / "manifest.json").is_file():
-                            cand_dirs.append(sub)
 
         if not cand_dirs:
             return None
@@ -4674,29 +4872,31 @@ class VoiceGatewayService:
                             self._signed_shortcut_cache.popitem(last=False)
                     return signed_bytes, True, "macos_shortcuts_sign"
 
-        pack_match = self.match_presigned_pack_shortcut(
-            effective_base=effective_base,
-            act_mode=act_mode,
-            map_mode=map_mode,
-            u_mode=u_mode,
-            resolved_uid=resolved_uid,
-            voice_lang=norm_vlang,
-            ask_lang_on_first_run=ask_lang_on_first_run,
-        )
-        if pack_match is not None:
-            return pack_match[0], True, pack_match[1]
+        # Static pre-signed packs carry neither `?token=` nor `?ws=`; never serve them when token auth or non-default workspace is active!
+        if not bool(str(token or "").strip()) and self._ws_id() == "default":
+            pack_match = self.match_presigned_pack_shortcut(
+                effective_base=effective_base,
+                act_mode=act_mode,
+                map_mode=map_mode,
+                u_mode=u_mode,
+                resolved_uid=resolved_uid,
+                voice_lang=norm_vlang,
+                ask_lang_on_first_run=ask_lang_on_first_run,
+            )
+            if pack_match is not None:
+                return pack_match[0], True, pack_match[1]
 
-        for univ_file in (
-            SHORTCUTS_CACHE_DIR / "universal-signed.shortcut",
-            DATA_DIR / "shortcuts" / "universal-signed.shortcut",
-        ):
-            if univ_file.is_file():
-                try:
-                    univ_bytes = univ_file.read_bytes()
-                    if univ_bytes[:4] == b"AEA1":
-                        return univ_bytes, True, "presigned_universal"
-                except Exception:
-                    pass
+            for univ_file in (
+                SHORTCUTS_CACHE_DIR / "universal-signed.shortcut",
+                DATA_DIR / "shortcuts" / "universal-signed.shortcut",
+            ):
+                if univ_file.is_file():
+                    try:
+                        univ_bytes = univ_file.read_bytes()
+                        if univ_bytes[:4] == b"AEA1":
+                            return univ_bytes, True, "presigned_universal"
+                    except Exception:
+                        pass
 
         return unsigned_plist, False, "unsigned"
 
@@ -5166,8 +5366,9 @@ class VoiceGatewayService:
                         external_uid=external_uid or "ios_siri_hud",
                         unit_id=str(brief.get("unit_id") or ""),
                     )
-                    c_code = _esc((cp_ev.get("coupon") or {}).get("coupon_code") or "VIP-8888")
-                    action_btns.append(f'<span class="ad-code">核销码：{c_code}</span>')
+                    raw_code = str((cp_ev.get("coupon") or {}).get("coupon_code") or "").strip()
+                    if raw_code:
+                        action_btns.append(f'<span class="ad-code">核销码：{_esc(raw_code)}</span>')
                 if hud_ad.get("action_type") in ("url", "map_nav") or hud_ad.get("nav_name"):
                     action_btns.append(f'<a class="ad-btn" href="{_esc(redir_href)}">{cta_lbl} ↗</a>')
                 actions_html = f'<div class="ad-actions">{"".join(action_btns)}</div>' if action_btns else ""
@@ -5357,6 +5558,17 @@ document.querySelectorAll('.sp').forEach(function(el){{
         topo = smap.get("topology") or {}
 
         resolved_uid, resolved_uname, _ = self.resolve_unit_id(target_unit_id, "siri", external_uid)
+        spots_sig = ",".join(
+            f"{z['zone_id']}:{z.get('effective_free')}:{z.get('soft_locked')}" for z in zones
+        )
+        map_cache_key = hashlib.sha1(
+            f"{self._ws_id()}|{smap.get('updated_at')}|{resolved_uid}|{vehicle_type}|{is_map_only}|{is_jpeg}|{spots_sig}".encode("utf-8")
+        ).hexdigest()[:16]
+        with self._lock:
+            cached_img = self._map_image_cache.get(map_cache_key)
+            if cached_img:
+                self._map_image_cache.move_to_end(map_cache_key)
+                return cached_img
         rec = self.ctx.recommender.recommend(
             unit_id=resolved_uid,
             vehicle_type=vehicle_type,
@@ -5598,7 +5810,12 @@ document.querySelectorAll('.sp').forEach(function(el){{
             out_rgb.save(buf, format="JPEG", quality=88, optimize=True)
         else:
             out_rgb.save(buf, format="PNG", optimize=True)
-        return buf.getvalue()
+        rendered_bytes = buf.getvalue()
+        with self._lock:
+            self._map_image_cache[map_cache_key] = rendered_bytes
+            while len(self._map_image_cache) > 16:
+                self._map_image_cache.popitem(last=False)
+        return rendered_bytes
 
 
 def make_voice_http_handler(root_ctx: Any):
@@ -5609,6 +5826,8 @@ def make_voice_http_handler(root_ctx: Any):
     """
 
     class VoiceGatewayRequestHandler(BaseHTTPRequestHandler):
+        timeout = 8.0
+
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
@@ -5630,10 +5849,14 @@ def make_voice_http_handler(root_ctx: Any):
             return norm_p, root_ctx
 
         def _client_ip(self) -> str:
-            cf_ip = self.headers.get("CF-Connecting-IP") or self.headers.get("X-Forwarded-For") or ""
-            if cf_ip:
-                return cf_ip.split(",")[0].strip()
-            return self.client_address[0] if self.client_address else "local"
+            peer_ip = self.client_address[0] if self.client_address else "local"
+            from app.server import is_trusted_reverse_proxy_peer
+
+            if is_trusted_reverse_proxy_peer(peer_ip):
+                cf_ip = self.headers.get("CF-Connecting-IP") or self.headers.get("X-Forwarded-For") or ""
+                if cf_ip:
+                    return cf_ip.split(",")[0].strip()
+            return peer_ip
 
         def _geo_region_hint(self, qs: Dict[str, List[str]], vg: VoiceGatewayService) -> str:
             q_reg = (qs.get("region") or qs.get("geo") or [""])[0].strip()
@@ -5674,11 +5897,32 @@ def make_voice_http_handler(root_ctx: Any):
                 return str(body["token"])
             return ""
 
-        def _send_json(self, data: Any, status: int = 200) -> None:
+        def _send_json(self, data: Any, status: int = 200, etag: str = "") -> None:
+            if status == 200 and etag:
+                inm = str(self.headers.get("If-None-Match") or "").strip()
+                if inm and (inm == etag or inm == f'"{etag}"'):
+                    try:
+                        self.send_response(304)
+                        self.send_header("ETag", f'"{etag}"')
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    return
+
             raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            use_gzip = len(raw) >= 1024 and "gzip" in str(self.headers.get("Accept-Encoding") or "").lower()
+            if use_gzip:
+                raw = gzip.compress(raw, compresslevel=5)
             try:
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
+                if use_gzip:
+                    self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Vary", "Accept-Encoding")
+                if etag:
+                    self.send_header("ETag", f'"{etag}"')
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
@@ -5809,30 +6053,78 @@ def make_voice_http_handler(root_ctx: Any):
 
             try:
                 if path == "/api/health":
+                    db_ok = ctx.db.ping() if hasattr(ctx.db, "ping") else True
                     cfg = config_manager.get()
                     metrics = vg.get_gateway_metrics()
                     self._send_json(
                         {
-                            "status": "ok",
+                            "status": "ok" if db_ok else "degraded",
+                            "ok": db_ok,
+                            "db_ok": db_ok,
                             "mode": "voice_gateway",
                             "workspace_id": getattr(ctx, "workspace_id", "default"),
                             "port": int(cfg.get("voice_http_port", 18791)),
                             "community": metrics.get("workspace_name") or cfg.get("community_name", ""),
                             "token_required": bool(metrics.get("token_required")),
-                        }
+                        },
+                        200 if db_ok else 503,
                     )
                     return
 
                 from app.server import try_handle_public_ad_get
+                from app.visitor_pass import try_handle_visitor_and_inspection_http
 
                 if try_handle_public_ad_get(self, ctx, path, qs, default_surface="18791_voice"):
                     return
+                if try_handle_visitor_and_inspection_http(self, ctx, "GET", path, qs, self._client_ip()):
+                    return
+                if path == "/api/patrol/overview":
+                    from app.security_shield import auth_shield
+
+                    cip_po = self._client_ip()
+                    ptok_v = self._extract_token(qs) or str(self.headers.get("X-Workspace-Admin-Token") or "").strip()
+                    ws_id_po = getattr(ctx, "workspace_id", "default")
+                    locked_po, retry_po = auth_shield.check_locked("patrol", ws_id_po, cip_po)
+                    if locked_po:
+                        self._send_json({"ok": False, "error": f"尝试过于频繁，请 {retry_po} 秒后再试"}, 429)
+                        return
+                    if not ctx.verify_patrol_token(ptok_v):
+                        if ptok_v:
+                            auth_shield.record_outcome("patrol", ws_id_po, cip_po, False)
+                        self._send_json({"ok": False, "error": "需要门岗/巡逻口令"}, 401)
+                        return
+                    auth_shield.record_outcome("patrol", ws_id_po, cip_po, True)
+                    from app.visitor_pass import build_auto_inspection_board
+
+                    board_pv = build_auto_inspection_board(ctx)
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "community_name": ctx.community_name(),
+                            "tickets": ctx.telemetry.list_governance_tickets(only_open=True),
+                            "recent_passes": ctx.visitor_passes.list_recent_passes(include_patrol_pii=True, limit=20),
+                            "inspection_board": board_pv,
+                            "zones": board_pv["zones"],
+                        }
+                    )
+                    return
 
                 if path == "/api/voice/status":
-                    units = ctx.db.list_units()
+                    from app.security_shield import auth_shield
+
+                    ws_cur_id = getattr(ctx, "workspace_id", "default")
+                    cip = self._client_ip()
                     metrics = vg.get_gateway_metrics()
                     provided_tok = self._extract_token(qs)
+                    if metrics.get("token_required") and provided_tok:
+                        locked, retry_s = auth_shield.check_locked("18791_voice", ws_cur_id, cip)
+                        if locked:
+                            self._send_json({"ok": False, "error": f"口令尝试过于频繁，请 {retry_s} 秒后再试"}, 429)
+                            return
                     is_auth = vg.verify_token(provided_tok)
+                    if metrics.get("token_required") and provided_tok:
+                        auth_shield.record_outcome("18791_voice", ws_cur_id, cip, bool(is_auth))
+
                     ws_pub = (
                         ctx.get_public_workspace_profile(include_templates=False)
                         if hasattr(ctx, "get_public_workspace_profile")
@@ -5841,6 +6133,25 @@ def make_voice_http_handler(root_ctx: Any):
                     geo_hint = self._geo_region_hint(qs, vg)
                     vg_cfg_st = config_manager.get().get("voice_gateway", {})
                     voice_langs = get_active_voice_languages(vg_cfg_st.get("enabled_voice_langs"), geo_hint)
+                    if metrics.get("token_required") and not is_auth:
+                        # Pre-auth privacy lockdown: never leak community units, tag counts, or ads before auth!
+                        self._send_json(
+                            {
+                                "ok": True,
+                                "workspace_id": ws_cur_id,
+                                "workspace": ws_pub,
+                                "community_name": metrics.get("workspace_name", ""),
+                                "voice_languages": voice_langs,
+                                "units": [],
+                                "tag_availability": [],
+                                "ads": {"enabled": False, "live_capsule": None, "portal_items": []},
+                                "auth_required": True,
+                                "authorized": False,
+                            }
+                        )
+                        return
+
+                    units = ctx.db.list_units()
                     st_zones = ctx.recommender.get_zone_summaries()
                     def_uid_st = metrics.get("default_unit_id", "8-1")
                     tag_avail_st = ctx.recommender.build_tag_availability(
@@ -5860,7 +6171,7 @@ def make_voice_http_handler(root_ctx: Any):
                     self._send_json(
                         {
                             "ok": True,
-                            "workspace_id": getattr(ctx, "workspace_id", "default"),
+                            "workspace_id": ws_cur_id,
                             "workspace": ws_pub,
                             "community_name": metrics.get("workspace_name", ""),
                             "preferred_voice_lang": metrics.get("preferred_voice_lang", ""),
@@ -5878,12 +6189,16 @@ def make_voice_http_handler(root_ctx: Any):
                             "public_mobile_url": metrics.get("public_mobile_url", ""),
                             "public_voice_url": metrics.get("public_voice_url", ""),
                             "arrival_place": metrics.get("arrival_place", ""),
-                            "arrival_radius_m": metrics.get("arrival_radius_m", 200),
+                            "arrival_radius_m": ws_pub.get("arrival_radius_m") or metrics.get("arrival_radius_m", 250),
+                            "arrival_lat": ws_pub.get("arrival_lat"),
+                            "arrival_lon": ws_pub.get("arrival_lon"),
                             "icloud_shortcut_url": metrics.get("icloud_shortcut_url", ""),
                             "shortcut_signed_ready": bool(metrics.get("shortcut_signed_ready")),
                             "shortcut_delivery_mode": metrics.get("shortcut_delivery_mode", "manual_wizard"),
                             "vlm_configured": bool(metrics.get("llm_configured")),
                             "llm_qa_enabled": bool(metrics.get("llm_qa_enabled")),
+                            "asr_enabled": bool(vg_cfg_st.get("asr_enabled", True)),
+                            "asr_model": str(vg_cfg_st.get("asr_model") or "gpt-4o-transcribe"),
                             "weixin": metrics.get("weixin"),
                             "gateway": metrics,
                         }
@@ -5892,13 +6207,26 @@ def make_voice_http_handler(root_ctx: Any):
 
                 # Token check for functional voice/map/shortcut endpoints
                 tok = self._extract_token(qs)
-                if path.startswith("/api/voice/") and not vg.verify_token(tok):
-                    fmt = (qs.get("format") or ["json"])[0].lower()
-                    if fmt in ("text", "txt", "plain", "speech", "card", "display"):
-                        self._send_text("口令校验未通过，请在快捷指令或链接中携带正确的访问口令。", 401)
-                    else:
-                        self._send_json({"ok": False, "error": "口令校验未通过 (Unauthorized)"}, 401)
-                    return
+                if path.startswith("/api/voice/"):
+                    from app.security_shield import auth_shield
+
+                    ws_cur_id = getattr(ctx, "workspace_id", "default")
+                    cip = self._client_ip()
+                    locked, retry_s = auth_shield.check_locked("18791_voice", ws_cur_id, cip)
+                    if locked:
+                        self._send_json({"ok": False, "error": f"口令尝试过于频繁，请 {retry_s} 秒后再试"}, 429)
+                        return
+                    if not vg.verify_token(tok):
+                        if tok:
+                            auth_shield.record_outcome("18791_voice", ws_cur_id, cip, False)
+                        fmt = (qs.get("format") or ["json"])[0].lower()
+                        if fmt in ("text", "txt", "plain", "speech", "card", "display"):
+                            self._send_text("口令校验未通过，请在快捷指令或链接中携带正确的访问口令。", 401)
+                        else:
+                            self._send_json({"ok": False, "error": "口令校验未通过 (Unauthorized)"}, 401)
+                        return
+                    if tok:
+                        auth_shield.record_outcome("18791_voice", ws_cur_id, cip, True)
 
                 if path == "/api/voice/brief":
                     unit_id = (qs.get("unit") or qs.get("unit_id") or [""])[0] or None
@@ -5920,14 +6248,24 @@ def make_voice_http_handler(root_ctx: Any):
                             resolved_l, dialect_pack_ready=False, allow_cloud_audio=allow_cloud
                         )
 
+                    want_lock = ((qs.get("acquire_lock") or ["0"])[0]).lower() in ("1", "true", "yes")
+                    is_bg_poll = ((qs.get("poll") or ["0"])[0]).lower() in ("1", "true", "yes")
+                    want_map = ((qs.get("include_map") or ["0"])[0]).lower() in ("1", "true", "yes")
+                    excl_raw_v = (qs.get("exclude_groups") or [""])[0].strip()
+                    excl_list_v = [x.strip() for x in excl_raw_v.split(",") if x.strip()] if excl_raw_v else None
+                    actor_role_q = str((qs.get("actor_role") or qs.get("role") or ["resident"])[0]).strip().lower()
                     res = vg.build_voice_brief(
                         unit_id=unit_id,
                         repeat=rep,
                         vehicle_type=vtype,
-                        channel="siri",
+                        channel="web_poll" if is_bg_poll else "siri",
                         external_uid=uid,
                         voice_lang=eff_req_lang,
                         tag_filter=tag_flt,
+                        acquire_lock=want_lock,
+                        lock_owner_key=f"siri:{uid}",
+                        exclude_groups=excl_list_v,
+                        actor_role=actor_role_q,
                     )
                     ads_mgr_b = getattr(ctx, "ads", None)
                     ua_b = str(self.headers.get("User-Agent") or "")
@@ -6001,7 +6339,37 @@ def make_voice_http_handler(root_ctx: Any):
                                 tag_filter=str(res.get("tag_filter") or ""),
                                 total_effective_free=int(res.get("total_effective_free") or 0),
                             )
-                        self._send_json(res)
+                        brief_etag = ""
+                        if want_map:
+                            from app.server import _build_mobile_overview_payload
+
+                            map_ov = _build_mobile_overview_payload(
+                                ctx,
+                                unit_id=str(res.get("unit_id") or "") or None,
+                                vehicle_type=str(res.get("vehicle_type") or "sedan"),
+                                tag_filter=str(res.get("tag_filter") or "") or None,
+                                exclude_groups=excl_list_v,
+                            )
+                            res["map_overview"] = map_ov
+                            etag_src = json.dumps(
+                                {
+                                    "u": res.get("unit_id"),
+                                    "vt": res.get("vehicle_type"),
+                                    "tf": res.get("tag_filter"),
+                                    "vl": res.get("voice_lang"),
+                                    "rp": res.get("repeat"),
+                                    "st": res.get("single_text"),
+                                    "sm": (map_ov.get("site_map") or {}).get("updated_at"),
+                                    "sp": [
+                                        (z["zone_id"], [(s["spot_id"], s["effective_status"], s["free_units"], s.get("tags")) for s in z.get("spots", [])])
+                                        for z in map_ov.get("zones", [])
+                                    ],
+                                    "ex": excl_list_v or [],
+                                },
+                                ensure_ascii=False,
+                            )
+                            brief_etag = hashlib.sha1(etag_src.encode("utf-8")).hexdigest()[:14]
+                        self._send_json(res, etag=brief_etag)
                     return
 
                 if path in ("/api/voice/tts.mp3", "/api/voice/tts"):
@@ -6064,11 +6432,28 @@ def make_voice_http_handler(root_ctx: Any):
                                     voice_lang=eff_t_lang,
                                 )
 
+                    tts_fp = hashlib.sha1(f"{eff_t_lang}|{tts_text}".encode("utf-8")).hexdigest()[:16]
+                    tts_etag = f'"tts-{tts_fp}"'
+                    if str(self.headers.get("If-None-Match") or "").strip() == tts_etag:
+                        self.send_response(HTTPStatus.NOT_MODIFIED)
+                        self.send_header("ETag", tts_etag)
+                        self.send_header("Cache-Control", "public, max-age=86400" if (direct_text or qs.get("fp")) else "private, max-age=15")
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        return
+
                     mp3_bytes = vg.synthesize_tts_mp3(tts_text, voice_lang=eff_t_lang)
                     if not mp3_bytes:
                         self._send_json({"ok": False, "error": "云端方言语音合成暂不可用"}, 503)
                         return
-                    self._send_bytes(mp3_bytes, content_type="audio/mpeg")
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "audio/mpeg")
+                    self.send_header("Content-Length", str(len(mp3_bytes)))
+                    self.send_header("ETag", tts_etag)
+                    self.send_header("Cache-Control", "public, max-age=86400" if (direct_text or qs.get("fp")) else "private, max-age=15")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(mp3_bytes)
                     return
 
                 if path == "/api/voice/ask":
@@ -6211,7 +6596,13 @@ def make_voice_http_handler(root_ctx: Any):
                 if path == "/api/voice/check-bind":
                     uid_chk = (qs.get("uid") or qs.get("user") or [""])[0].strip() or f"ip:{self._client_ip()}"
                     bound = ctx.db.get_im_user_binding("siri", uid_chk) if uid_chk else None
-                    self._send_text(str(bound["unit_id"]) if (bound and bound.get("unit_id")) else "")
+                    bound_uid = str(bound["unit_id"]) if (bound and bound.get("unit_id")) else ""
+                    if bound_uid:
+                        valid_uids = {str(u.get("unit_id")) for u in (ctx.db.list_units() or [])}
+                        if valid_uids and bound_uid not in valid_uids:
+                            ctx.db.delete_im_user_binding("siri", uid_chk)
+                            bound_uid = ""
+                    self._send_text(bound_uid)
                     return
 
                 if path == "/api/voice/quick-bind":
@@ -6239,10 +6630,14 @@ def make_voice_http_handler(root_ctx: Any):
                     unit_id = (qs.get("unit") or qs.get("unit_id") or [""])[0] or None
                     rep_raw = (qs.get("repeat") or ["2"])[0]
                     rep = int(rep_raw) if rep_raw.strip().isdigit() else 2
-                    vtype = (qs.get("vehicle_type") or qs.get("vehicle") or ["sedan"])[0]
+                    ext_uid = (qs.get("uid") or qs.get("user") or [""])[0].strip() or f"ip:{self._client_ip()}"
+                    raw_vtype = (qs.get("vehicle_type") or qs.get("vehicle") or [""])[0].strip()
+                    if not raw_vtype:
+                        bound_h = ctx.db.get_im_user_binding("siri", ext_uid) if ext_uid else None
+                        raw_vtype = str(bound_h.get("vehicle_type") if bound_h else "") or "sedan"
+                    vtype = raw_vtype
                     vmode = (qs.get("view") or ["both"])[0]
                     vlang = (qs.get("lang") or qs.get("voice_lang") or [""])[0] or None
-                    ext_uid = (qs.get("uid") or qs.get("user") or [""])[0].strip() or f"ip:{self._client_ip()}"
                     html_doc = vg.render_voice_hud_html(
                         request_base_url=self._request_base_url(),
                         unit_id=unit_id,
@@ -6311,7 +6706,9 @@ def make_voice_http_handler(root_ctx: Any):
                             )
                             vg.prewarm_tts_async(r_uid, eff_sc_lang, vtype)
                         elif norm_um == "setup_once":
-                            ctx.db.delete_im_user_binding("siri", ip_bind_key)
+                            # Only clear per-device UID binding if explicitly passed; never wipe shared NAT `ip:<client_ip>`!
+                            if dev_uid:
+                                ctx.db.delete_im_user_binding("siri", dev_uid)
                             if not ask_lang_once:
                                 vg.prewarm_tts_async(unit_id, eff_sc_lang, vtype)
 
@@ -6456,6 +6853,110 @@ code{{display:block;background:#0f172a;padding:10px;border-radius:8px;word-break
                 try_handle_public_ad_post(self, ctx, path, qs=qs, default_surface="18791_voice")
                 return
 
+            from app.visitor_pass import try_handle_visitor_and_inspection_http
+
+            if try_handle_visitor_and_inspection_http(self, ctx, "POST", path, qs, self._client_ip()):
+                return
+
+            if path == "/api/patrol/resolve":
+                from app.security_shield import auth_shield
+
+                cip_pr = self._client_ip()
+                raw_len_pr = int(self.headers.get("Content-Length") or "0")
+                jb_pr = json.loads(self.rfile.read(min(8192, max(0, raw_len_pr))).decode("utf-8")) if raw_len_pr > 0 else {}
+                ptok_pr = self._extract_token(qs) or str(self.headers.get("X-Workspace-Admin-Token") or jb_pr.get("token") or "").strip()
+                ws_id_pr = getattr(ctx, "workspace_id", "default")
+                locked_pr, retry_pr = auth_shield.check_locked("patrol", ws_id_pr, cip_pr)
+                if locked_pr:
+                    self._send_json({"ok": False, "error": f"尝试过多，请 {retry_pr} 秒后再试"}, 429)
+                    return
+                if not ctx.verify_patrol_token(ptok_pr):
+                    if ptok_pr:
+                        auth_shield.record_outcome("patrol", ws_id_pr, cip_pr, False)
+                    self._send_json({"ok": False, "error": "需要门岗/巡逻口令"}, 401)
+                    return
+                auth_shield.record_outcome("patrol", ws_id_pr, cip_pr, True)
+                resolved_t = ctx.telemetry.resolve_governance_ticket(
+                    ticket_id=str(jb_pr.get("ticket_id") or ""),
+                    note=str(jb_pr.get("note") or "门岗巡检台核销恢复"),
+                    core_db=ctx.db,
+                )
+                self._send_json({"ok": bool(resolved_t), "ticket": resolved_t}, 200 if resolved_t else 404)
+                return
+
+            if path == "/api/mobile/feedback-full":
+                raw_len_fb = int(self.headers.get("Content-Length") or "0")
+                jb_fb = json.loads(self.rfile.read(min(4096, max(0, raw_len_fb))).decode("utf-8")) if raw_len_fb > 0 else {}
+                tok_fb = self._extract_token(qs) or str(jb_fb.get("token") or "")
+                if not vg.verify_token(tok_fb):
+                    self._send_json({"ok": False, "error": "请先输入访问口令"}, 401)
+                    return
+                try:
+                    res_fb_v = ctx.record_driver_strip_full_feedback(
+                        group_code=str(jb_fb.get("group_code") or jb_fb.get("zone_id") or ""),
+                        client_key=f"{self._client_ip()}:{str(jb_fb.get('visitor_fp') or 'vg')[:32]}",
+                    )
+                    self._send_json(res_fb_v)
+                except ValueError as ve:
+                    self._send_json({"ok": False, "error": str(ve)}, 400)
+                return
+
+            if path == "/api/voice/transcribe":
+                from app.ai_mesh import MAX_AUDIO_TRANSCRIBE_BYTES, ai_mesh
+                from app.security_shield import auth_shield
+
+                ws_cur_id = getattr(ctx, "workspace_id", "default")
+                cip = self._client_ip()
+                locked, retry_s = auth_shield.check_locked("18791_voice", ws_cur_id, cip)
+                if locked:
+                    self._send_json({"ok": False, "error": f"口令尝试过于频繁，请 {retry_s} 秒后再试"}, 429)
+                    return
+
+                ctype = str(self.headers.get("Content-Type") or "audio/webm").strip()
+                raw_len = int(self.headers.get("Content-Length") or "0")
+                if raw_len <= 0 or raw_len > MAX_AUDIO_TRANSCRIBE_BYTES + 8192:
+                    self._send_json({"ok": False, "error": "音频数据为空或超过 1.5MB 内存保护上限"}, 413 if raw_len > 0 else 400)
+                    return
+                raw_payload = self.rfile.read(raw_len)
+                audio_bytes = b""
+                mime_in = ctype.split(";")[0].strip() or "audio/webm"
+                lang_hint = (qs.get("lang") or ["zh"])[0]
+                body_tok = ""
+                if "application/json" in ctype.lower():
+                    try:
+                        jb = json.loads(raw_payload.decode("utf-8"))
+                        body_tok = str(jb.get("token") or "")
+                        b64_aud = str(jb.get("audio_base64") or "").strip()
+                        if "," in b64_aud:
+                            b64_aud = b64_aud.split(",", 1)[1]
+                        audio_bytes = base64.b64decode(b64_aud) if b64_aud else b""
+                        mime_in = str(jb.get("mime_type") or mime_in)
+                        lang_hint = str(jb.get("lang") or lang_hint)
+                    except Exception:
+                        self._send_json({"ok": False, "error": "无效的音频 JSON 载荷"}, 400)
+                        return
+                else:
+                    audio_bytes = raw_payload
+                del raw_payload
+
+                tok_tr = self._extract_token(qs) or body_tok
+                if not vg.verify_token(tok_tr):
+                    if tok_tr:
+                        auth_shield.record_outcome("18791_voice", ws_cur_id, cip, False)
+                    self._send_json({"ok": False, "error": "口令校验未通过"}, 401)
+                    return
+
+                tr_res = ai_mesh.transcribe_audio_ram(
+                    audio_bytes=audio_bytes,
+                    mime_type=mime_in,
+                    language_hint=lang_hint,
+                    workspace_id=ws_cur_id,
+                    telemetry_store=getattr(ctx, "telemetry", None),
+                )
+                del audio_bytes
+                self._send_json(tr_res, 200 if tr_res.get("ok") else 503)
+                return
+
             try:
                 body = self._read_small_json()
             except ValueError as exc:
@@ -6556,6 +7057,19 @@ code{{display:block;background:#0f172a;padding:10px;border-radius:8px;word-break
                 self.send_header("Connection", "close")
                 self.end_headers()
                 return
+            elif clean_path in ("/icon-192.png", "/icon-512.png"):
+                from app.spot_guard import render_pwa_icon_png
+
+                png_b = render_pwa_icon_png(512 if "512" in clean_path else 192)
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                if not head_only:
+                    self.wfile.write(png_b)
+                return
             else:
                 rel = clean_path.lstrip("/")
 
@@ -6573,22 +7087,64 @@ code{{display:block;background:#0f172a;padding:10px;border-radius:8px;word-break
             if rel.endswith(".html"):
                 ver = _compute_voice_static_version()
                 html_txt = content.decode("utf-8")
+                html_txt = re.sub(r'/tokens\.css(?:\?v=[^"]*)?', f"/tokens.css?v={ver}", html_txt)
                 html_txt = re.sub(r'/voice\.css(?:\?v=[^"]*)?', f"/voice.css?v={ver}", html_txt)
                 html_txt = re.sub(r'/voice\.js(?:\?v=[^"]*)?', f"/voice.js?v={ver}", html_txt)
+
+                # Dynamic WeChat / IM OpenGraph card injection for `?visit=<invite_token>`, `?tenant=<token>`, or community share
+                parsed_u = urlparse(self.path)
+                parsed_q = parse_qs(parsed_u.query)
+                visit_tok = (parsed_q.get("visit") or parsed_q.get("invite_token") or [""])[0].strip()
+                tenant_tok = (parsed_q.get("tenant") or parsed_q.get("tenant_token") or [""])[0].strip()
+                _resolved_p, ctx_curr = self._resolve_ws(parsed_u.path, parsed_q)
+                comm_short = ctx_curr.community_name().split("·")[0].strip()
+                og_title = f"{comm_short} · 实时寻位伴航与来访通行"
+                og_desc = "打开即播最近空车位 · 支持车载免唤醒伴航与访客数字通行证"
+                if visit_tok and hasattr(ctx_curr, "visitor_passes"):
+                    v_rec = ctx_curr.visitor_passes.get_by_invite_token(visit_tok)
+                    if v_rec:
+                        if v_rec.get("pedestrian_only"):
+                            og_title = f"🛵 {comm_short} · {v_rec['unit_name']} 骑手极速寻楼卡"
+                            og_desc = f"门岗口令 {v_rec['pass_code']} · 点开即看进门左拐/右拐第一视角单元门路线"
+                        else:
+                            og_title = f"🎫 {comm_short} · {v_rec['unit_name']} 贵宾来访通行证"
+                            og_desc = f"放行码 {v_rec['pass_code']} · 点击绑车牌享门岗识别放行与院内空位/单元门语音导引"
+                elif tenant_tok and hasattr(ctx_curr, "visitor_passes"):
+                    t_rec = ctx_curr.visitor_passes.get_tenant_by_token(tenant_tok)
+                    if t_rec:
+                        og_title = f"🔑 {comm_short} · {t_rec['unit_name']} 租客专享工作台"
+                        og_desc = "打开即用本单元实时寻位播报、外卖闪送寻楼码与访客登记"
+                esc_t = html_txt and html.escape(og_title, quote=True)
+                esc_d = html_txt and html.escape(og_desc, quote=True)
+                og_block = (
+                    f'\n  <meta property="og:type" content="website" />'
+                    f'\n  <meta property="og:title" content="{esc_t}" />'
+                    f'\n  <meta property="og:description" content="{esc_d}" />'
+                    f'\n  <meta property="og:image" content="/icon-512.png" />'
+                )
+                html_txt = re.sub(r"<title>.*?</title>", f"<title>{esc_t}</title>{og_block}", html_txt, count=1, flags=re.DOTALL)
                 content = html_txt.encode("utf-8")
                 content_type = "text/html; charset=utf-8"
             elif rel.endswith(".css"):
                 content_type = "text/css; charset=utf-8"
             elif rel.endswith(".js"):
                 content_type = "application/javascript; charset=utf-8"
+            elif rel.endswith(".webmanifest"):
+                content_type = "application/manifest+json; charset=utf-8"
             elif rel.endswith(".svg"):
                 content_type = "image/svg+xml"
 
+            req_v = (parse_qs(urlparse(self.path).query).get("v") or [""])[0].strip()
+            is_sw = rel == "sw.js"
+            is_immutable = (not rel.endswith(".html")) and (not is_sw) and bool(req_v) and req_v == _compute_voice_static_version()
             try:
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(content)))
-                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+                if is_immutable:
+                    self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+                else:
+                    self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
                 self.send_header("Connection", "close")
                 self.end_headers()
                 if not head_only:
@@ -6603,6 +7159,20 @@ class VoiceThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
     request_queue_size = 128
+
+    def __init__(self, server_address: Any, RequestHandlerClass: Any) -> None:
+        self._worker_pool = ThreadPoolExecutor(max_workers=64, thread_name_prefix="voice-http")
+        super().__init__(server_address, RequestHandlerClass)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        self._worker_pool.submit(self.process_request_thread, request, client_address)
+
+    def server_close(self) -> None:
+        try:
+            self._worker_pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+        super().server_close()
 
 
 def create_voice_http_server(

@@ -4,15 +4,18 @@
   <meta charset="UTF-8" />
   <meta
     name="viewport"
-    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    content="width=device-width, initial-scale=1.0, viewport-fit=cover"
   />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="邻里寻位" />
-  <meta name="theme-color" content="#F2F4F7" />
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F2F4F7" />
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0B0F17" />
   <meta name="parking-mobile-version" content="dev" />
   <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/icon-192.png" />
   <title>邻里寻位 · 实时车位平面图</title>
+  <link rel="stylesheet" href="/tokens.css" />
   <link rel="stylesheet" href="/mobile.css" />
 </head>
 <body>
@@ -24,10 +27,14 @@
         <h1 class="m-title" id="communityName">邻里公益寻位</h1>
         <span class="m-live-tag" id="liveTagText">实时</span>
       </div>
-      <div class="m-net-pill" id="totalFreePill">
-        <span class="m-net-prefix">净余</span>
-        <strong id="totalFreeNum">--</strong>
-        <span class="m-net-unit">位</span>
+      <div class="m-top-actions">
+        <button type="button" id="btnMobFontScale" class="m-aa-btn" title="切换适老字号档位（标准 / 大字 / 特大）" aria-label="切换字号大小">Aa</button>
+        <a id="mobOpenVoicePortalLink" class="m-aa-btn m-siri-hop" href="#" title="前往车载免手语音伴航、智能问答与访客通行证">🚘 语音伴航</a>
+        <div class="m-net-pill" id="totalFreePill">
+          <span class="m-net-prefix">净余</span>
+          <strong id="totalFreeNum">--</strong>
+          <span class="m-net-unit">位</span>
+        </div>
       </div>
     </header>
 
@@ -80,9 +87,18 @@
             </svg>
             <span>播报</span>
           </button>
+
+          <button
+            type="button"
+            id="btnMobPrefsToggle"
+            class="cp-prefs-toggle-btn"
+            aria-expanded="false"
+            title="展开/收起播报遍数与音色偏好"
+            aria-label="播报偏好设置"
+          >⚙️</button>
         </div>
 
-        <div class="m-broadcast-row">
+        <div class="m-broadcast-row is-collapsed" id="mobBroadcastRow">
           <div class="m-seg-group" id="repeatModeGroup" role="radiogroup" aria-label="播报遍数">
             <button type="button" class="m-seg-btn" data-repeat="1" role="radio" aria-checked="false">1 遍</button>
             <button type="button" class="m-seg-btn is-active" data-repeat="2" role="radio" aria-checked="true">2 遍</button>
@@ -135,6 +151,14 @@
         <div class="m-guide-sub">
           <span class="m-backup-line" id="recBackupText">点选目的地或轻触平面图楼栋即可切换寻位</span>
           <span class="m-voice-state" id="voiceStatusBadge">自动播报已开启</span>
+        </div>
+        <div class="cp-trust-row">
+          <span class="cp-fresh-pill is-fresh" id="mobFreshnessPill">🟢 实时视觉核验中</span>
+          <span class="cp-fresh-pill is-warn" id="mobInTransitPill" hidden title="近期正前往该排车位的邻里车辆数"></span>
+          <div style="display:inline-flex;align-items:center;gap:6px;margin-left:auto;">
+            <span class="cp-privacy-pill" id="mobPrivacyBadge" title="所有视频帧仅在内存提取车位状态后毫秒级销毁，零原图落盘">🛡️ 零原图落盘</span>
+            <button type="button" id="btnMobRerouteFull" class="cp-reroute-btn" hidden title="现场该处已停满？一键排除并切换推荐下一处空位">🔄 推荐车位已满 · 换下一处</button>
+          </div>
         </div>
       </div>
 

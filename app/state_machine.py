@@ -319,11 +319,32 @@ class SpotStateMachine:
         }
 
     def check_offline_timeouts(
-        self, offline_timeout_seconds: float = 900.0, now: Optional[float] = None
+        self, offline_timeout_seconds: float = 600.0, now: Optional[float] = None
     ) -> int:
         ts = now if now is not None else time.time()
         marked = 0
+        drifted_cams = {
+            str(c.get("camera_id"))
+            for c in (self.db.list_cameras() or [])
+            if str((c.get("calib_health") or {}).get("status") or "").lower() == "drifted"
+        }
         for sp in self.db.list_spots():
+            cam_id = str(sp.get("camera_id") or "")
+            if cam_id in drifted_cams and sp["status"] != "UNKNOWN":
+                self.db.update_spot_state(
+                    sp["spot_id"],
+                    {
+                        "status": "UNKNOWN",
+                        "free_units": 0,
+                        "pending_status": None,
+                        "pending_free_units": None,
+                        "pending_since": None,
+                        "last_reason": "相机视角偏移超阈值熔断（待扶正恢复）",
+                        "last_changed_at": ts,
+                    },
+                )
+                marked += 1
+                continue
             last_seen = sp.get("last_seen_at")
             if last_seen is not None and (ts - float(last_seen)) > offline_timeout_seconds:
                 if sp["status"] != "UNKNOWN":

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hmac
 import json
 import re
+import secrets
 import shutil
 import threading
 import time
@@ -452,12 +453,16 @@ class WorkspaceRegistry:
                 "role_title": prof.get("role_title") or preset["role_title"],
                 "preferred_voice_lang": prof.get("preferred_voice_lang") or "",
                 "arrival_place": prof.get("arrival_place") or "",
-                "arrival_radius_m": int(prof.get("arrival_radius_m") or 200),
+                "arrival_radius_m": int(prof.get("arrival_radius_m") or 250),
+                "arrival_lat": float(prof["arrival_lat"]) if prof.get("arrival_lat") is not None else None,
+                "arrival_lon": float(prof["arrival_lon"]) if prof.get("arrival_lon") is not None else None,
                 "default_unit_id": prof.get("default_unit_id") or "",
                 "has_access_token": bool(raw_tok),
                 "access_token_masked": self._mask_secret(raw_tok),
                 "has_admin_token": bool(raw_adm),
                 "admin_token_masked": self._mask_secret(raw_adm),
+                "has_patrol_token": bool(prof.get("patrol_token")),
+                "patrol_token_masked": self._mask_secret(str(prof.get("patrol_token") or "")),
                 "is_default": prof["workspace_id"] == "default",
             }
             if include_templates:
@@ -473,10 +478,12 @@ class WorkspaceRegistry:
                 vg = cfg.get("voice_gateway", {})
                 if cfg.get("community_name"):
                     prof["name"] = cfg["community_name"]
-                if not prof.get("access_token") and vg.get("access_token"):
-                    prof["access_token"] = vg["access_token"]
-                if not prof.get("arrival_place") and vg.get("arrival_place"):
+                if "access_token" in vg:
+                    prof["access_token"] = str(vg.get("access_token") or "")
+                if vg.get("arrival_place") and not prof.get("arrival_place"):
                     prof["arrival_place"] = vg["arrival_place"]
+                if vg.get("default_unit_id") and not prof.get("default_unit_id"):
+                    prof["default_unit_id"] = vg["default_unit_id"]
             return prof
 
     def list_workspaces(self, scoped_admin_ws: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -533,13 +540,44 @@ class WorkspaceRegistry:
 
     def verify_admin_token(self, ws_id: str, provided_admin_token: str) -> bool:
         prof = self.get_raw_profile(ws_id)
-        expected = str(prof.get("admin_token") or "").strip()
-        if not expected:
+        ws_expected = str(prof.get("admin_token") or "").strip()
+        global_expected = str(config_manager.get().get("admin_token") or "").strip()
+        if not ws_expected and not global_expected:
             return True
         cand = str(provided_admin_token or "").strip()
         if not cand:
             return False
-        return hmac.compare_digest(expected.encode("utf-8"), cand.encode("utf-8"))
+        if global_expected and hmac.compare_digest(global_expected.encode("utf-8"), cand.encode("utf-8")):
+            return True
+        if ws_expected and hmac.compare_digest(ws_expected.encode("utf-8"), cand.encode("utf-8")):
+            return True
+        return False
+
+    def verify_global_admin_token(self, provided_admin_token: str) -> bool:
+        """Verify platform super-admin token. Never allows a sub-workspace or default property token to escalate when global token is set."""
+        global_expected = str(config_manager.get().get("admin_token") or "").strip()
+        if global_expected:
+            cand = str(provided_admin_token or "").strip()
+            return bool(cand) and hmac.compare_digest(global_expected.encode("utf-8"), cand.encode("utf-8"))
+        default_expected = str(self.get_raw_profile("default").get("admin_token") or "").strip()
+        if not default_expected:
+            return True
+        cand = str(provided_admin_token or "").strip()
+        return bool(cand) and hmac.compare_digest(default_expected.encode("utf-8"), cand.encode("utf-8"))
+
+    def verify_patrol_token(self, ws_id: str, provided_token: str) -> bool:
+        """Verify guard patrol token (or workspace/global admin token) for `/patrol` ticket & emergency notice ops."""
+        if self.verify_admin_token(ws_id, provided_token):
+            cand = str(provided_token or "").strip()
+            prof = self.get_raw_profile(ws_id)
+            if cand or (not prof.get("patrol_token") and not prof.get("admin_token") and not config_manager.get().get("admin_token")):
+                return True
+        prof = self.get_raw_profile(ws_id)
+        pat_expected = str(prof.get("patrol_token") or "").strip()
+        if not pat_expected:
+            return self.verify_admin_token(ws_id, provided_token)
+        cand = str(provided_token or "").strip()
+        return bool(cand) and hmac.compare_digest(pat_expected.encode("utf-8"), cand.encode("utf-8"))
 
     def create_workspace(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         raw_id = str(payload.get("workspace_id") or payload.get("slug") or "").strip()
@@ -548,7 +586,7 @@ class WorkspaceRegistry:
             raise ValueError("请输入工作空间（小区/园区）名称")
         ws_id = sanitize_workspace_slug(raw_id)
         if not ws_id:
-            ws_id = f"ws-{int(time.time()) % 1000000}"
+            ws_id = f"ws-{secrets.token_hex(4)}"
         if ws_id == "default":
             raise ValueError("workspace_id 不能为保留标识 default")
 
@@ -663,6 +701,12 @@ class WorkspaceRegistry:
                     prof[field] = str(patch[field]).strip()
             if "arrival_radius_m" in patch and patch["arrival_radius_m"] is not None:
                 prof["arrival_radius_m"] = max(50, min(2000, int(patch["arrival_radius_m"])))
+            for coord_k in ("arrival_lat", "arrival_lon"):
+                if coord_k in patch:
+                    if patch[coord_k] is None or str(patch[coord_k]).strip() == "":
+                        prof.pop(coord_k, None)
+                    else:
+                        prof[coord_k] = float(patch[coord_k])
 
             if patch.get("clear_access_token"):
                 prof["access_token"] = ""
@@ -673,6 +717,11 @@ class WorkspaceRegistry:
                 prof["admin_token"] = ""
             elif "admin_token" in patch and str(patch["admin_token"]).strip():
                 prof["admin_token"] = str(patch["admin_token"]).strip()
+
+            if patch.get("clear_patrol_token"):
+                prof["patrol_token"] = ""
+            elif "patrol_token" in patch and str(patch["patrol_token"]).strip():
+                prof["patrol_token"] = str(patch["patrol_token"]).strip()
 
             prof["updated_at"] = time.time()
             self._profiles[target] = prof
@@ -708,6 +757,10 @@ class WorkspaceRegistry:
                     ctx.stop_camera_ingestor()
                     ctx.voice_gateway.stop_background_workers()
                     ctx.db.checkpoint_wal("TRUNCATE")
+                    if getattr(ctx, "_telemetry_store", None) is not None:
+                        ctx._telemetry_store.checkpoint_wal("TRUNCATE")
+                        ctx._telemetry_store.close()
+                    ctx.db.close()
                 except Exception:
                     pass
             self._profiles.pop(target, None)
@@ -719,9 +772,11 @@ class WorkspaceRegistry:
 
     def start_all_ingestors(self, tick_seconds: float = 1.5) -> None:
         with self._lock:
-            ctxs = list(self._contexts.values())
-        for c in ctxs:
+            all_ids = list(self._profiles.keys())
+        for wid in all_ids:
+            c = self.get_context(wid)
             c.start_camera_ingestor(tick_seconds=tick_seconds)
+            c.start_calib_scheduler()
 
     def stop_all_and_checkpoint(self) -> None:
         with self._lock:
@@ -731,5 +786,9 @@ class WorkspaceRegistry:
                 c.stop_camera_ingestor()
                 c.voice_gateway.stop_background_workers()
                 c.db.checkpoint_wal("TRUNCATE")
+                if getattr(c, "_telemetry_store", None) is not None:
+                    c._telemetry_store.checkpoint_wal("TRUNCATE")
+                    c._telemetry_store.close()
+                c.db.close()
             except Exception:
                 pass

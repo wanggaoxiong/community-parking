@@ -471,12 +471,18 @@
                 </div>
                 <span id="vgWfSubline">从南门入口直行 35m 后左转，即达 5号楼1单元</span>
               </div>
-              <div class="vg-wf-stage">
+              <div class="vg-wf-stage" id="vgWfStageBox">
                 <svg id="vgWfSvg" class="vg-wf-svg" viewBox="0 0 145 100" preserveAspectRatio="xMidYMid meet" aria-label="前往单元门第一视角导视图"></svg>
-                <div class="vg-wf-relocate-pill">📍 轻触身边楼号校准，或点右侧定位</div>
+                <div class="vg-wf-top-tools">
+                  <button type="button" id="vgWfOrientBtn" class="vg-wf-tool-pill" title="切换前进方向朝上（左转即屏幕左）与正北全览">⬆️ 朝向跟随</button>
+                  <button type="button" id="vgWfExpandBtn" class="vg-wf-tool-pill" title="展开或收起大尺寸导引画布">⛶ 放大</button>
+                </div>
                 <button type="button" id="vgWfLocateMeBtn" class="vg-wf-locate-btn" title="结合大门与单元门坐标测算我当前在院内的位置">⌖ 我在哪</button>
               </div>
-              <div id="vgWfGatePills" class="vg-wf-gate-pills" role="group" aria-label="切换当前所在入口"></div>
+              <div class="vg-wf-foot-bar">
+                <div id="vgWfGatePills" class="vg-wf-gate-pills" role="group" aria-label="切换当前所在入口"></div>
+                <span class="vg-wf-micro-tip">💡 轻触图上任意身边楼号或上方入口，即可重算左右拐路线</span>
+              </div>
             </div>
 
             <div class="vg-guest-nav-split">

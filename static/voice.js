@@ -4344,8 +4344,78 @@
       "请说出或输入来访信息（如：发个5栋外卖闪送码 / 明天鄂A88990来5栋探亲）："
     );
 
-    // Apple Maps Heading-Up Sanitized Wayfinding Renderer + 0ms Tap-to-Relocate
+    // Apple Maps Heading-Up + Smart Auto-Framing Sanitized Wayfinding Renderer
     let lastWfData = null;
+    let wfHeadingUp = true;
+    let wfExpanded = false;
+
+    const computeSmartWayfindingViewBox = (wf, ww, wh, rotDeg, useHeadingUp) => {
+      const px = (v) => (Number(v || 0) / 100) * ww;
+      const py = (v) => (Number(v || 0) / 100) * wh;
+      const cx = ww / 2;
+      const cy = wh / 2;
+      const rad = ((useHeadingUp ? rotDeg : 0) * Math.PI) / 180.0;
+      const cosA = Math.cos(rad);
+      const sinA = Math.sin(rad);
+      const rotPt = (x, y) => [
+        cx + (x - cx) * cosA - (y - cy) * sinA,
+        cy + (x - cx) * sinA + (y - cy) * cosA,
+      ];
+
+      if (!useHeadingUp) {
+        return { vb: `0 0 ${ww.toFixed(2)} ${wh.toFixed(2)}`, invScale: 0.92 };
+      }
+
+      const routeSvg = (wf.path_points || []).map(([x, y]) => [px(x), py(y)]);
+      const focusRaw = [
+        [px(wf.origin.x), py(wf.origin.y)],
+        [px(wf.target.door_x), py(wf.target.door_y)],
+        ...routeSvg,
+      ];
+      // Include neighboring buildings along the route corridor as visual landmarks
+      (wf.buildings || []).forEach((b) => {
+        const bx = px(b.map_x);
+        const by = py(b.map_y);
+        if (b.is_target) {
+          focusRaw.push([bx, by]);
+          return;
+        }
+        const nearRoute = routeSvg.some(([rx, ry]) => Math.hypot(bx - rx, by - ry) <= 30.0);
+        if (nearRoute) focusRaw.push([bx, by]);
+      });
+
+      let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+      focusRaw.forEach(([x, y]) => {
+        const [rx, ry] = rotPt(x, y);
+        if (rx < minX) minX = rx;
+        if (ry < minY) minY = ry;
+        if (rx > maxX) maxX = rx;
+        if (ry > maxY) maxY = ry;
+      });
+
+      // Add extra headroom above target & below origin so callout badges never clip!
+      let spanX = Math.max(44, (maxX - minX) * 1.34 + 14);
+      let spanY = Math.max(36, (maxY - minY) * 1.38 + 16);
+      const stageEl = el("vgWfStageBox");
+      const stageAspect =
+        stageEl && stageEl.clientWidth > 40 && stageEl.clientHeight > 40
+          ? stageEl.clientWidth / stageEl.clientHeight
+          : 1.85;
+      if (spanX / spanY < stageAspect) {
+        spanX = spanY * stageAspect;
+      } else {
+        spanY = spanX / stageAspect;
+      }
+      const midX = (minX + maxX) / 2;
+      const midY = (minY + maxY) / 2;
+      const scaleRatio = Math.max(spanX / ww, spanY / wh);
+      const invScale = Math.max(0.54, Math.min(1.0, scaleRatio * 1.08));
+      return {
+        vb: `${(midX - spanX / 2).toFixed(2)} ${(midY - spanY / 2).toFixed(2)} ${spanX.toFixed(2)} ${spanY.toFixed(2)}`,
+        invScale,
+      };
+    };
+
     const renderWayfindingCard = (wf) => {
       if (!wf || !wf.ok) return;
       lastWfData = wf;
@@ -4360,68 +4430,151 @@
       const wh = Number(wf.world_h || 100);
       const px = (v) => +((Number(v || 0) / 100) * ww).toFixed(2);
       const py = (v) => +((Number(v || 0) / 100) * wh).toFixed(2);
-      svg.setAttribute("viewBox", `0 0 ${ww.toFixed(2)} ${wh.toFixed(2)}`);
 
-      const rot = Number(wf.heading_deg || 0);
+      const rot = wfHeadingUp ? Number(wf.heading_deg || 0) : 0;
+      const { vb, invScale } = computeSmartWayfindingViewBox(wf, ww, wh, Number(wf.heading_deg || 0), wfHeadingUp);
+      svg.setAttribute("viewBox", vb);
+
       const cx = (ww / 2).toFixed(2);
       const cy = (wh / 2).toFixed(2);
       const unrot = (-rot).toFixed(1);
 
       let gBody = "";
+      // 1. Subtle courtyard lawns
+      (wf.greens || []).forEach((gr) => {
+        gBody += `<rect x="${px(gr.x)}" y="${py(gr.y)}" width="${px(gr.w)}" height="${py(gr.h)}" rx="2.0" fill="rgba(52, 199, 89, 0.08)"/>`;
+      });
+
+      // 2. Apple Maps 3-layer cased vehicular roads
       (wf.roads || []).forEach((r) => {
         const pts = (r.points || []).map(([x, y]) => `${px(x)},${py(y)}`).join(" ");
         if (pts) {
-          gBody += `<polyline points="${pts}" fill="none" stroke="#cbd5e1" stroke-width="${(r.width || 4.4).toFixed(1)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+          const rw = Math.max(2.2, Number(r.width || 4.2));
+          gBody += `<polyline points="${pts}" fill="none" stroke="rgba(30, 41, 59, 0.18)" stroke-width="${(rw + 0.55).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+          gBody += `<polyline points="${pts}" fill="none" stroke="#e2e8f0" stroke-width="${rw.toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>`;
         }
       });
+
+      // 3. Delicate contrast-haloed courtyard walkways (no ugly heavy dashes!)
       (wf.walkways || []).forEach((w) => {
         const pts = (w.points || []).map(([x, y]) => `${px(x)},${py(y)}`).join(" ");
         if (pts) {
-          gBody += `<polyline points="${pts}" fill="none" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="1.8,1.8" stroke-linecap="round"/>`;
+          gBody += `<polyline points="${pts}" fill="none" stroke="rgba(255, 255, 255, 0.85)" stroke-width="${(1.3 * invScale).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+          gBody += `<polyline points="${pts}" fill="none" stroke="#0d9488" stroke-width="${(0.75 * invScale).toFixed(2)}" stroke-dasharray="${(0.8 * invScale).toFixed(2)},${(1.4 * invScale).toFixed(2)}" stroke-linecap="round"/>`;
         }
       });
-      (wf.buildings || []).forEach((b) => {
-        const bx = px(b.map_x) - px(b.map_w) / 2;
-        const by = py(b.map_y) - py(b.map_h) / 2;
-        const bw = px(b.map_w);
-        const bh = py(b.map_h);
-        const cxB = px(b.map_x);
-        const cyB = py(b.map_y);
-        const fill = b.is_target ? "rgba(4, 120, 87, 0.16)" : "rgba(148, 163, 184, 0.22)";
-        const stroke = b.is_target ? "#047857" : "#94a3b8";
-        gBody += `<g data-wf-unit="${escHtmlAd(b.unit_id)}" style="cursor:pointer;">
-          <rect x="${bx.toFixed(2)}" y="${by.toFixed(2)}" width="${bw.toFixed(2)}" height="${bh.toFixed(2)}" rx="1.8" fill="${fill}" stroke="${stroke}" stroke-width="${b.is_target ? "0.9" : "0.45"}"/>
-          <g transform="translate(${cxB.toFixed(2)} ${cyB.toFixed(2)}) rotate(${unrot})">
-            <text x="0" y="1.2" text-anchor="middle" font-size="${b.is_target ? "3.8" : "3.2"}" font-weight="800" fill="${b.is_target ? "#065f46" : "#475569"}">${escHtmlAd(b.short_label)}</text>
-          </g>
-        </g>`;
-      });
-      (wf.gates || []).forEach((g) => {
-        const gx = px(g.x);
-        const gy = py(g.y);
-        gBody += `<g data-wf-gate="${escHtmlAd(g.gate_id)}" style="cursor:pointer;" transform="translate(${gx.toFixed(2)} ${gy.toFixed(2)}) rotate(${unrot})">
-          <rect x="-8.5" y="-3.2" width="17" height="6.4" rx="3.2" fill="#0f172a"/>
-          <text x="0" y="1.1" text-anchor="middle" font-size="2.9" font-weight="700" fill="#f8fafc">${escHtmlAd(g.name)}</text>
-        </g>`;
-      });
 
-      const routePts = (wf.path_points || []).map(([x, y]) => `${px(x)},${py(y)}`).join(" ");
+      // 4. Glowing Apple Maps emerald walking route + directional chevrons `➤`
+      const routeArr = (wf.path_points || []).map(([x, y]) => [px(x), py(y)]);
+      const routePts = routeArr.map(([x, y]) => `${x},${y}`).join(" ");
       if (routePts) {
-        gBody += `<polyline points="${routePts}" fill="none" stroke="rgba(4,120,87,0.25)" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>`;
-        gBody += `<polyline points="${routePts}" fill="none" stroke="#059669" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`;
+        gBody += `<polyline points="${routePts}" fill="none" stroke="#ffffff" stroke-width="${(3.8 * invScale).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+        gBody += `<polyline points="${routePts}" fill="none" stroke="#059669" stroke-width="${(2.2 * invScale).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+        // Draw crisp white directional chevrons along the route
+        let accum = 0;
+        let nextAt = 6.5 * invScale;
+        const stepChev = 11.0 * invScale;
+        for (let i = 0; i < routeArr.length - 1; i++) {
+          const [x1, y1] = routeArr[i];
+          const [x2, y2] = routeArr[i + 1];
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          const seg = Math.hypot(dx, dy);
+          if (seg < 0.2) continue;
+          const ang = (Math.atan2(dy, dx) * 180) / Math.PI;
+          while (nextAt <= accum + seg - 2.0 * invScale) {
+            const t = (nextAt - accum) / seg;
+            const mx = x1 + dx * t;
+            const my = y1 + dy * t;
+            const s = 0.85 * invScale;
+            gBody += `<polygon transform="translate(${mx.toFixed(2)} ${my.toFixed(2)}) rotate(${ang.toFixed(1)})" points="${(1.2 * s).toFixed(2)},0 ${(-0.8 * s).toFixed(2)},${(-0.8 * s).toFixed(2)} ${(-0.35 * s).toFixed(2)},0 ${(-0.8 * s).toFixed(2)},${(0.8 * s).toFixed(2)}" fill="#ffffff"/>`;
+            nextAt += stepChev;
+          }
+          accum += seg;
+        }
       }
+
       const ox = px(wf.origin.x);
       const oy = py(wf.origin.y);
       const tx = px(wf.target.door_x);
       const ty = py(wf.target.door_y);
+
+      // 5. Crisp upright Apple Maps Building Pills (zero giant boxy rectangles colliding with roads!)
+      (wf.buildings || []).forEach((b) => {
+        const cxB = px(b.map_x);
+        const cyB = py(b.map_y);
+        if (b.is_target) {
+          // Soft emerald footprint aura on target building; unified callout rendered at door if close!
+          const distToDoor = Math.hypot(cxB - tx, cyB - ty);
+          gBody += `<circle cx="${cxB.toFixed(2)}" cy="${cyB.toFixed(2)}" r="${(4.6 * invScale).toFixed(2)}" fill="rgba(5, 150, 105, 0.14)"/>`;
+          if (distToDoor >= 9.5 * invScale) {
+            const bShort = `${String(b.unit_id || "").split("-")[0]}栋`;
+            const pw = (bShort.length * 2.2 + 3.2) * invScale;
+            const ph = 3.6 * invScale;
+            gBody += `<g data-wf-unit="${escHtmlAd(b.unit_id)}" transform="translate(${cxB.toFixed(2)} ${cyB.toFixed(2)}) rotate(${unrot})" style="cursor:pointer;">
+              <rect x="${(-pw / 2).toFixed(2)}" y="${(-ph / 2).toFixed(2)}" width="${pw.toFixed(2)}" height="${ph.toFixed(2)}" rx="${(1.2 * invScale).toFixed(2)}" fill="#ecfdf5" stroke="#059669" stroke-width="${(0.5 * invScale).toFixed(2)}"/>
+              <text x="0" y="${(0.95 * invScale).toFixed(2)}" text-anchor="middle" font-size="${(2.6 * invScale).toFixed(2)}" font-weight="800" fill="#065f46">${escHtmlAd(bShort)}</text>
+            </g>`;
+          }
+          return;
+        }
+        const lbl = b.short_label || b.unit_id;
+        const pw = Math.max(7.2, lbl.length * 2.15 + 3.0) * invScale;
+        const ph = 3.6 * invScale;
+        gBody += `<g data-wf-unit="${escHtmlAd(b.unit_id)}" transform="translate(${cxB.toFixed(2)} ${cyB.toFixed(2)}) rotate(${unrot})" style="cursor:pointer;">
+          <rect x="${(-pw / 2).toFixed(2)}" y="${(-ph / 2).toFixed(2)}" width="${pw.toFixed(2)}" height="${ph.toFixed(2)}" rx="${(1.2 * invScale).toFixed(2)}" fill="rgba(255, 255, 255, 0.96)" stroke="#64748b" stroke-width="${(0.42 * invScale).toFixed(2)}"/>
+          <text x="0" y="${(0.95 * invScale).toFixed(2)}" text-anchor="middle" font-size="${(2.5 * invScale).toFixed(2)}" font-weight="700" fill="#1e293b">${escHtmlAd(lbl)}</text>
+        </g>`;
+      });
+
+      // 6. Non-origin gates (origin gate gets its own clear blue start badge so they never double-stack!)
+      (wf.gates || []).forEach((g) => {
+        if (wf.origin.gate_id && g.gate_id === wf.origin.gate_id) return;
+        const gx = px(g.x);
+        const gy = py(g.y);
+        const gw = Math.max(11, String(g.name || "").length * 2.3 + 3.4) * invScale;
+        const gh = 3.8 * invScale;
+        gBody += `<g data-wf-gate="${escHtmlAd(g.gate_id)}" style="cursor:pointer;" transform="translate(${gx.toFixed(2)} ${gy.toFixed(2)}) rotate(${unrot})">
+          <rect x="${(-gw / 2).toFixed(2)}" y="${(-gh / 2).toFixed(2)}" width="${gw.toFixed(2)}" height="${gh.toFixed(2)}" rx="${(gh / 2).toFixed(2)}" fill="#334155" stroke="#fff" stroke-width="${(0.4 * invScale).toFixed(2)}"/>
+          <text x="0" y="${(0.95 * invScale).toFixed(2)}" text-anchor="middle" font-size="${(2.4 * invScale).toFixed(2)}" font-weight="700" fill="#f8fafc">${escHtmlAd(g.name)}</text>
+        </g>`;
+      });
+
+      // 7. Key Turn Callout Dot (`↰` / `↱`)
+      if (Array.isArray(wf.turn_points) && wf.turn_points.length > 0) {
+        const tp0 = wf.turn_points[0];
+        const tpx = px(tp0.x);
+        const tpy = py(tp0.y);
+        gBody += `<g transform="translate(${tpx.toFixed(2)} ${tpy.toFixed(2)}) rotate(${unrot})" pointer-events="none">
+          <circle cx="0" cy="0" r="${(2.3 * invScale).toFixed(2)}" fill="#f59e0b" stroke="#ffffff" stroke-width="${(0.55 * invScale).toFixed(2)}"/>
+          <text x="0" y="${(0.95 * invScale).toFixed(2)}" text-anchor="middle" font-size="${(2.5 * invScale).toFixed(2)}" font-weight="900" fill="#ffffff">${escHtmlAd(tp0.icon)}</text>
+        </g>`;
+      }
+
+      // 8. Origin Blue Puck + Non-Occluded Callout (`▲ 起点：南门`)
       if (wf.gps_location && wf.gps_location.accuracy_pct_r) {
         const haloR = Math.max(4, px(wf.gps_location.accuracy_pct_r));
         gBody += `<circle cx="${ox.toFixed(2)}" cy="${oy.toFixed(2)}" r="${haloR.toFixed(2)}" fill="rgba(0, 113, 227, 0.14)" stroke="rgba(0, 113, 227, 0.35)" stroke-width="0.4"/>`;
       }
-      gBody += `<circle cx="${ox.toFixed(2)}" cy="${oy.toFixed(2)}" r="2.8" fill="#0071e3" stroke="#fff" stroke-width="1"/>`;
-      gBody += `<g transform="translate(${tx.toFixed(2)} ${ty.toFixed(2)}) rotate(${unrot})">
-        <circle cx="0" cy="0" r="3.1" fill="#047857" stroke="#fff" stroke-width="1"/>
-        <text x="0" y="-4.5" text-anchor="middle" font-size="3.5" font-weight="900" fill="#047857">🎯 单元门</text>
+      const origTxt = `▲ 起点：${wf.origin.label || "当前位置"}`;
+      const ow = (origTxt.length * 2.15 + 3.8) * invScale;
+      const oh = 4.0 * invScale;
+      gBody += `<g transform="translate(${ox.toFixed(2)} ${oy.toFixed(2)}) rotate(${unrot})" pointer-events="none">
+        <circle cx="0" cy="0" r="${(3.4 * invScale).toFixed(2)}" fill="rgba(0, 113, 227, 0.22)"/>
+        <circle cx="0" cy="0" r="${(2.1 * invScale).toFixed(2)}" fill="#0071e3" stroke="#ffffff" stroke-width="${(0.7 * invScale).toFixed(2)}"/>
+        <rect x="${(-ow / 2).toFixed(2)}" y="${(2.8 * invScale).toFixed(2)}" width="${ow.toFixed(2)}" height="${oh.toFixed(2)}" rx="${(oh / 2).toFixed(2)}" fill="#0071e3" stroke="#ffffff" stroke-width="${(0.45 * invScale).toFixed(2)}"/>
+        <text x="0" y="${(5.65 * invScale).toFixed(2)}" text-anchor="middle" font-size="${(2.45 * invScale).toFixed(2)}" font-weight="800" fill="#ffffff">${escHtmlAd(origTxt)}</text>
+      </g>`;
+
+      // 9. Unified Collision-Free Target Unit-Door Callout (`🎯 6栋1单元门`)
+      const targetShort = `🎯 ${String(wf.target.unit_id || "").replace("-", "栋")}单元门`;
+      const tw = (targetShort.length * 2.25 + 4.2) * invScale;
+      const th = 4.3 * invScale;
+      gBody += `<g transform="translate(${tx.toFixed(2)} ${ty.toFixed(2)}) rotate(${unrot})" pointer-events="none">
+        <circle cx="0" cy="0" r="${(3.8 * invScale).toFixed(2)}" fill="rgba(4, 120, 87, 0.24)"/>
+        <circle cx="0" cy="0" r="${(2.25 * invScale).toFixed(2)}" fill="#047857" stroke="#ffffff" stroke-width="${(0.75 * invScale).toFixed(2)}"/>
+        <rect x="${(-tw / 2).toFixed(2)}" y="${(-3.0 * invScale - th).toFixed(2)}" width="${tw.toFixed(2)}" height="${th.toFixed(2)}" rx="${(th / 2).toFixed(2)}" fill="#047857" stroke="#ffffff" stroke-width="${(0.55 * invScale).toFixed(2)}"/>
+        <text x="0" y="${(-3.0 * invScale - th + 2.95 * invScale).toFixed(2)}" text-anchor="middle" font-size="${(2.65 * invScale).toFixed(2)}" font-weight="900" fill="#ffffff">${escHtmlAd(targetShort)}</text>
       </g>`;
 
       svg.innerHTML = `<g id="vgWfRotGroup" transform="rotate(${rot.toFixed(1)} ${cx} ${cy})">${gBody}</g>`;
@@ -4438,6 +4591,21 @@
           .join("");
       }
     };
+
+    el("vgWfOrientBtn")?.addEventListener("click", () => {
+      wfHeadingUp = !wfHeadingUp;
+      const btn = el("vgWfOrientBtn");
+      if (btn) btn.textContent = wfHeadingUp ? "⬆️ 朝向跟随" : "🧭 正北全览";
+      if (lastWfData) renderWayfindingCard(lastWfData);
+    });
+
+    el("vgWfExpandBtn")?.addEventListener("click", () => {
+      wfExpanded = !wfExpanded;
+      el("vgWfStageBox")?.classList.toggle("is-expanded", wfExpanded);
+      const btn = el("vgWfExpandBtn");
+      if (btn) btn.textContent = wfExpanded ? "🗕 收起" : "⛶ 放大";
+      if (lastWfData) renderWayfindingCard(lastWfData);
+    });
 
     const fetchWayfindingUpdate = async (paramsObj = {}) => {
       const u = applyWsParam(new URL("/api/visitor/wayfinding", window.location.origin));

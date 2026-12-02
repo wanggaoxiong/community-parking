@@ -528,6 +528,28 @@ def solve_gps_to_floorplan_xy(
             est_my = dc_y + b_coef * ux_s + a_coef * uy_s
             raw_x = est_mx / m_per_x
             raw_y = est_my / m_per_y
+
+            # Local Inverse-Distance-Weighting (IDW) residual correction for field-calibrated unit doors:
+            # Eliminates hand-drawn floor-plan scale distortion near calibrated doors (0m residual at d->0)
+            w_sum = 0.0
+            rx_sum = 0.0
+            ry_sum = 0.0
+            for (sx_i, sy_i), (dx_i, dy_i) in zip(src_pts, dst_pts):
+                pred_mx_i = dc_x + a_coef * (sx_i - sc_x) - b_coef * (sy_i - sc_y)
+                pred_my_i = dc_y + b_coef * (sx_i - sc_x) + a_coef * (sy_i - sc_y)
+                res_x_pct = (dx_i - pred_mx_i) / m_per_x
+                res_y_pct = (dy_i - pred_my_i) / m_per_y
+                d_anchor_m = math.hypot(ux_s - (sx_i - sc_x), uy_s - (sy_i - sc_y))
+                decay = math.exp(-((d_anchor_m / 65.0) ** 2))
+                w_i = (1.0 / (max(1.2, d_anchor_m) ** 2)) * decay
+                w_sum += w_i
+                rx_sum += w_i * res_x_pct
+                ry_sum += w_i * res_y_pct
+            if w_sum > 1e-4:
+                # Blend smoothly so far-away points (`w_sum` tiny) keep global similarity transform
+                blend = min(1.0, w_sum * 18.0)
+                raw_x += blend * (rx_sum / w_sum)
+                raw_y += blend * (ry_sum / w_sum)
         else:
             raw_x = anchors[0][2] + (u_e / m_per_x)
             raw_y = anchors[0][3] - (u_n / m_per_y)
@@ -671,6 +693,7 @@ def build_sanitized_wayfinding_payload(
 
     # Compute 2D cross-product turns in SVG space (`y` points downward: `cross < 0` => Left turn, `cross > 0` => Right turn)
     steps: List[Dict[str, Any]] = []
+    turn_points: List[Dict[str, Any]] = []
     first_turn_Action = ""
     first_turn_after_m = 0
     for i in range(len(simp_pts) - 1):
@@ -691,10 +714,12 @@ def build_sanitized_wayfinding_payload(
                 if not first_turn_Action:
                     first_turn_Action, first_turn_after_m = "left", steps[0]["meters"]
                 steps.append({"action": "left", "icon": "↰", "label": f"左转走 {seg_len}m", "meters": seg_len})
+                turn_points.append({"x": round(p0[0], 2), "y": round(p0[1], 2), "icon": "↰", "action": "left", "label": "左转"})
             else:
                 if not first_turn_Action:
                     first_turn_Action, first_turn_after_m = "right", steps[0]["meters"]
                 steps.append({"action": "right", "icon": "↱", "label": f"右转走 {seg_len}m", "meters": seg_len})
+                turn_points.append({"x": round(p0[0], 2), "y": round(p0[1], 2), "icon": "↱", "action": "right", "label": "右转"})
 
     if first_turn_Action == "left":
         headline = f"↰ 前方左转 · 全程 {total_m}m"
@@ -725,6 +750,7 @@ def build_sanitized_wayfinding_payload(
         if not is_target and b_no in seen_bldgs:
             continue
         seen_bldgs.add(b_no)
+        udx, udy = resolve_unit_door_xy(u, topo)
         sanitized_buildings.append(
             {
                 "unit_id": uid,
@@ -734,6 +760,8 @@ def build_sanitized_wayfinding_payload(
                 "map_y": float(u.get("map_y") or 50.0),
                 "map_w": float(u.get("map_w") or 12.0),
                 "map_h": float(u.get("map_h") or 6.8),
+                "door_x": udx,
+                "door_y": udy,
             }
         )
 
@@ -775,6 +803,8 @@ def build_sanitized_wayfinding_payload(
         },
         "path_points": raw_pts,
         "turn_steps": steps,
+        "turn_points": turn_points,
+        "greens": [{"x": float(gr.get("x", 0)), "y": float(gr.get("y", 0)), "w": float(gr.get("w", 0)), "h": float(gr.get("h", 0))} for gr in (topo.get("greens") or [])],
         "gates": [{"gate_id": str(g.get("gate_id") or ""), "name": str(g.get("name") or "入口"), "x": float(g.get("x", 47.0)), "y": float(g.get("y", 96.5))} for g in gates],
         "roads": [{"points": r.get("points") or [], "width": float(r.get("width") or 4.4)} for r in (topo.get("roads") or []) if r.get("points")],
         "walkways": [{"points": w.get("points") or []} for w in (topo.get("walkways") or []) if w.get("points")],
@@ -1520,6 +1550,96 @@ class VisitorPassManager:
                 ).fetchall()
         return [self._project_tenant(dict(r), include_token=True, now_ts=now) for r in rows]
 
+    # ------------------------------------------------------------------
+    # Platform-Controlled Scoped Field-Survey Tokens (`fs_...` — Door & Gate Geo-Calibration Only)
+    # ------------------------------------------------------------------
+    def create_field_survey_token(
+        self,
+        label: str = "现场门位踩点专链",
+        valid_hours: int = 24,
+        now_ts: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        now = float(now_ts if now_ts is not None else time.time())
+        ws_id = self._ws_id()
+        hrs = max(1, min(168, int(valid_hours or 24)))
+        sid = f"FS_{secrets.token_hex(4).upper()}"
+        stok = f"fs_{secrets.token_urlsafe(14)[:18]}"
+        valid_until = now + hrs * 3600.0
+        clean_lbl = str(label or "现场门位踩点专链").strip()[:32] or "现场门位踩点专链"
+        with self._lock, self.db._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO field_survey_tokens (
+                    survey_id, workspace_id, survey_token, label, status, updates_count, created_at, valid_until
+                ) VALUES (?, ?, ?, ?, 'ACTIVE', 0, ?, ?)
+                """,
+                (sid, ws_id, stok, clean_lbl, now, valid_until),
+            )
+        return {
+            "survey_id": sid,
+            "workspace_id": ws_id,
+            "survey_token": stok,
+            "label": clean_lbl,
+            "status": "ACTIVE",
+            "valid_until": valid_until,
+            "remaining_hours": hrs,
+            "updates_count": 0,
+        }
+
+    def verify_field_survey_token(self, survey_token: str, bump_count: bool = False, now_ts: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        now = float(now_ts if now_ts is not None else time.time())
+        tok = str(survey_token or "").strip()
+        if len(tok) < 8:
+            return None
+        ws_id = self._ws_id()
+        with self._lock, self.db._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM field_survey_tokens WHERE workspace_id = ? AND survey_token = ?",
+                (ws_id, tok),
+            ).fetchone()
+            if not row:
+                return None
+            rd = dict(row)
+            if rd["status"] != "ACTIVE" or float(rd["valid_until"]) <= now:
+                return None
+            if bump_count:
+                conn.execute(
+                    "UPDATE field_survey_tokens SET updates_count = updates_count + 1 WHERE survey_id = ?",
+                    (rd["survey_id"],),
+                )
+                rd["updates_count"] = int(rd.get("updates_count") or 0) + 1
+            return rd
+
+    def revoke_field_survey_token(self, survey_id: str, now_ts: Optional[float] = None) -> bool:
+        now = float(now_ts if now_ts is not None else time.time())
+        ws_id = self._ws_id()
+        with self._lock, self.db._connect() as conn:
+            cur = conn.execute(
+                "UPDATE field_survey_tokens SET status = 'REVOKED', revoked_at = ? WHERE workspace_id = ? AND survey_id = ?",
+                (now, ws_id, str(survey_id or "").strip()),
+            )
+            return cur.rowcount > 0
+
+    def list_field_survey_tokens(self, now_ts: Optional[float] = None) -> List[Dict[str, Any]]:
+        now = float(now_ts if now_ts is not None else time.time())
+        ws_id = self._ws_id()
+        with self._lock, self.db._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM field_survey_tokens WHERE workspace_id = ? AND status = 'ACTIVE' AND valid_until > ? ORDER BY created_at DESC LIMIT 15",
+                (ws_id, now),
+            ).fetchall()
+        return [
+            {
+                "survey_id": r["survey_id"],
+                "survey_token": r["survey_token"],
+                "label": r["label"],
+                "updates_count": int(r["updates_count"] or 0),
+                "remaining_hours": max(0, int(round((float(r["valid_until"]) - now) / 3600.0))),
+                "valid_until": float(r["valid_until"]),
+            }
+            for r in rows
+        ]
+
     def recognize_plate_ram(
         self,
         raw_image_bytes: bytes,
@@ -1879,6 +1999,91 @@ def try_handle_visitor_and_inspection_http(
             handler._send_json({"ok": True, "delegations": vp_mgr.list_unit_delegations(uid_f)})
             return True
 
+        if path in ("/field-calibrate", "/field-calibrate/"):
+            from app.field_calibrator import render_field_calibrator_html
+            from http import HTTPStatus
+
+            html_b = render_field_calibrator_html(ctx.community_name(), ws_id).encode("utf-8")
+            handler.send_response(HTTPStatus.OK)
+            handler.send_header("Content-Type", "text/html; charset=utf-8")
+            handler.send_header("Content-Length", str(len(html_b)))
+            handler.send_header("Cache-Control", "no-store")
+            handler.send_header("Connection", "close")
+            handler.end_headers()
+            handler.wfile.write(html_b)
+            return True
+
+        if path == "/api/field-survey/state":
+            stok = str((qs.get("survey_token") or qs.get("survey") or [""])[0]).strip()
+            adm_t = _extract_any_token(qs, handler.headers)
+            has_survey = vp_mgr.verify_field_survey_token(stok) is not None if stok else False
+            has_admin = ctx.verify_admin_token(adm_t)
+            if not (has_survey or has_admin):
+                handler._send_json({"ok": False, "error": "需要平台管理口令或有效的限时现场踩点专链"}, 401 if not stok else 403)
+                return True
+            smap_fs = ctx.db.get_site_map(include_backdrop=False)
+            topo_fs = smap_fs.get("topology") or {}
+            aspect_fs = max(0.45, min(2.6, float(smap_fs.get("aspect_ratio") or 1.45)))
+            ww_fs = round(100.0 * aspect_fs, 3) if aspect_fs >= 1.0 else 100.0
+            wh_fs = 100.0 if aspect_fs >= 1.0 else round(100.0 / aspect_fs, 3)
+            gates_fs = []
+            anchor_cnt = 0
+            for g in topo_fs.get("gates") or []:
+                has_g = g.get("lat") not in (None, "") and g.get("lon") not in (None, "")
+                if has_g:
+                    anchor_cnt += 1
+                gates_fs.append(
+                    {
+                        "gate_id": str(g.get("gate_id") or ""),
+                        "name": str(g.get("name") or "入口"),
+                        "x": float(g.get("x", 47.0)),
+                        "y": float(g.get("y", 96.5)),
+                        "lat": float(g["lat"]) if has_g else None,
+                        "lon": float(g["lon"]) if has_g else None,
+                        "has_gps": has_g,
+                    }
+                )
+            units_fs = []
+            for u in ctx.db.list_units():
+                has_u = u.get("door_lat") not in (None, "") and u.get("door_lon") not in (None, "")
+                if has_u:
+                    anchor_cnt += 1
+                units_fs.append(
+                    {
+                        "unit_id": u["unit_id"],
+                        "name": u.get("name") or u["unit_id"],
+                        "map_x": float(u.get("map_x") or 50.0),
+                        "map_y": float(u.get("map_y") or 50.0),
+                        "door_x": float(u.get("door_x") if u.get("door_x") is not None else u.get("map_x", 50.0)),
+                        "door_y": float(u.get("door_y") if u.get("door_y") is not None else u.get("map_y", 50.0)),
+                        "lat": float(u["door_lat"]) if has_u else None,
+                        "lon": float(u["door_lon"]) if has_u else None,
+                        "has_gps": has_u,
+                    }
+                )
+            handler._send_json(
+                {
+                    "ok": True,
+                    "community_name": ctx.community_name(),
+                    "world_w": ww_fs,
+                    "world_h": wh_fs,
+                    "anchor_count": anchor_cnt,
+                    "gates": gates_fs,
+                    "units": units_fs,
+                    "roads": [{"points": r.get("points") or [], "width": float(r.get("width") or 4.4)} for r in (topo_fs.get("roads") or []) if r.get("points")],
+                    "walkways": [{"points": w.get("points") or []} for w in (topo_fs.get("walkways") or []) if w.get("points")],
+                }
+            )
+            return True
+
+        if path == "/api/field-survey/list-tokens":
+            adm_t = _extract_any_token(qs, handler.headers)
+            if not ctx.verify_admin_token(adm_t):
+                handler._send_json({"ok": False, "error": "仅平台管理员可查看现场踩点专链"}, 401)
+                return True
+            handler._send_json({"ok": True, "tokens": vp_mgr.list_field_survey_tokens()})
+            return True
+
         if path == "/api/patrol/passes":
             tok = _extract_any_token(qs, handler.headers)
             locked, retry_s = auth_shield.check_locked("patrol", ws_id, client_ip)
@@ -1907,6 +2112,9 @@ def try_handle_visitor_and_inspection_http(
         "/api/tenant/create",
         "/api/tenant/update-self",
         "/api/tenant/revoke",
+        "/api/field-survey/create-token",
+        "/api/field-survey/revoke-token",
+        "/api/field-survey/calibrate-node",
         "/api/patrol/verify-visitor",
         "/api/patrol/ocr-plate",
         "/api/patrol/lookup-plate",
@@ -1925,6 +2133,83 @@ def try_handle_visitor_and_inspection_http(
         return True
 
     tok = _extract_any_token(qs, handler.headers, body)
+
+    if path == "/api/field-survey/create-token":
+        if not ctx.verify_admin_token(tok):
+            handler._send_json({"ok": False, "error": "仅平台管理员可签发现场踩点专链"}, 401)
+            return True
+        fs_rec = vp_mgr.create_field_survey_token(
+            label=str(body.get("label") or "现场门位踩点专链"),
+            valid_hours=int(body.get("valid_hours") or 24),
+        )
+        handler._send_json({"ok": True, "survey": fs_rec})
+        return True
+
+    if path == "/api/field-survey/revoke-token":
+        if not ctx.verify_admin_token(tok):
+            handler._send_json({"ok": False, "error": "仅平台管理员可吊销现场踩点专链"}, 401)
+            return True
+        ok_fs = vp_mgr.revoke_field_survey_token(str(body.get("survey_id") or ""))
+        handler._send_json({"ok": ok_fs}, 200 if ok_fs else 404)
+        return True
+
+    if path == "/api/field-survey/calibrate-node":
+        stok_b = str((qs.get("survey_token") or qs.get("survey") or [body.get("survey_token") or ""])[0]).strip()
+        has_survey_b = vp_mgr.verify_field_survey_token(stok_b, bump_count=True) is not None if stok_b else False
+        has_admin_b = ctx.verify_admin_token(tok)
+        if not (has_survey_b or has_admin_b):
+            handler._send_json({"ok": False, "error": "现场踩点授权无效或已过期"}, 403 if stok_b else 401)
+            return True
+
+        n_kind = str(body.get("node_kind") or "").strip().lower()
+        n_id = str(body.get("node_id") or "").strip()
+        lat_in = body.get("lat")
+        lon_in = body.get("lon")
+        mx_in = body.get("map_x")
+        my_in = body.get("map_y")
+        updated_lbl = n_id
+
+        if n_kind == "gate":
+            smap_cur = ctx.db.get_site_map(include_backdrop=False)
+            gates_cur = list((smap_cur.get("topology") or {}).get("gates") or [])
+            matched_g = next((g for g in gates_cur if str(g.get("gate_id") or "") == n_id), None)
+            if not matched_g:
+                handler._send_json({"ok": False, "error": "未找到指定的大门出入口"}, 404)
+                return True
+            if mx_in is not None and my_in is not None:
+                matched_g["x"] = round(max(0.5, min(99.5, float(mx_in))), 2)
+                matched_g["y"] = round(max(0.5, min(99.5, float(my_in))), 2)
+            if lat_in is not None and lon_in is not None:
+                matched_g["lat"] = round(float(lat_in), 6)
+                matched_g["lon"] = round(float(lon_in), 6)
+            updated_lbl = str(matched_g.get("name") or n_id)
+            ctx.db.apply_sitemap_layout(topology_patch={"gates": gates_cur})
+        elif n_kind == "unit":
+            units_cur = ctx.db.list_units()
+            matched_u = next((u for u in units_cur if u["unit_id"] == n_id), None)
+            if not matched_u:
+                handler._send_json({"ok": False, "error": "未找到指定的楼栋单元"}, 404)
+                return True
+            patch_u = dict(matched_u)
+            if mx_in is not None and my_in is not None:
+                patch_u["door_x"] = round(max(0.5, min(99.5, float(mx_in))), 2)
+                patch_u["door_y"] = round(max(0.5, min(99.5, float(my_in))), 2)
+                patch_u["door_custom"] = 1
+            if lat_in is not None and lon_in is not None:
+                patch_u["door_lat"] = round(float(lat_in), 6)
+                patch_u["door_lon"] = round(float(lon_in), 6)
+            updated_lbl = str(matched_u.get("name") or n_id)
+            ctx.db.apply_sitemap_layout(units_payload=[patch_u])
+        else:
+            handler._send_json({"ok": False, "error": "node_kind 必须为 gate 或 unit"}, 400)
+            return True
+
+        # Recompute total anchor count
+        smap_after = ctx.db.get_site_map(include_backdrop=False)
+        g_cnt = sum(1 for g in ((smap_after.get("topology") or {}).get("gates") or []) if g.get("lat") is not None and g.get("lon") is not None)
+        u_cnt = sum(1 for u in ctx.db.list_units() if u.get("door_lat") is not None and u.get("door_lon") is not None)
+        handler._send_json({"ok": True, "updated_label": updated_lbl, "anchor_count": g_cnt + u_cnt})
+        return True
 
     if path == "/api/visitor/parse-speech":
         parsed_inv = parse_spoken_visitor_invite(str(body.get("text") or body.get("speech") or ""), ctx.db.list_units())

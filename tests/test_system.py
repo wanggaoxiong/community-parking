@@ -9914,6 +9914,115 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 s.shutdown()
                 s.server_close()
 
+    def test_prod_council_round7_smart_wayfinding_framing_field_calibrator_rbac_and_idw_solver(self) -> None:
+        """Round-7 permanent regression gates: Platform Field Calibrator RBAC, IDW GPS solver & Smart Route Framing."""
+        from app.security_shield import auth_shield
+
+        auth_shield.reset_all()
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace("default", {"admin_token": "plat_adm_777", "patrol_token": "guard_only_111"})
+
+        adm_srv = create_http_server("127.0.0.1", 0, ctx)
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        v_port = voice_srv.server_address[1]
+        a_port = adm_srv.server_address[1]
+
+        try:
+            spots_before = len(ctx.db.list_spots())
+            units_before = len(ctx.db.list_units())
+
+            # 1) Guard `patrol_token` CANNOT mint field-survey token or access `/api/field-survey/state` (`401`)
+            req_guard_forbid = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/field-survey/create-token",
+                data=json.dumps({"valid_hours": 24}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Parking-Token": "guard_only_111"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_unauth:
+                urllib.request.urlopen(req_guard_forbid, timeout=5)
+            self.assertEqual(cm_unauth.exception.code, 401)
+
+            # 2) Platform Admin (`admin_token`) mints 24h `survey_token` (`fs_...`), `/field-calibrate` renders 200
+            req_mint = urllib.request.Request(
+                f"http://127.0.0.1:{a_port}/api/field-survey/create-token",
+                data=json.dumps({"label": "万科锦程现场踩点", "valid_hours": 24}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Workspace-Admin-Token": "plat_adm_777"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_mint, timeout=5) as rm:
+                fs_obj = json.loads(rm.read().decode("utf-8"))["survey"]
+            stok = fs_obj["survey_token"]
+            self.assertTrue(stok.startswith("fs_"))
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{v_port}/field-calibrate?survey={stok}", timeout=5) as r_fc:
+                fc_html = r_fc.read().decode("utf-8")
+            self.assertIn("现场大门与单元门校准台", fc_html)
+            self.assertIn("fcSampleGpsBtn", fc_html)
+
+            # 3) Field calibration updates gates + `6-1` door (with non-linear drawing distortion) & preserves all spots/units
+            for cal_payload in (
+                {"node_kind": "gate", "node_id": "south", "lat": 30.580000, "lon": 114.300000},
+                {"node_kind": "gate", "node_id": "east", "lat": 30.580500, "lon": 114.301200},
+                {"node_kind": "unit", "node_id": "6-1", "map_x": 74.0, "map_y": 29.5, "lat": 30.580920, "lon": 114.300150},
+            ):
+                req_c = urllib.request.Request(
+                    f"http://127.0.0.1:{v_port}/api/field-survey/calibrate-node?survey_token={stok}",
+                    data=json.dumps(cal_payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_c, timeout=5) as rc:
+                    self.assertTrue(json.loads(rc.read().decode("utf-8"))["ok"])
+
+            self.assertEqual(len(ctx.db.list_spots()), spots_before)
+            self.assertEqual(len(ctx.db.list_units()), units_before)
+
+            # 4) IDW Local Residual Correction snaps exact `6-1` GPS right onto `6号楼` despite non-linear scale!
+            vp6 = ctx.visitor_passes.create_pass(unit_id="6-1", unit_name="6号楼1单元", pass_kind="courier", duration_key="45m")
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/visitor/wayfinding?invite_token={vp6['invite_token']}&user_lat=30.580920&user_lon=114.300150&accuracy_m=6",
+                timeout=5,
+            ) as r_wf6:
+                wf6 = json.loads(r_wf6.read().decode("utf-8"))
+            self.assertTrue(wf6["ok"])
+            self.assertEqual(wf6["gps_location"]["landmark_label"], "靠近6号楼")
+            self.assertIn("turn_points", wf6)
+
+            # 5) Revoking `survey_id` blocks any further field writes (`403`)
+            req_rev = urllib.request.Request(
+                f"http://127.0.0.1:{a_port}/api/field-survey/revoke-token",
+                data=json.dumps({"survey_id": fs_obj["survey_id"]}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Workspace-Admin-Token": "plat_adm_777"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_rev, timeout=5) as rrv:
+                self.assertTrue(json.loads(rrv.read().decode("utf-8"))["ok"])
+
+            with self.assertRaises(urllib.error.HTTPError) as cm_rev:
+                urllib.request.urlopen(f"http://127.0.0.1:{v_port}/api/field-survey/state?survey_token={stok}", timeout=5)
+            self.assertEqual(cm_rev.exception.code, 403)
+
+            # 6) Smart Auto-Framing & Apple Maps Wayfinding UI checks
+            root_dir = Path(__file__).resolve().parents[1]
+            v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+            v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+            i_html = (root_dir / "static" / "index.html").read_text(encoding="utf-8")
+            self.assertIn("vgWfOrientBtn", v_html)
+            self.assertIn("vgWfExpandBtn", v_html)
+            self.assertIn("computeSmartWayfindingViewBox", v_js)
+            self.assertIn("btnOpenFieldCalibrator", i_html)
+            self.assertIn("btnGenFieldSurveyLink", i_html)
+        finally:
+            reg.update_workspace("default", {"clear_admin_token": True, "clear_patrol_token": True})
+            auth_shield.reset_all()
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

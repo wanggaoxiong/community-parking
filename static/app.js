@@ -7961,6 +7961,47 @@ function bindSiteMapControls() {
     );
   });
 
+  const openOrMintFieldSurveyLink = async (openDirectly = false) => {
+    const wsId = state.workspaceId || "default";
+    if (openDirectly) {
+      const u = new URL("/field-calibrate", window.location.origin);
+      if (wsId !== "default") u.searchParams.set("ws", wsId);
+      window.open(u.toString(), "_blank", "noopener");
+      return;
+    }
+    try {
+      const res = await api("/api/field-survey/create-token", {
+        method: "POST",
+        body: JSON.stringify({ label: "手机现场门位校准专链", valid_hours: 24 }),
+      });
+      if (!res?.ok || !res.survey?.survey_token) {
+        showAppleToast(res?.error || "生成踩点专链失败", "error");
+        return;
+      }
+      const urls = buildWorkspaceExclusiveUrls(wsId);
+      // Prefer HTTPS public mobile/voice origin so phone browser allows high-accuracy GPS!
+      let baseOrigin = window.location.origin;
+      try {
+        const candUrl = new URL(urls.url18791 || urls.url18790 || window.location.origin);
+        if (candUrl.protocol === "https:" || window.location.protocol !== "https:") {
+          baseOrigin = candUrl.origin;
+        }
+      } catch (_) {}
+      const shareU = new URL(wsId !== "default" ? `/w/${encodeURIComponent(wsId)}/field-calibrate` : "/field-calibrate", baseOrigin);
+      shareU.searchParams.set("survey", res.survey.survey_token);
+      await navigator.clipboard.writeText(shareU.toString()).catch(() => {
+        window.prompt("请复制以下 24 小时手机现场门位踩点专链（手机打开即可站在各门口采集校准）：", shareU.toString());
+      });
+      showAppleToast("✅ 已生成并复制 24h《手机现场门位校准专链》，发到手机微信打开即可边走边采！");
+    } catch (err) {
+      showAppleToast(`生成踩点专链失败：${err.message}`, "error");
+    }
+  };
+
+  document.getElementById("btnOpenFieldCalibrator")?.addEventListener("click", () => openOrMintFieldSurveyLink(true));
+  document.getElementById("btnGenFieldSurveyLink")?.addEventListener("click", () => openOrMintFieldSurveyLink(false));
+  document.getElementById("btnOpenFieldCalibHeader")?.addEventListener("click", () => openOrMintFieldSurveyLink(false));
+
   document.getElementById("btnMapDeleteNode")?.addEventListener("click", () => {
     if (state.siteMap.selectedNodeKind === "unit") {
       const units = state.siteMap.draftUnits || [];

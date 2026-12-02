@@ -9903,6 +9903,11 @@ class CommunityParkingSystemTests(unittest.TestCase):
             self.assertIn("enforceSharedGuestIsolation", v_js)
             self.assertIn("renderWayfindingCard(lastWfData)", v_js)
             self.assertIn("mapNodeGpsInput", i_html)
+            ep_sh = (root_dir / "docker-entrypoint.sh").read_text(encoding="utf-8")
+            dfile = (root_dir / "Dockerfile").read_text(encoding="utf-8")
+            self.assertIn("chown -R appuser:appuser /app/data", ep_sh)
+            self.assertIn("setpriv --reuid=10001 --regid=10001", ep_sh)
+            self.assertIn("/app/docker-entrypoint.sh", dfile)
         finally:
             auth_shield.reset_all()
             for s in (adm_srv, mob_srv, voice_srv):

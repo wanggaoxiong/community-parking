@@ -158,8 +158,8 @@ jobs:
             exit 1
           fi
 
-          # Verify runtime Python process dropped privileges to uid=10001 (appuser) without needing procps
-          RUN_UID="$(docker exec ci-smoke python -c "import glob,os; uids=[os.stat(p).st_uid for p in glob.glob('/proc/[0-9]*/cmdline') if b'run.py' in open(p,'rb').read()]; print(uids[0] if uids else -1)")"
+          # Verify runtime Python process dropped privileges to uid=10001 (appuser) (excluding PID 1 tini supervisor)
+          RUN_UID="$(docker exec ci-smoke python -c "import glob,os; uids=[os.stat(p).st_uid for p in glob.glob('/proc/[0-9]*/cmdline') if open(p,'rb').read().startswith(b'python') and b'run.py' in open(p,'rb').read()]; print(uids[0] if uids else -1)")"
           if [[ "${RUN_UID}" != "10001" ]]; then
             echo "❌ Expected python run.py process uid=10001 (appuser), got: ${RUN_UID}"
             exit 1

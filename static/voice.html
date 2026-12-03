@@ -594,9 +594,20 @@
               <strong style="font-size:14px;">🚧 门岗通行核验 &amp; 车牌补绑</strong>
               <span style="font-size:11px;color:var(--green);font-weight:700;">🛡️ 内存识牌即焚</span>
             </div>
+            <div class="vg-code-lock-bar">
+              <span class="vg-code-lock-lbl">拨轮验码<em>竖滑4位即验</em></span>
+              <div id="vgGuardCodeWheels" class="vg-drum-stage" role="group" aria-label="4位通行码竖向滚动密码锁">
+                <div class="vg-drum-lens" aria-hidden="true"></div>
+                <div class="vg-drum-col" data-wheel="0" aria-label="第1位"></div>
+                <div class="vg-drum-col" data-wheel="1" aria-label="第2位"></div>
+                <div class="vg-drum-col" data-wheel="2" aria-label="第3位"></div>
+                <div class="vg-drum-col" data-wheel="3" aria-label="第4位"></div>
+              </div>
+              <button type="button" id="vgGuardDrumResetBtn" class="vg-btn vg-btn-soft vg-btn-sm" title="密码轮归零">↺</button>
+            </div>
             <div class="vg-inline-form">
-              <input id="vgGuardVerifyInput" type="text" class="vg-input vg-input-sm" maxlength="24" placeholder="输4位码/车牌，或点右侧语音报码" />
-              <button id="vgGuardVoiceBtn" type="button" class="vg-voice-pill vg-voice-pill-soft" title="点击开始收音，说完自动清洗标点并核验">🎤 语音</button>
+              <input id="vgGuardVerifyInput" type="text" class="vg-input vg-input-sm" maxlength="24" placeholder="或直接输车牌号 / 点右侧语音报码" />
+              <button id="vgGuardVoiceBtn" type="button" class="vg-voice-pill vg-voice-pill-soft" title="点击开始收音，说完自动清洗标点并核验">语音</button>
               <button id="vgGuardVerifyBtn" type="button" class="vg-btn vg-btn-primary vg-btn-sm">核验</button>
             </div>
             <div class="vg-cam-action-row">

@@ -5768,8 +5768,93 @@
       renderGuardGateCard(await r.json());
     };
 
+    // 4-Wheel Mechanical Combination-Lock Scroll Drum for Guard Verification (`vgGuardCodeWheels`)
+    const VG_DRUM_SLOTS = ["·", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    const vgWheelCols = Array.from(document.querySelectorAll("#vgGuardCodeWheels .vg-drum-col"));
+    const vgWheelVals = ["·", "·", "·", "·"];
+    let vgDrumTimer = null;
+    let vgLastDrumCode = "";
+    let vgProgrammaticSpin = false;
+
+    const syncVgGuardDrums = (code4) => {
+      if (!/^\d{4}$/.test(code4) || !vgWheelCols.length) return;
+      vgProgrammaticSpin = true;
+      vgLastDrumCode = code4;
+      vgWheelCols.forEach((col, wIdx) => {
+        const d = code4.charAt(wIdx);
+        const sIdx = VG_DRUM_SLOTS.indexOf(d);
+        if (sIdx >= 0) {
+          vgWheelVals[wIdx] = d;
+          col.scrollTo({ top: sIdx * 28, behavior: "smooth" });
+          col.querySelectorAll(".vg-drum-item").forEach((it, ii) => it.classList.toggle("is-selected", ii === sIdx));
+        }
+      });
+      setTimeout(() => {
+        vgProgrammaticSpin = false;
+      }, 400);
+    };
+
+    vgWheelCols.forEach((col, wIdx) => {
+      col.innerHTML = VG_DRUM_SLOTS.map(
+        (ch, idx) => `<div class="vg-drum-item${idx === 0 ? " is-selected" : ""}" data-sidx="${idx}">${ch}</div>`
+      ).join("");
+      col.addEventListener("click", (ev) => {
+        const it = ev.target.closest("[data-sidx]");
+        if (!it) return;
+        col.scrollTo({ top: Number(it.getAttribute("data-sidx")) * 28, behavior: "smooth" });
+      });
+      col.addEventListener(
+        "scroll",
+        () => {
+          const idx = Math.max(0, Math.min(VG_DRUM_SLOTS.length - 1, Math.round(col.scrollTop / 28)));
+          const nv = VG_DRUM_SLOTS[idx];
+          if (vgWheelVals[wIdx] !== nv) {
+            vgWheelVals[wIdx] = nv;
+            if (navigator.vibrate) {
+              try {
+                navigator.vibrate(6);
+              } catch (_) {}
+            }
+            col.querySelectorAll(".vg-drum-item").forEach((it, ii) => it.classList.toggle("is-selected", ii === idx));
+          }
+          if (vgProgrammaticSpin) return;
+          if (vgDrumTimer) clearTimeout(vgDrumTimer);
+          if (vgWheelVals.every((v) => v !== "·")) {
+            const c4 = vgWheelVals.join("");
+            if (el("vgGuardVerifyInput")) el("vgGuardVerifyInput").value = c4;
+            vgDrumTimer = setTimeout(() => {
+              if (c4 !== vgLastDrumCode) {
+                vgLastDrumCode = c4;
+                runGuardVerify(c4, false);
+              }
+            }, 340);
+          }
+        },
+        { passive: true }
+      );
+    });
+
+    el("vgGuardDrumResetBtn")?.addEventListener("click", () => {
+      vgProgrammaticSpin = true;
+      vgLastDrumCode = "";
+      if (el("vgGuardVerifyInput")) el("vgGuardVerifyInput").value = "";
+      el("vgGuardVerifyResult")?.classList.add("hidden");
+      vgWheelCols.forEach((col, wIdx) => {
+        vgWheelVals[wIdx] = "·";
+        col.scrollTo({ top: 0, behavior: "smooth" });
+        col.querySelectorAll(".vg-drum-item").forEach((it, ii) => it.classList.toggle("is-selected", ii === 0));
+      });
+      setTimeout(() => {
+        vgProgrammaticSpin = false;
+      }, 380);
+    });
+
     el("vgGuardVerifyBtn")?.addEventListener("click", () => {
       runGuardVerify(el("vgGuardVerifyInput")?.value?.trim() || "", false);
+    });
+    el("vgGuardVerifyInput")?.addEventListener("input", (ev) => {
+      const v = ev.target.value.trim();
+      if (/^\d{4}$/.test(v)) syncVgGuardDrums(v);
     });
     el("vgGuardVerifyInput")?.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
@@ -5780,11 +5865,13 @@
 
     bindSiriVoicePill(
       el("vgGuardVoiceBtn"),
-      "🎤 语音",
+      "语音",
       async (spoken) => {
         await runGuardVerify(spoken, false);
+        const m4 = String(spoken || "").match(/(\d{4})/);
+        if (m4) syncVgGuardDrums(m4[1]);
       },
-      "请报出或输入 4 位通行码 / 车牌号："
+      "vgGuardVerifyInput"
     );
 
     const submitGateBase64Ocr = async (b64) => {

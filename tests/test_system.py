@@ -10480,7 +10480,9 @@ class CommunityParkingSystemTests(unittest.TestCase):
             self.assertIn("cp_vg_invite_lkg_", v_js)
             self.assertIn("cp_mob_lkg_", m_js)
             self.assertIn("vgQrPassModal", v_html)
-            self.assertIn("pNumKeypad", patrol_html)
+            self.assertIn("vgGuardCodeWheels", v_html)
+            self.assertIn("pCodeWheels", patrol_html)
+            self.assertIn("scroll-snap-type:y mandatory", patrol_html)
         finally:
             config_manager.update({"voice_gateway": orig_vg})
             auth_shield.reset_all()

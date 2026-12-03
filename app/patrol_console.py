@@ -39,9 +39,15 @@ h2{{margin:0 0 8px;font-size:15px}}
 .btn-ghost{{background:var(--sub);color:var(--text);border:0.5px solid var(--line);min-height:40px;font-size:12.5px}}
 .inp{{min-height:44px;width:100%;padding:0 12px;border-radius:11px;border:1px solid var(--line);background:var(--sub);color:var(--text);font-size:16px}}
 .row > .inp{{flex:1;min-width:0}}
-.numpad{{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;margin-bottom:8px}}
-.np-key{{height:44px;border-radius:10px;border:0.5px solid var(--line);background:var(--sub);color:var(--text);font-size:17px;font-weight:800;cursor:pointer;font-variant-numeric:tabular-nums}}
-.np-key:active{{background:var(--accent);color:#fff}}
+.lock-bar{{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 12px;border-radius:14px;background:var(--sub);border:0.5px solid var(--line);margin-bottom:8px}}
+.lock-lbl{{font-size:11.5px;font-weight:700;color:var(--muted);line-height:1.25}}
+.lock-lbl em{{display:block;font-style:normal;font-size:10.5px;font-weight:500;opacity:0.8}}
+.drum-stage{{position:relative;display:inline-grid;grid-template-columns:repeat(4,46px);gap:6px;height:84px;flex-shrink:0}}
+.drum-lens{{position:absolute;left:-2px;right:-2px;top:28px;height:28px;border-radius:8px;background:rgba(0,113,227,0.09);border-top:1px solid rgba(0,113,227,0.32);border-bottom:1px solid rgba(0,113,227,0.32);pointer-events:none;z-index:2}}
+.drum-col{{position:relative;height:84px;overflow-y:scroll;scroll-snap-type:y mandatory;scrollbar-width:none;-ms-overflow-style:none;-webkit-overflow-scrolling:touch;padding:28px 0;border-radius:10px;background:repeating-linear-gradient(180deg,transparent 0 5px,rgba(15,23,42,0.025) 5px 6px),var(--card);border:0.5px solid var(--line);box-shadow:inset 0 3px 6px rgba(0,0,0,0.07);mask-image:linear-gradient(to bottom,rgba(0,0,0,0.22) 0%,#000 32%,#000 68%,rgba(0,0,0,0.22) 100%);-webkit-mask-image:linear-gradient(to bottom,rgba(0,0,0,0.22) 0%,#000 32%,#000 68%,rgba(0,0,0,0.22) 100%)}}
+.drum-col::-webkit-scrollbar{{display:none}}
+.drum-item{{height:28px;scroll-snap-align:center;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:800;color:var(--muted);font-variant-numeric:tabular-nums;user-select:none;cursor:pointer;transition:color 0.12s ease,transform 0.12s ease}}
+.drum-item.is-selected{{color:var(--accent);font-size:20px;transform:scale(1.06)}}
 .row{{display:flex;gap:8px;align-items:center;flex-wrap:wrap}}
 .lights{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}}
 .lbox{{padding:10px;border-radius:13px;background:var(--sub);border:1px solid var(--line);display:flex;align-items:center;gap:8px}}
@@ -107,24 +113,21 @@ h2{{margin:0 0 8px;font-size:15px}}
       <h2 style="margin:0;">🚧 门岗访客极速核验 &amp; 车牌补绑</h2>
       <span style="font-size:11px;color:var(--green);font-weight:700;">🛡️ 内存识牌即焚</span>
     </div>
+    <div class="lock-bar">
+      <div class="lock-lbl">拨轮验码<em>竖滑4位自动核验</em></div>
+      <div id="pCodeWheels" class="drum-stage" role="group" aria-label="4位通行码竖向滚动密码锁">
+        <div class="drum-lens" aria-hidden="true"></div>
+        <div class="drum-col" data-wheel="0" aria-label="第1位数字"></div>
+        <div class="drum-col" data-wheel="1" aria-label="第2位数字"></div>
+        <div class="drum-col" data-wheel="2" aria-label="第3位数字"></div>
+        <div class="drum-col" data-wheel="3" aria-label="第4位数字"></div>
+      </div>
+      <button id="pDrumResetBtn" type="button" class="btn btn-ghost" style="min-height:34px;padding:0 10px;" title="密码轮归零">↺</button>
+    </div>
     <div class="row" style="flex-wrap:nowrap;margin-bottom:7px;">
-      <input id="pGateInp" type="text" class="inp" maxlength="24" placeholder="点下方数字输4位码（满4位秒核验）或输车牌"/>
+      <input id="pGateInp" type="text" class="inp" maxlength="24" placeholder="或直接输车牌号 / 点右侧语音报码"/>
       <button id="pGateVoiceBtn" type="button" class="btn btn-ghost" aria-label="语音输入">语音</button>
       <button id="pGateVerifyBtn" type="button" class="btn">核验</button>
-    </div>
-    <div id="pNumKeypad" class="numpad" aria-label="4位通行码快捷数字盘">
-      <button type="button" class="np-key" data-k="1">1</button>
-      <button type="button" class="np-key" data-k="2">2</button>
-      <button type="button" class="np-key" data-k="3">3</button>
-      <button type="button" class="np-key" data-k="4">4</button>
-      <button type="button" class="np-key" data-k="5">5</button>
-      <button type="button" class="np-key" data-k="⌫" style="font-size:14px;">⌫</button>
-      <button type="button" class="np-key" data-k="6">6</button>
-      <button type="button" class="np-key" data-k="7">7</button>
-      <button type="button" class="np-key" data-k="8">8</button>
-      <button type="button" class="np-key" data-k="9">9</button>
-      <button type="button" class="np-key" data-k="0">0</button>
-      <button type="button" class="np-key" data-k="C" style="font-size:13px;color:var(--muted);">清空</button>
     </div>
     <div class="row">
       <button id="pGateSnapBtn" type="button" class="btn btn-green">📷 手机拍照</button>
@@ -319,18 +322,76 @@ h2{{margin:0 0 8px;font-size:15px}}
     runGateVerifyQuery(document.getElementById("pGateInp").value);
   }});
 
-  document.getElementById("pNumKeypad")?.addEventListener("click", (ev) => {{
-    const b = ev.target.closest("[data-k]");
-    if (!b) return;
-    const k = b.getAttribute("data-k");
-    const inp = document.getElementById("pGateInp");
-    if (k === "C") {{ inp.value = ""; document.getElementById("pGateResult").innerHTML = ""; return; }}
-    if (k === "⌫") {{ inp.value = inp.value.slice(0, -1); return; }}
-    if (/^\\d{{4}}$/.test(inp.value)) inp.value = "";
-    inp.value = (inp.value + k).slice(0, 12);
-    if (/^\\d{{4}}$/.test(inp.value)) {{
-      runGateVerifyQuery(inp.value);
-    }}
+  // 4-Wheel Mechanical Combination Lock Drum (`["·", "0".."9"]`, 28px item pitch)
+  const DRUM_SLOTS = ["·", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+  const ITEM_H = 28;
+  const wheelCols = Array.from(document.querySelectorAll("#pCodeWheels .drum-col"));
+  const wheelVals = ["·", "·", "·", "·"];
+  let drumDebounce = null;
+  let lastAutoCode = "";
+  let programmaticSpin = false;
+
+  const syncDrumsFromCode = (code4) => {{
+    if (!/^\\d{{4}}$/.test(code4)) return;
+    programmaticSpin = true;
+    lastAutoCode = code4;
+    wheelCols.forEach((col, wIdx) => {{
+      const d = code4.charAt(wIdx);
+      const slotIdx = DRUM_SLOTS.indexOf(d);
+      if (slotIdx >= 0) {{
+        wheelVals[wIdx] = d;
+        col.scrollTo({{ top: slotIdx * ITEM_H, behavior: "smooth" }});
+        col.querySelectorAll(".drum-item").forEach((it, ii) => it.classList.toggle("is-selected", ii === slotIdx));
+      }}
+    }});
+    setTimeout(() => {{ programmaticSpin = false; }}, 420);
+  }};
+
+  wheelCols.forEach((col, wIdx) => {{
+    col.innerHTML = DRUM_SLOTS.map((ch, idx) => `<div class="drum-item${{idx === 0 ? " is-selected" : ""}}" data-sidx="${{idx}}">${{ch}}</div>`).join("");
+    col.addEventListener("click", (ev) => {{
+      const it = ev.target.closest("[data-sidx]");
+      if (!it) return;
+      col.scrollTo({{ top: Number(it.getAttribute("data-sidx")) * ITEM_H, behavior: "smooth" }});
+    }});
+    col.addEventListener("scroll", () => {{
+      const idx = Math.max(0, Math.min(DRUM_SLOTS.length - 1, Math.round(col.scrollTop / ITEM_H)));
+      const nextVal = DRUM_SLOTS[idx];
+      if (wheelVals[wIdx] !== nextVal) {{
+        wheelVals[wIdx] = nextVal;
+        if (navigator.vibrate) try {{ navigator.vibrate(6); }} catch (_) {{}}
+        col.querySelectorAll(".drum-item").forEach((it, ii) => it.classList.toggle("is-selected", ii === idx));
+      }}
+      if (programmaticSpin) return;
+      if (drumDebounce) clearTimeout(drumDebounce);
+      if (wheelVals.every((v) => v !== "·")) {{
+        const code4 = wheelVals.join("");
+        document.getElementById("pGateInp").value = code4;
+        drumDebounce = setTimeout(() => {{
+          if (code4 !== lastAutoCode) {{
+            lastAutoCode = code4;
+            runGateVerifyQuery(code4);
+          }}
+        }}, 340);
+      }}
+    }}, {{ passive: true }});
+  }});
+
+  document.getElementById("pDrumResetBtn")?.addEventListener("click", () => {{
+    programmaticSpin = true;
+    lastAutoCode = "";
+    document.getElementById("pGateInp").value = "";
+    document.getElementById("pGateResult").innerHTML = "";
+    wheelCols.forEach((col, wIdx) => {{
+      wheelVals[wIdx] = "·";
+      col.scrollTo({{ top: 0, behavior: "smooth" }});
+      col.querySelectorAll(".drum-item").forEach((it, ii) => it.classList.toggle("is-selected", ii === 0));
+    }});
+    setTimeout(() => {{ programmaticSpin = false; }}, 380);
+  }});
+  document.getElementById("pGateInp").addEventListener("input", (ev) => {{
+    const v = ev.target.value.trim();
+    if (/^\\d{{4}}$/.test(v)) syncDrumsFromCode(v);
   }});
   let pSrActive = null;
   document.getElementById("pGateVoiceBtn").addEventListener("click", (ev) => {{
@@ -340,9 +401,9 @@ h2{{margin:0 0 8px;font-size:15px}}
     if (!SR) {{ document.getElementById("pGateInp").focus(); return; }}
     const sr = new SR(); sr.lang = "zh-CN";
     pSrActive = sr;
-    const resetBtn = () => {{ pSrActive = null; btn.textContent = "🎤"; btn.style.background = ""; btn.style.color = ""; }};
+    const resetBtn = () => {{ pSrActive = null; btn.textContent = "语音"; btn.style.background = ""; btn.style.color = ""; }};
     const wd = setTimeout(() => {{ try {{ sr.stop(); }} catch(_e) {{}} resetBtn(); }}, 12000);
-    sr.onstart = () => {{ btn.textContent = "🔴 聆听中"; btn.style.background = "#d97706"; btn.style.color = "#fff"; }};
+    sr.onstart = () => {{ btn.textContent = "聆听中"; btn.style.background = "#d97706"; btn.style.color = "#fff"; }};
     sr.onspeechend = () => {{ try {{ sr.stop(); }} catch(_e) {{}} }};
     sr.onerror = () => {{ clearTimeout(wd); resetBtn(); }};
     sr.onend = () => {{ clearTimeout(wd); resetBtn(); }};
@@ -353,8 +414,9 @@ h2{{margin:0 0 8px;font-size:15px}}
       resetBtn();
       if (clean) {{
         document.getElementById("pGateInp").value = clean;
-        const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ query: clean, confirm_admit: false }}) }});
-        renderGateResult(await r.json());
+        const m4 = clean.match(/(\\d{{4}})/);
+        if (m4) syncDrumsFromCode(m4[1]);
+        runGateVerifyQuery(clean);
       }}
     }};
     sr.start();

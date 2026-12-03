@@ -80,6 +80,18 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
 .preset-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:7px;margin-bottom:8px}}
 .zone-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:7px;margin-top:8px}}
 .zone-box{{padding:8px 10px;border-radius:10px;background:var(--sub);border:0.5px solid var(--line);display:flex;justify-content:space-between;align-items:center;font-size:12px}}
+/* Apple iOS Action Sheet & Live Camera Viewfinder */
+.act-overlay{{position:fixed;inset:0;z-index:900;background:rgba(15,23,42,0.42);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);display:flex;align-items:flex-end;justify-content:center;padding:12px 12px max(14px,env(safe-area-inset-bottom))}}
+.act-sheet{{width:100%;max-width:420px;display:flex;flex-direction:column;gap:8px}}
+.act-group{{background:var(--card);border-radius:16px;overflow:hidden;border:0.5px solid var(--line);box-shadow:0 12px 32px rgba(0,0,0,0.18)}}
+.act-hint{{padding:10px 14px 8px;font-size:11.5px;color:var(--muted);text-align:center;border-bottom:0.5px solid var(--line)}}
+.act-item{{width:100%;height:50px;border:none;background:transparent;color:var(--accent);font-size:16px;font-weight:650;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:8px}}
+.act-item + .act-item{{border-top:0.5px solid var(--line)}}
+.act-item:active{{background:var(--sub)}}
+.act-cancel{{width:100%;height:50px;border:0.5px solid var(--line);border-radius:16px;background:var(--card);color:var(--text);font-size:16px;font-weight:750;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,0.14)}}
+.cam-sheet{{width:100%;max-width:460px;background:var(--card);border-radius:20px;padding:14px;border:0.5px solid var(--line);display:flex;flex-direction:column;gap:10px}}
+.cam-box{{position:relative;width:100%;aspect-ratio:16/10;background:#000;border-radius:14px;overflow:hidden}}
+.cam-box video{{width:100%;height:100%;object-fit:cover;display:block}}
 @media (max-width:520px){{.lights{{grid-template-columns:1fr}}}}
 </style>
 </head>
@@ -172,8 +184,10 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
         <input id="pGateInp" type="text" class="inp" maxlength="24" placeholder="输车牌或语音报码"/>
         <button id="pGateVoiceBtn" type="button" class="btn btn-ghost" aria-label="语音输入">语音</button>
         <button id="pGateVerifyBtn" type="button" class="btn">核验</button>
-        <input id="pGateImgInp" type="file" accept="image/*" hidden/>
-        <input id="pBindSnapInp" type="file" accept="image/*" hidden/>
+        <input id="pGateCamInp" type="file" accept="image/*" capture="environment" hidden/>
+        <input id="pGateAlbumInp" type="file" accept="image/*" hidden/>
+        <input id="pBindCamInp" type="file" accept="image/*" capture="environment" hidden/>
+        <input id="pBindAlbumInp" type="file" accept="image/*" hidden/>
       </div>
       <details id="pGateCamDetails" class="sub-fold" hidden>
         <summary><span>调取固定道闸相机抓拍核验（设备可选）</span><span>▾</span></summary>
@@ -215,7 +229,8 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
           <span>拍照/选图</span>
         </button>
         <input id="pVioPlateInp" type="text" class="inp" placeholder="车牌号（可识图自动填入）"/>
-        <input id="pVioImgInp" type="file" accept="image/*" hidden/>
+        <input id="pVioCamInp" type="file" accept="image/*" capture="environment" hidden/>
+        <input id="pVioAlbumInp" type="file" accept="image/*" hidden/>
         <button id="pVioSubmitBtn" type="button" class="btn" style="background:var(--amber);">上报</button>
       </div>
       <div id="pVioFeedback" class="muted" style="margin-top:8px;"></div>
@@ -249,6 +264,38 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
       <p id="pNoticeMsg" class="muted" style="margin-top:6px;"></p>
     </div>
   </section>
+</div>
+
+<!-- iOS 风格拍照 / 相册二选一抽屉（单按钮入口，明确分流现场拍摄与相册选图） -->
+<div id="pPhotoActionSheet" class="act-overlay" hidden role="dialog" aria-modal="true" aria-label="选择图片来源">
+  <div class="act-sheet">
+    <div class="act-group">
+      <div class="act-hint">纯内存识别车牌 · 原图识别后毫秒级销毁</div>
+      <button type="button" id="pActTakePhotoBtn" class="act-item">
+        <svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 5.2h2.1l1.1-1.6h5.2l1.1 1.6h2.1a1.2 1.2 0 0 1 1.2 1.2v5.8a1.2 1.2 0 0 1-1.2 1.2H2.2A1.2 1.2 0 0 1 1 12.2V6.4a1.2 1.2 0 0 1 1.2-1.2Z"/><circle cx="8" cy="9.1" r="2.2"/></svg>
+        <span>现场拍照识牌</span>
+      </button>
+      <button type="button" id="pActPickAlbumBtn" class="act-item">
+        <svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><circle cx="5.6" cy="6.2" r="1.1"/><path d="m2.5 11.8 3.6-3.4 2.6 2.4 2-1.8 2.8 2.8"/></svg>
+        <span>从相册选择图片</span>
+      </button>
+    </div>
+    <button type="button" id="pActCancelBtn" class="act-cancel">取消</button>
+  </div>
+</div>
+
+<!-- 实时摄像头取景窗（支持手机与电脑浏览器直接拍照） -->
+<div id="pLiveCamModal" class="act-overlay" hidden role="dialog" aria-modal="true" aria-label="对准车牌拍摄">
+  <div class="cam-sheet">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong style="font-size:14.5px;">对准车牌拍摄识别</strong>
+      <button type="button" id="pCloseLiveCamBtn" class="btn btn-ghost" style="min-height:32px;padding:0 10px;">关闭</button>
+    </div>
+    <div class="cam-box"><video id="pLiveCamVideo" autoplay playsinline muted></video></div>
+    <div style="display:flex;justify-content:center;gap:10px;">
+      <button type="button" id="pCaptureLiveCamBtn" class="btn btn-green" style="flex:1;">按下快门识牌</button>
+    </div>
+  </div>
 </div>
 <script>
 (function(){{
@@ -475,7 +522,7 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
       const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ query: p.pass_code, confirm_admit: true }}) }});
       renderGateResult(await r.json());
     }});
-    document.getElementById("pSnapBindAdmitBtn")?.addEventListener("click", () => document.getElementById("pBindSnapInp").click());
+    document.getElementById("pSnapBindAdmitBtn")?.addEventListener("click", () => openPhotoChoiceSheet("bind"));
   }}
 
   const runGateVerifyQuery = async (qStr) => {{
@@ -595,16 +642,110 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
     }};
     sr.start();
   }});
-  const handleGateImgFile = async (e) => {{
-    const f = e.target.files?.[0]; e.target.value = "";
-    if (!f) return;
+  // Unified iOS Action Sheet (`现场拍照` vs `从相册选择`) + Live Viewfinder
+  let activePhotoTarget = "gate";
+  let liveStream = null;
+  const closePhotoSheet = () => {{ document.getElementById("pPhotoActionSheet").hidden = true; }};
+  const closeLiveCam = () => {{
+    document.getElementById("pLiveCamModal").hidden = true;
+    if (liveStream) {{ liveStream.getTracks().forEach((t) => t.stop()); liveStream = null; }}
+  }};
+  const openPhotoChoiceSheet = (targetKind) => {{
+    activePhotoTarget = targetKind;
+    document.getElementById("pPhotoActionSheet").hidden = false;
+  }};
+  document.getElementById("pActCancelBtn").addEventListener("click", closePhotoSheet);
+  document.getElementById("pPhotoActionSheet").addEventListener("click", (ev) => {{
+    if (ev.target.id === "pPhotoActionSheet") closePhotoSheet();
+  }});
+  document.getElementById("pCloseLiveCamBtn").addEventListener("click", closeLiveCam);
+
+  const submitCapturedBase64 = async (b64) => {{
+    if (activePhotoTarget === "vio") {{
+      const fb = document.getElementById("pVioFeedback");
+      fb.textContent = "正在识别车牌并上报…";
+      const r = await fetch("/api/patrol/report-violation" + qsWs, {{
+        method: "POST", headers: hdrs(),
+        body: JSON.stringify({{ violation_type: document.getElementById("pVioTypeSel").value, location_note: document.getElementById("pVioLocInp").value.trim(), image_base64: b64 }})
+      }});
+      const d = await r.json();
+      if (d.plate_number) document.getElementById("pVioPlateInp").value = d.plate_number;
+      const callHtml = d.visitor_contact?.visitor_phone ? ` · <a href="tel:${{esc(d.visitor_contact.visitor_phone)}}" style="color:var(--accent);font-weight:700;">拨打访客挪车(${{esc(d.visitor_contact.unit_name)}})</a>` : "";
+      fb.innerHTML = r.ok ? `已上报待办${{d.plate_number ? "（" + esc(d.plate_number) + "）" : ""}}${{callHtml}}` : `${{esc(d.error || "上报失败")}}`;
+      loadPatrol();
+      return;
+    }}
+    if (activePhotoTarget === "bind" && pendingBindQuery) {{
+      const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ query: pendingBindQuery, image_base64: b64, confirm_admit: true, method: "snap_bind" }}) }});
+      renderGateResult(await r.json());
+      return;
+    }}
     document.getElementById("pGateResult").textContent = "正在内存识别车牌…";
-    const b64 = await compressImageToDataUrl(f);
     const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ image_base64: b64, confirm_admit: true, method: "plate_ocr" }}) }});
     renderGateResult(await r.json());
   }};
-  document.getElementById("pGateImgBtn").addEventListener("click", () => document.getElementById("pGateImgInp").click());
-  document.getElementById("pGateImgInp").addEventListener("change", handleGateImgFile);
+
+  document.getElementById("pActTakePhotoBtn").addEventListener("click", async () => {{
+    closePhotoSheet();
+    const camInp = document.getElementById(activePhotoTarget === "vio" ? "pVioCamInp" : activePhotoTarget === "bind" ? "pBindCamInp" : "pGateCamInp");
+    const isMobileUA = /iphone|ipad|ipod|android/i.test(navigator.userAgent || "");
+    if (!isMobileUA && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {{
+      try {{
+        liveStream = await navigator.mediaDevices.getUserMedia({{ video: {{ facingMode: {{ ideal: "environment" }} }}, audio: false }});
+        const vid = document.getElementById("pLiveCamVideo");
+        vid.srcObject = liveStream;
+        document.getElementById("pLiveCamModal").hidden = false;
+        return;
+      }} catch (_) {{}}
+    }}
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.isSecureContext) {{
+      try {{
+        liveStream = await navigator.mediaDevices.getUserMedia({{ video: {{ facingMode: {{ ideal: "environment" }} }}, audio: false }});
+        const vid = document.getElementById("pLiveCamVideo");
+        vid.srcObject = liveStream;
+        document.getElementById("pLiveCamModal").hidden = false;
+        return;
+      }} catch (_) {{}}
+    }}
+    camInp?.click();
+  }});
+
+  document.getElementById("pActPickAlbumBtn").addEventListener("click", () => {{
+    closePhotoSheet();
+    const albInp = document.getElementById(activePhotoTarget === "vio" ? "pVioAlbumInp" : activePhotoTarget === "bind" ? "pBindAlbumInp" : "pGateAlbumInp");
+    albInp?.click();
+  }});
+
+  document.getElementById("pCaptureLiveCamBtn").addEventListener("click", async () => {{
+    const vid = document.getElementById("pLiveCamVideo");
+    if (!vid || !vid.videoWidth) return;
+    const maxE = 640;
+    let w = vid.videoWidth, h = vid.videoHeight;
+    if (Math.max(w, h) > maxE) {{ const s = maxE / Math.max(w, h); w = Math.round(w * s); h = Math.round(h * s); }}
+    const c = document.createElement("canvas"); c.width = w; c.height = h;
+    c.getContext("2d").drawImage(vid, 0, 0, w, h);
+    const b64 = c.toDataURL("image/jpeg", 0.82);
+    closeLiveCam();
+    await submitCapturedBase64(b64);
+  }});
+
+  const makeFileChangeHandler = (targetKind) => async (e) => {{
+    const f = e.target.files?.[0]; e.target.value = "";
+    if (!f) return;
+    activePhotoTarget = targetKind;
+    const b64 = await compressImageToDataUrl(f);
+    await submitCapturedBase64(b64);
+  }};
+
+  document.getElementById("pGateImgBtn").addEventListener("click", () => openPhotoChoiceSheet("gate"));
+  document.getElementById("pVioImgBtn").addEventListener("click", () => openPhotoChoiceSheet("vio"));
+  document.getElementById("pGateCamInp").addEventListener("change", makeFileChangeHandler("gate"));
+  document.getElementById("pGateAlbumInp").addEventListener("change", makeFileChangeHandler("gate"));
+  document.getElementById("pBindCamInp").addEventListener("change", makeFileChangeHandler("bind"));
+  document.getElementById("pBindAlbumInp").addEventListener("change", makeFileChangeHandler("bind"));
+  document.getElementById("pVioCamInp").addEventListener("change", makeFileChangeHandler("vio"));
+  document.getElementById("pVioAlbumInp").addEventListener("change", makeFileChangeHandler("vio"));
+
   document.getElementById("pGateLiveCamBtn").addEventListener("click", async () => {{
     const cid = document.getElementById("pGateLiveCamSel").value;
     if (!cid) return;
@@ -612,32 +753,6 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
     const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ camera_id: cid, confirm_admit: true, method: "plate_ocr" }}) }});
     renderGateResult(await r.json());
   }});
-  document.getElementById("pBindSnapInp").addEventListener("change", async (e) => {{
-    const f = e.target.files?.[0]; e.target.value = "";
-    if (!f || !pendingBindQuery) return;
-    const b64 = await compressImageToDataUrl(f);
-    const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ query: pendingBindQuery, image_base64: b64, confirm_admit: true, method: "snap_bind" }}) }});
-    renderGateResult(await r.json());
-  }});
-
-  const handleVioImgFile = async (e) => {{
-    const f = e.target.files?.[0]; e.target.value = "";
-    if (!f) return;
-    const fb = document.getElementById("pVioFeedback");
-    fb.textContent = "正在识别车牌并上报…";
-    const b64 = await compressImageToDataUrl(f);
-    const r = await fetch("/api/patrol/report-violation" + qsWs, {{
-      method: "POST", headers: hdrs(),
-      body: JSON.stringify({{ violation_type: document.getElementById("pVioTypeSel").value, location_note: document.getElementById("pVioLocInp").value.trim(), image_base64: b64 }})
-    }});
-    const d = await r.json();
-    if (d.plate_number) document.getElementById("pVioPlateInp").value = d.plate_number;
-    const callHtml = d.visitor_contact?.visitor_phone ? ` · <a href="tel:${{esc(d.visitor_contact.visitor_phone)}}" style="color:var(--accent);font-weight:700;">拨打访客挪车(${{esc(d.visitor_contact.unit_name)}})</a>` : "";
-    fb.innerHTML = r.ok ? `已上报待办${{d.plate_number ? "（" + esc(d.plate_number) + "）" : ""}}${{callHtml}}` : `${{esc(d.error || "上报失败")}}`;
-    loadPatrol();
-  }};
-  document.getElementById("pVioImgBtn").addEventListener("click", () => document.getElementById("pVioImgInp").click());
-  document.getElementById("pVioImgInp").addEventListener("change", handleVioImgFile);
   document.getElementById("pVioSubmitBtn").addEventListener("click", async () => {{
     const fb = document.getElementById("pVioFeedback");
     const r = await fetch("/api/patrol/report-violation" + qsWs, {{

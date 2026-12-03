@@ -10485,6 +10485,8 @@ class CommunityParkingSystemTests(unittest.TestCase):
             self.assertIn("playGearClick", patrol_html)
             self.assertIn("data-fold-id=", patrol_html)
             self.assertIn("pGateImgBtn", patrol_html)
+            self.assertIn("pPhotoActionSheet", patrol_html)
+            self.assertIn("vgPhotoChoiceModal", v_html)
             self.assertIn("pGateCamDetails", patrol_html)
             self.assertIn("scroll-snap-type:y mandatory", patrol_html)
         finally:

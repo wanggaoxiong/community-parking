@@ -623,9 +623,9 @@
                   <button id="vgGuardLiveCamVerifyBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm">抓拍核验</button>
                 </div>
               </details>
-              <input id="vgGuardCamFileInput" type="file" accept="image/*" class="hidden" />
+              <input id="vgGuardCamFileInput" type="file" accept="image/*" capture="environment" class="hidden" />
               <input id="vgGuardAlbumFileInput" type="file" accept="image/*" class="hidden" />
-              <input id="vgGuardBindSnapInput" type="file" accept="image/*" class="hidden" />
+              <input id="vgGuardBindSnapInput" type="file" accept="image/*" capture="environment" class="hidden" />
 
               <div id="vgGuardVerifyResult" class="vg-guard-result hidden" aria-live="polite"></div>
             </div>
@@ -647,7 +647,7 @@
                 <button id="vgInspectSnapBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm">拍照/选图</button>
                 <button id="vgInspectAlbumBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm hidden">选图</button>
                 <input id="vgInspectPlateInput" type="text" class="vg-input vg-input-sm" maxlength="16" placeholder="车牌号（可识图填入）" />
-                <input id="vgInspectSnapFileInput" type="file" accept="image/*" class="hidden" />
+                <input id="vgInspectSnapFileInput" type="file" accept="image/*" capture="environment" class="hidden" />
                 <input id="vgInspectAlbumFileInput" type="file" accept="image/*" class="hidden" />
               </div>
               <div style="display:flex;gap:8px;margin-top:8px;">
@@ -908,6 +908,19 @@
           <img id="vgQrSvgImg" src="" alt="通行二维码" width="200" height="200" style="display:block;" />
         </div>
         <p style="margin:0;font-size:12px;color:var(--muted);">已针对地库/弱网缓存本通行码，无信号仍可亮码核验</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 拍照 / 从相册选择二选一抽屉（单按钮入口，明确分流拍摄与选图） -->
+  <div id="vgPhotoChoiceModal" class="vg-ad-modal hidden" role="dialog" aria-modal="true" aria-label="选择图片来源">
+    <div id="vgPhotoChoiceBackdrop" class="vg-ad-backdrop"></div>
+    <div class="vg-ad-sheet" style="padding:14px;">
+      <div style="font-size:12px;color:var(--muted);text-align:center;margin-bottom:8px;">纯内存识别车牌 · 原图识别后即刻销毁</div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <button type="button" id="vgChoiceTakePhotoBtn" class="vg-btn vg-btn-primary vg-btn-cta">现场拍照识牌</button>
+        <button type="button" id="vgChoicePickAlbumBtn" class="vg-btn vg-btn-soft vg-btn-cta">从相册选择图片</button>
+        <button type="button" id="vgChoiceCancelBtn" class="vg-btn vg-btn-soft" style="min-height:42px;">取消</button>
       </div>
     </div>
   </div>

@@ -5916,8 +5916,29 @@
       const b64 = await compressPhotoForPlateOcr(f);
       await submitGateBase64Ocr(b64);
     };
+    let pendingPhotoChoiceCfg = null;
+    const closeVgPhotoChoice = () => {
+      el("vgPhotoChoiceModal")?.classList.add("hidden");
+    };
+    el("vgChoiceCancelBtn")?.addEventListener("click", closeVgPhotoChoice);
+    el("vgPhotoChoiceBackdrop")?.addEventListener("click", closeVgPhotoChoice);
+    el("vgChoiceTakePhotoBtn")?.addEventListener("click", () => {
+      const cfg = pendingPhotoChoiceCfg;
+      closeVgPhotoChoice();
+      if (cfg) openLiveCameraShutter(cfg);
+    });
+    el("vgChoicePickAlbumBtn")?.addEventListener("click", () => {
+      const cfg = pendingPhotoChoiceCfg;
+      closeVgPhotoChoice();
+      cfg?.albumFileInput?.click();
+    });
+    const openVgPhotoChoice = (cfg) => {
+      pendingPhotoChoiceCfg = cfg;
+      el("vgPhotoChoiceModal")?.classList.remove("hidden");
+    };
+
     el("vgGuardSnapPlateBtn")?.addEventListener("click", () => {
-      openLiveCameraShutter({
+      openVgPhotoChoice({
         onCaptureBase64: submitGateBase64Ocr,
         fallbackFileInput: el("vgGuardCamFileInput"),
         albumFileInput: el("vgGuardAlbumFileInput"),
@@ -5988,7 +6009,7 @@
       await submitViolationBase64(b64);
     };
     el("vgInspectSnapBtn")?.addEventListener("click", () => {
-      openLiveCameraShutter({
+      openVgPhotoChoice({
         onCaptureBase64: submitViolationBase64,
         fallbackFileInput: el("vgInspectSnapFileInput"),
         albumFileInput: el("vgInspectAlbumFileInput"),

@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="parking-frontend-version" content="20260420h" />
+  <link rel="icon" type="image/svg+xml" href="/brand/omni-park-loop.svg" />
   <title>邻里停 · 社区公益智能寻位</title>
   <link rel="stylesheet" href="/tokens.css?v=20260420h" />
   <link rel="stylesheet" href="/styles.css?v=20260420h" />
@@ -24,10 +25,7 @@
     <div class="header-inner">
       <div class="brand">
         <div class="app-glyph" aria-hidden="true">
-          <svg viewBox="0 0 28 28" fill="none">
-            <rect width="28" height="28" rx="7" fill="#0071E3"/>
-            <path d="M9.5 19.5V8.5H14.8C17.2 8.5 18.8 9.9 18.8 12.1C18.8 14.3 17.2 15.7 14.8 15.7H12.1V19.5H9.5ZM12.1 13.6H14.5C15.6 13.6 16.3 13 16.3 12.1C16.3 11.2 15.6 10.6 14.5 10.6H12.1V13.6Z" fill="white"/>
-          </svg>
+          <img id="adminBrandLogoImg" src="/brand/omni-park-loop.svg" alt="" width="30" height="30" style="border-radius:8px;display:block;" />
         </div>
         <div class="brand-copy">
           <div class="brand-title-row">
@@ -1677,6 +1675,24 @@
             </div>
           </div>
 
+          <!-- Stage 1 / 2 / 3 Progressive Rollout & 4 Orthogonal Placement Switches -->
+          <div class="inset-group" style="margin:10px 0;padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <strong style="font-size:13px;">周边服务分阶段推进策略（Stage 1 ⇄ 2 ⇄ 3）</strong>
+              <div class="segmented-nav" id="adsStageSegGroup" role="radiogroup" aria-label="商业化演进阶段">
+                <button type="button" class="tab-btn active" data-ad-stage="stage1_welfare">Stage 1 · 口碑冷启动</button>
+                <button type="button" class="tab-btn" data-ad-stage="stage2_intent">Stage 2 · 意图互助</button>
+                <button type="button" class="tab-btn" data-ad-stage="stage3_commercial">Stage 3 · 商业反哺</button>
+              </div>
+            </div>
+            <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;">
+              <label class="apple-check"><input type="checkbox" id="adsOrthOverflowChk" checked /><span>0空位满场周边临停救急</span></label>
+              <label class="apple-check"><input type="checkbox" id="adsOrthAiIntentChk" /><span>AI 主动提问意图匹配</span></label>
+              <label class="apple-check"><input type="checkbox" id="adsOrthShowcaseChk" /><span>语音页折叠礼遇橱窗</span></label>
+              <label class="apple-check"><input type="checkbox" id="adsOrthLiveCapChk" /><span>寻位首屏单行胶囊</span></label>
+            </div>
+          </div>
+
           <!-- Global Safety & Quiet Hours Strip -->
           <div class="ads-global-bar">
             <label class="apple-check">
@@ -2799,6 +2815,14 @@
               </label>
             </div>
           </div>
+
+          <details id="wsBrandSvgStudioPanel" class="inset-group" style="margin-top:10px;padding:10px 12px;">
+            <summary style="cursor:pointer;font-weight:700;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <span>🎨 多场景几何矢量品牌 LOGO 库（承袭业财售 SVG 体系 · 一键切换与导出）</span>
+              <span id="wsActiveBrandBadge" class="badge-pill">6 套场景矢量标</span>
+            </summary>
+            <div id="wsBrandPresetsGrid" style="margin-top:10px;display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px;"></div>
+          </details>
 
           <details id="wsOwnerRosterPanel" class="inset-group" style="margin-top:10px;padding:10px 12px;">
             <summary style="cursor:pointer;font-weight:700;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:8px;">

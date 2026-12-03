@@ -452,6 +452,7 @@ class WorkspaceRegistry:
                 "dest_label": preset["dest_label"],
                 "role_title": prof.get("role_title") or preset["role_title"],
                 "preferred_voice_lang": prof.get("preferred_voice_lang") or "",
+                "brand_logo_preset": prof.get("brand_logo_preset") or "",
                 "arrival_place": prof.get("arrival_place") or "",
                 "arrival_radius_m": int(prof.get("arrival_radius_m") or 250),
                 "arrival_lat": float(prof["arrival_lat"]) if prof.get("arrival_lat") is not None else None,
@@ -694,6 +695,7 @@ class WorkspaceRegistry:
                 "greeting_template",
                 "full_template",
                 "preferred_voice_lang",
+                "brand_logo_preset",
                 "arrival_place",
                 "default_unit_id",
             ):

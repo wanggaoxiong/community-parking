@@ -10328,6 +10328,174 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 s.shutdown()
                 s.server_close()
 
+    def test_prod_council_round10_svg_logos_qr_og_stage123_ads_idempotency_and_weaknet(self) -> None:
+        """Round-10 regression gates: 6 scene SVG logos, QR SVG, dynamic HTTPS WeChat OG card, weak-net idempotency, Stage 1/2/3 ads & zero prompt()."""
+        from app.config import config_manager
+        from app.patrol_console import render_patrol_guard_html
+        from app.server import create_http_server, create_mobile_http_server
+        from app.voice_gateway import create_voice_http_server
+        from app.security_shield import auth_shield
+
+        auth_shield.reset_all()
+        ctx = ParkingAppContext(self.db)
+        orig_vg = dict(config_manager.get().get("voice_gateway", {}))
+        config_manager.update({"voice_gateway": {**orig_vg, "access_token": "", "public_voice_url": ""}})
+
+        adm_srv = create_http_server("127.0.0.1", 0, ctx)
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        a_port = adm_srv.server_address[1]
+        m_port = mob_srv.server_address[1]
+        v_port = voice_srv.server_address[1]
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+
+        try:
+            # 1) Verify all 6 scene SVG brand logos, SVG serving across ports, and pure-Python ISO QR SVG
+            with urllib.request.urlopen(f"http://127.0.0.1:{a_port}/api/public/brand/presets", timeout=5) as rbp:
+                bp = json.loads(rbp.read().decode("utf-8"))
+            self.assertTrue(bp["ok"])
+            preset_ids = {p["id"] for p in bp["presets"]}
+            self.assertEqual(
+                preset_ids,
+                {
+                    "canopy-stall-radar",
+                    "sonic-carplay-wave",
+                    "vip-shield-pass",
+                    "express-arrow-pin",
+                    "steward-patrol-shield",
+                    "omni-park-loop",
+                },
+            )
+            for svg_u in (
+                f"http://127.0.0.1:{v_port}/brand/sonic-carplay-wave.svg",
+                f"http://127.0.0.1:{m_port}/brand/steward-patrol-shield.svg",
+                f"http://127.0.0.1:{v_port}/api/public/qr.svg?text=https%3A%2F%2Fvoice.listingworker.com%2F%3Fvisit%3Dvp_demo1234",
+            ):
+                with urllib.request.urlopen(svg_u, timeout=5) as rsvg:
+                    raw_svg = rsvg.read().decode("utf-8")
+                    self.assertIn("<svg", raw_svg)
+
+            # 2) Weak-network `client_req_id` idempotency on `/api/visitor/create` + absolute HTTPS `og:image` PNG card
+            create_body = json.dumps(
+                {"unit_id": "1-1", "pass_kind": "short_visit", "client_req_id": "weaknet_retry_r10_001"}
+            ).encode("utf-8")
+            req1 = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=create_body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req1, timeout=5) as r1:
+                p1 = json.loads(r1.read().decode("utf-8"))
+            req2 = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=create_body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req2, timeout=5) as r2:
+                p2 = json.loads(r2.read().decode("utf-8"))
+            self.assertTrue(p2.get("idempotent_replay"))
+            self.assertEqual(p1["pass"]["pass_id"], p2["pass"]["pass_id"])
+            self.assertEqual(p1["pass"]["pass_code"], p2["pass"]["pass_code"])
+
+            v_tok = p1["pass"]["invite_token"]
+            req_html = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/?visit={v_tok}",
+                headers={"Host": "voice.listingworker.com", "CF-Visitor": '{"scheme":"https"}'},
+            )
+            with urllib.request.urlopen(req_html, timeout=5) as rhtml:
+                page_html = rhtml.read().decode("utf-8")
+            self.assertIn(
+                f'content="https://voice.listingworker.com/api/public/og-card.png?visit={v_tok}"',
+                page_html,
+            )
+            with urllib.request.urlopen(f"http://127.0.0.1:{v_port}/api/public/og-card.png?visit={v_tok}", timeout=5) as rog:
+                png_bytes = rog.read()
+            self.assertTrue(png_bytes.startswith(b"\x89PNG"))
+
+            # 3) Stage 1 / Stage 2 / Stage 3 orthogonal commercial & welfare rollout engine
+            ads_mgr = ctx.ads
+            wash_camp = ads_mgr.normalize_campaign_payload(
+                {
+                    "campaign_id": "AD_R10_WASH",
+                    "title": "顺路精洗业主专享券",
+                    "category": "car_wash",
+                    "billing_model": "CPS",
+                    "unit_price": 5.0,
+                    "enabled": True,
+                }
+            )
+            overflow_camp = ads_mgr.normalize_campaign_payload(
+                {
+                    "campaign_id": "AD_R10_OVERFLOW",
+                    "title": "隔壁商业地库夜间临停 5 元封顶",
+                    "category": "overflow_parking",
+                    "billing_model": "CPS",
+                    "unit_price": 2.0,
+                    "enabled": True,
+                    "targeting": {"trigger_mode": "when_full"},
+                }
+            )
+            self.db.upsert_ad_campaign(wash_camp)
+            self.db.upsert_ad_campaign(overflow_camp)
+
+            # Stage 1 (`stage1_welfare`): 0 ads when stalls > 0; overflow helper active when stalls == 0
+            ads_mgr.update_settings({"rollout_stage": "stage1_welfare"})
+            s1_avail = ads_mgr.select_for_voice_18791(unit_id="1-1", total_effective_free=3)
+            self.assertIsNone(s1_avail["live_capsule"])
+            self.assertEqual(len(s1_avail["portal_items"]), 0)
+            self.assertIsNone(ads_mgr.match_ad_for_question("附近洗车有什么优惠", total_effective_free=3))
+
+            s1_full = ads_mgr.select_for_voice_18791(unit_id="1-1", total_effective_free=0)
+            self.assertIsNotNone(s1_full["live_capsule"])
+            self.assertEqual(s1_full["live_capsule"]["campaign_id"], "AD_R10_OVERFLOW")
+
+            # Stage 2 (`stage2_intent`): AI intent & folded showcase active, but live map capsule stays clean (`None`) when stalls > 0!
+            ads_mgr.update_settings({"rollout_stage": "stage2_intent"})
+            s2_avail = ads_mgr.select_for_voice_18791(unit_id="1-1", total_effective_free=3)
+            self.assertIsNone(s2_avail["live_capsule"])
+            self.assertEqual(len(s2_avail["portal_items"]), 1)
+            ai_hit = ads_mgr.match_ad_for_question("附近洗车有什么优惠", total_effective_free=3)
+            self.assertIsNotNone(ai_hit)
+            self.assertEqual(ai_hit["campaign_id"], "AD_R10_WASH")
+
+            # Stage 3 (`stage3_commercial`): live map capsule also activates
+            ads_mgr.update_settings({"rollout_stage": "stage3_commercial"})
+            s3_avail = ads_mgr.select_for_voice_18791(unit_id="1-1", total_effective_free=3)
+            self.assertIsNotNone(s3_avail["live_capsule"])
+            self.assertEqual(s3_avail["live_capsule"]["campaign_id"], "AD_R10_WASH")
+
+            # 4) WeChat zero-`window.prompt()`, 2.2s pause buffer, weak-net cache & Patrol 4-digit keypad invariants
+            root_dir = Path(__file__).resolve().parents[1]
+            v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+            v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+            m_js = (root_dir / "static" / "mobile.js").read_text(encoding="utf-8")
+            patrol_html = render_patrol_guard_html("阳光花园")
+
+            self.assertNotIn("window.prompt(", v_js)
+            self.assertIn("2200", v_js)
+            self.assertIn("1850", v_js)
+            self.assertIn("cp_vg_invite_lkg_", v_js)
+            self.assertIn("cp_mob_lkg_", m_js)
+            self.assertIn("vgQrPassModal", v_html)
+            self.assertIn("vgGuardCodeWheels", v_html)
+            self.assertIn("pCodeWheels", patrol_html)
+            self.assertIn("playGearClick", patrol_html)
+            self.assertIn("data-fold-id=", patrol_html)
+            self.assertIn("pGateImgBtn", patrol_html)
+            self.assertIn("pPhotoActionSheet", patrol_html)
+            self.assertIn("vgPhotoChoiceModal", v_html)
+            self.assertIn("pGateCamDetails", patrol_html)
+            self.assertIn("scroll-snap-type:y mandatory", patrol_html)
+        finally:
+            config_manager.update({"voice_gateway": orig_vg})
+            auth_shield.reset_all()
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

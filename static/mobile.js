@@ -1918,8 +1918,16 @@
       }
     }
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const abortTimeoutId = ctrl
+      ? setTimeout(() => {
+          try {
+            ctrl.abort();
+          } catch (_) {}
+        }, 4600)
+      : null;
     state.fetchAbortCtrl = ctrl;
     state.fetching = true;
+    const LS_MOB_LKG = `cp_mob_lkg_${state.workspaceId || "default"}`;
     try {
       const ovParams = new URLSearchParams();
       if (state.unitId) ovParams.set("unit_id", state.unitId);
@@ -1939,43 +1947,84 @@
       if (!forceSpeak && state.lastOverviewEtag && state.overview) {
         reqHeaders["If-None-Match"] = `"${state.lastOverviewEtag}"`;
       }
-      const resp = await fetch(appendWorkspaceQuery(baseOv), {
-        cache: "no-store",
-        headers: reqHeaders,
-        signal: ctrl ? ctrl.signal : undefined,
-      });
-      if (resp.status === 304 && state.overview) {
-        els.liveDot.classList.remove("is-offline");
-        return true;
-      }
-      if (resp.status === 401 || resp.status === 429) {
-        const authErr = await resp.json().catch(() => ({}));
-        if (authErr.workspace_name) {
-          els.communityName.textContent = authErr.workspace_name;
-        }
-        if (els.authCard) {
-          els.authCard.hidden = false;
-          if (els.authTitle) {
-            els.authTitle.textContent = state.token
-              ? `❌ 口令不正确，请重新输入「${authErr.workspace_name || "当前场所"}」访问口令`
-              : `🔐 请输入「${authErr.workspace_name || "当前场所"}」访问口令`;
-            els.authTitle.style.color = state.token ? "#dc2626" : "";
+      let resp = null;
+      let data = null;
+      let isOfflineSnap = false;
+      try {
+        resp = await fetch(appendWorkspaceQuery(baseOv), {
+          cache: "no-store",
+          headers: reqHeaders,
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+      } catch (netErr) {
+        // Weak-network / underground basement fallback: hydrate from localStorage LKG snapshot if available
+        try {
+          const cachedLkg = JSON.parse(localStorage.getItem(LS_MOB_LKG) || "null");
+          if (cachedLkg && cachedLkg.payload) {
+            data = cachedLkg.payload;
+            isOfflineSnap = true;
+            const ageMin = Math.max(1, Math.round((Date.now() - Number(cachedLkg.ts || Date.now())) / 60000));
+            if (els.liveTagText) {
+              els.liveTagText.hidden = false;
+              els.liveTagText.textContent = `弱网缓存 · ${ageMin}m前`;
+            }
+            els.liveDot.classList.add("is-offline");
+          } else {
+            throw netErr;
           }
+        } catch (_e2) {
+          throw netErr;
         }
-        return false;
+      } finally {
+        if (abortTimeoutId) clearTimeout(abortTimeoutId);
       }
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const isOfflineSnap = resp.headers.get("X-Parking-Offline-Snapshot") === "1";
-      const rawEtag = (resp.headers.get("ETag") || "").replace(/"/g, "").trim();
-      if (rawEtag) state.lastOverviewEtag = rawEtag;
-      if (els.authCard) {
-        els.authCard.hidden = true;
-        if (els.authTitle) els.authTitle.style.color = "";
+
+      if (resp) {
+        if (resp.status === 304 && state.overview) {
+          els.liveDot.classList.remove("is-offline");
+          if (els.liveTagText) els.liveTagText.hidden = true;
+          return true;
+        }
+        if (resp.status === 401 || resp.status === 429) {
+          const authErr = await resp.json().catch(() => ({}));
+          if (authErr.workspace_name) {
+            els.communityName.textContent = authErr.workspace_name;
+          }
+          if (els.authCard) {
+            els.authCard.hidden = false;
+            if (els.authTitle) {
+              els.authTitle.textContent = state.token
+                ? `口令不正确，请重新输入「${authErr.workspace_name || "当前场所"}」访问口令`
+                : `请输入「${authErr.workspace_name || "当前场所"}」访问口令`;
+              els.authTitle.style.color = state.token ? "#dc2626" : "";
+            }
+          }
+          return false;
+        }
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        isOfflineSnap = resp.headers.get("X-Parking-Offline-Snapshot") === "1";
+        const rawEtag = (resp.headers.get("ETag") || "").replace(/"/g, "").trim();
+        if (rawEtag) state.lastOverviewEtag = rawEtag;
+        if (els.authCard) {
+          els.authCard.hidden = true;
+          if (els.authTitle) els.authTitle.style.color = "";
+        }
+        data = await resp.json();
+        if (!isOfflineSnap) {
+          try {
+            localStorage.setItem(LS_MOB_LKG, JSON.stringify({ ts: Date.now(), payload: data }));
+          } catch (_) {}
+        }
+        if (els.liveTagText) {
+          els.liveTagText.hidden = !isOfflineSnap;
+          els.liveTagText.textContent = isOfflineSnap ? "弱网快照" : "";
+        }
       }
-      const data = await resp.json();
-      if (els.liveTagText) {
-        els.liveTagText.hidden = !isOfflineSnap;
-        els.liveTagText.textContent = isOfflineSnap ? "离线快照" : "";
+
+      if (data.workspace && data.workspace.brand_logo_preset) {
+        const logoUrl = `/brand/${encodeURIComponent(data.workspace.brand_logo_preset)}.svg`;
+        const bImg = document.getElementById("mobBrandLogoImg");
+        if (bImg && bImg.getAttribute("src") !== logoUrl) bImg.setAttribute("src", logoUrl);
       }
 
       if (data.workspace && data.workspace.preferred_voice_lang != null) {
@@ -3042,6 +3091,10 @@
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
+    window.addEventListener("online", () => {
+      state.lastOverviewEtag = "";
+      fetchOverview({ forceSpeak: false });
+    });
     state.pollTimer = setInterval(() => {
       if (!document.hidden) {
         fetchOverview({ forceSpeak: false });

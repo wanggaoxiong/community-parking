@@ -1,10 +1,32 @@
-/* Community Parking Lightweight Offline-Resilient Service Worker
- * - Stale-While-Revalidate for shell static assets
- * - Network-First + Last-Known-Snapshot fallback for read-only live status APIs
+/* Community Parking Lightweight Offline-Resilient Service Worker (v3)
+ * - Stale-While-Revalidate for shell static assets & multi-scene SVG brand marks
+ * - Bounded 4.2s Network-First + Last-Known-Snapshot fallback for live status & visitor pass APIs
  */
-const SHELL_CACHE = "cp-shell-v2";
-const DATA_SNAPSHOT_CACHE = "cp-snapshot-v2";
-const SHELL_URLS = ["/", "/tokens.css", "/manifest.webmanifest", "/icon-192.png"];
+const SHELL_CACHE = "cp-shell-v3";
+const DATA_SNAPSHOT_CACHE = "cp-snapshot-v3";
+const SHELL_URLS = [
+  "/",
+  "/tokens.css",
+  "/manifest.webmanifest",
+  "/icon-192.png",
+  "/brand/canopy-stall-radar.svg",
+  "/brand/sonic-carplay-wave.svg",
+  "/brand/vip-shield-pass.svg",
+  "/brand/express-arrow-pin.svg",
+  "/brand/steward-patrol-shield.svg",
+  "/brand/omni-park-loop.svg",
+];
+
+function fetchBounded(req, ms) {
+  if (typeof AbortController === "undefined") return fetch(req);
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => {
+    try {
+      ctrl.abort();
+    } catch (_) {}
+  }, ms);
+  return fetch(req, { signal: ctrl.signal }).finally(() => clearTimeout(tid));
+}
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
@@ -34,14 +56,16 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Live overview / brief read-only endpoints: Network-First -> Offline Snapshot Fallback
+  // Live overview / brief / visitor invite read-only endpoints: Bounded Network-First -> Offline Snapshot Fallback
   if (
     url.pathname.endsWith("/api/mobile/overview") ||
     url.pathname.endsWith("/api/voice/brief") ||
-    url.pathname.endsWith("/api/voice/status")
+    url.pathname.endsWith("/api/voice/status") ||
+    url.pathname.endsWith("/api/visitor/invite") ||
+    url.pathname.endsWith("/api/visitor/wayfinding")
   ) {
     event.respondWith(
-      fetch(req)
+      fetchBounded(req, 4200)
         .then((resp) => {
           if (resp && resp.ok) {
             const clone = resp.clone();

@@ -978,6 +978,7 @@ class VisitorPassManager:
         self.gate_hook = gate_hook or GateAdapterHook()
         self._lock = threading.RLock()
         self._cached_hmac_secret: Optional[bytes] = None
+        self._idempotency_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 
     def _get_hmac_secret(self) -> bytes:
         if self._cached_hmac_secret is not None:
@@ -2920,6 +2921,13 @@ def try_handle_visitor_and_inspection_http(
                 host_ver = False
 
         units_map = {u["unit_id"]: u.get("name") or u["unit_id"] for u in ctx.db.list_units()}
+        client_req_id = str(body.get("client_req_id") or "").strip()[:48]
+        if client_req_id:
+            now_idemp = time.time()
+            cached_idemp = vp_mgr._idempotency_cache.get(f"{ws_id}:{client_req_id}")
+            if cached_idemp and (now_idemp - cached_idemp[0]) < 45.0:
+                handler._send_json({"ok": True, "idempotent_replay": True, "pass": cached_idemp[1]})
+                return True
         try:
             created = vp_mgr.create_pass(
                 unit_id=uid_req,
@@ -2933,6 +2941,10 @@ def try_handle_visitor_and_inspection_http(
                 host_display_name=host_disp,
                 host_verified=host_ver,
             )
+            if client_req_id:
+                if len(vp_mgr._idempotency_cache) > 256:
+                    vp_mgr._idempotency_cache.clear()
+                vp_mgr._idempotency_cache[f"{ws_id}:{client_req_id}"] = (time.time(), created)
             handler._send_json({"ok": True, "pass": created})
         except ValueError as ve:
             handler._send_json({"ok": False, "error": str(ve)}, 400)

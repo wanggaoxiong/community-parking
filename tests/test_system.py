@@ -10121,6 +10121,213 @@ class CommunityParkingSystemTests(unittest.TestCase):
             voice_srv.shutdown()
             voice_srv.server_close()
 
+    def test_prod_council_round9_owner_roster_verification_anti_self_pass_session_lock_and_bento_ui(self) -> None:
+        """Round-9 regression gates: zero-PII owner roster verification, unlimited family devices, anti-self-pass, scoped read tokens & Bento UI."""
+        from app.config import config_manager
+        from app.server import create_http_server, create_mobile_http_server
+        from app.voice_gateway import create_voice_http_server
+        from app.security_shield import auth_shield
+
+        auth_shield.reset_all()
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace("default", {"admin_token": "adm_r9_secret", "patrol_token": "pat_r9_secret", "clear_access_token": True})
+        orig_vg = dict(config_manager.get().get("voice_gateway", {}))
+        config_manager.update({"voice_gateway": {**orig_vg, "access_token": ""}})
+
+        adm_srv = create_http_server("127.0.0.1", 0, ctx)
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        a_port = adm_srv.server_address[1]
+        m_port = mob_srv.server_address[1]
+        v_port = voice_srv.server_address[1]
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+
+        try:
+            # 1) Cold-start (`0` roster entries): vehicle pass works with unverified attribution for gate guard visibility
+            req_cold = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=json.dumps({"unit_id": "1-1", "pass_kind": "short_visit", "host_name": "张伟"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_cold, timeout=5) as rc:
+                cold_res = json.loads(rc.read().decode("utf-8"))
+            self.assertTrue(cold_res["ok"])
+            self.assertFalse(cold_res["pass"]["host_verified"])
+            self.assertEqual(cold_res["pass"]["host_display_name"], "张*")
+
+            # 2) Import owner roster (unique name + homonyms) & verify ZERO plaintext PII in SQLite
+            roster_txt = "\n".join(
+                [
+                    "1-1, 李明",
+                    "2-1, 王芳, 13800131122, 鄂A11111",
+                    "2-1, 王芳, 13900139988, 鄂A22222",
+                ]
+            )
+            req_imp = urllib.request.Request(
+                f"http://127.0.0.1:{a_port}/api/admin/owner-roster/import",
+                data=json.dumps({"lines_text": roster_txt}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Workspace-Admin-Token": "adm_r9_secret"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_imp, timeout=5) as rimp:
+                imp_res = json.loads(rimp.read().decode("utf-8"))
+            self.assertTrue(imp_res["ok"])
+            self.assertEqual(imp_res["imported"], 3)
+
+            with self.db._connect() as conn:
+                raw_dump = json.dumps([dict(r) for r in conn.execute("SELECT * FROM owner_roster").fetchall()], ensure_ascii=False)
+            self.assertNotIn("李明", raw_dump)
+            self.assertNotIn("王芳", raw_dump)
+            self.assertNotIn("13800131122", raw_dump)
+            self.assertNotIn("9988", raw_dump)
+            self.assertNotIn("鄂A22222", raw_dump)
+
+            # 3) Once roster is active, strangers CANNOT self-issue vehicle passes (`401`), while courier wayfinding stays frictionless
+            req_self_pass = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=json.dumps({"unit_id": "1-1", "pass_kind": "short_visit"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_sp:
+                urllib.request.urlopen(req_self_pass, timeout=5)
+            self.assertEqual(cm_sp.exception.code, 401)
+            sp_err = json.loads(cm_sp.exception.read().decode("utf-8"))
+            self.assertTrue(sp_err.get("owner_verify_required"))
+
+            req_cour = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=json.dumps({"unit_id": "1-1", "pass_kind": "courier"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_cour, timeout=5) as rcour:
+                cour_res = json.loads(rcour.read().decode("utf-8"))
+            self.assertTrue(cour_res["ok"])
+            self.assertTrue(cour_res["pass"]["pedestrian_only"])
+            cour_tok = cour_res["pass"]["invite_token"]
+
+            # Courier token MUST NOT access yard parking stall counts on `:18791` or `:18790`
+            for url_chk in (
+                f"http://127.0.0.1:{v_port}/api/voice/brief?visit={cour_tok}",
+                f"http://127.0.0.1:{m_port}/api/mobile/overview?visit={cour_tok}",
+            ):
+                with self.assertRaises(urllib.error.HTTPError) as cm_cdeny:
+                    urllib.request.urlopen(url_chk, timeout=5)
+                self.assertEqual(cm_cdeny.exception.code, 403)
+
+            # 4) Unique name (`1-1 李明`) verifies with name alone; homonym (`2-1 王芳`) steps up to phone last-4 & supports unlimited family devices
+            req_v1 = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/owner/verify",
+                data=json.dumps({"unit_id": "1-1", "owner_name": "李明"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_v1, timeout=5) as rv1:
+                v1_res = json.loads(rv1.read().decode("utf-8"))
+            self.assertTrue(v1_res["ok"])
+            self.assertTrue(v1_res["verified"])
+
+            req_v2_step = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/owner/verify",
+                data=json.dumps({"unit_id": "2-1", "owner_name": "王芳"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_v2_step, timeout=5) as rv2s:
+                v2_step = json.loads(rv2s.read().decode("utf-8"))
+            self.assertFalse(v2_step["ok"])
+            self.assertTrue(v2_step["need_phone_last4"])
+            self.assertTrue(v2_step["ambiguous_name"])
+
+            # Verify 5 concurrent family devices for `2-1 王芳 9988` (zero device cap!)
+            family_tokens = []
+            for _ in range(5):
+                req_fam = urllib.request.Request(
+                    f"http://127.0.0.1:{v_port}/api/owner/verify",
+                    data=json.dumps({"unit_id": "2-1", "owner_name": "王芳", "phone_last4": "9988"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_fam, timeout=5) as rfam:
+                    fam_d = json.loads(rfam.read().decode("utf-8"))
+                self.assertTrue(fam_d["ok"])
+                family_tokens.append(fam_d["host_verify_token"])
+            self.assertEqual(len(family_tokens), 5)
+
+            # Mint verified vehicle pass using family device #5
+            req_vp_ok = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=json.dumps({"unit_id": "2-1", "pass_kind": "short_visit", "plate_number": "鄂A77889"}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Host-Verify-Token": family_tokens[-1]},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_vp_ok, timeout=5) as rvp:
+                vp_ok = json.loads(rvp.read().decode("utf-8"))
+            self.assertTrue(vp_ok["ok"])
+            self.assertTrue(vp_ok["pass"]["host_verified"])
+            self.assertEqual(vp_ok["pass"]["host_display_name"], "王*")
+            guest_tok = vp_ok["pass"]["invite_token"]
+
+            # 5) Scoped `visit_token` pass-through even when workspace `access_token` is turned ON
+            reg.update_workspace("default", {"access_token": "comm_gate_lock_88"})
+            config_manager.update({"voice_gateway": {**orig_vg, "access_token": "comm_gate_lock_88"}})
+
+            with self.assertRaises(urllib.error.HTTPError) as cm_bare:
+                urllib.request.urlopen(f"http://127.0.0.1:{v_port}/api/voice/brief?unit=2-1", timeout=5)
+            self.assertEqual(cm_bare.exception.code, 401)
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{v_port}/api/voice/brief?visit={guest_tok}", timeout=5) as rg_ok:
+                g_brief = json.loads(rg_ok.read().decode("utf-8"))
+            self.assertEqual(g_brief["unit_id"], "2-1")
+
+            # Cross-unit tampering with `visit_token` is denied (`403`)
+            with self.assertRaises(urllib.error.HTTPError) as cm_xunit:
+                urllib.request.urlopen(f"http://127.0.0.1:{v_port}/api/voice/brief?visit={guest_tok}&unit=5-1", timeout=5)
+            self.assertEqual(cm_xunit.exception.code, 403)
+
+            # 6) Property ownership transfer (`reset-unit`) revokes old `ov1...` family tokens in 0ms
+            req_rst = urllib.request.Request(
+                f"http://127.0.0.1:{a_port}/api/admin/owner-roster/reset-unit",
+                data=json.dumps({"unit_id": "2-1", "revoke_tenants": True}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Workspace-Admin-Token": "adm_r9_secret"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_rst, timeout=5) as rrst:
+                self.assertTrue(json.loads(rrst.read().decode("utf-8"))["ok"])
+
+            req_old_tok = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/visitor/create",
+                data=json.dumps({"unit_id": "2-1", "pass_kind": "short_visit"}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Host-Verify-Token": family_tokens[0]},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_old:
+                urllib.request.urlopen(req_old_tok, timeout=5)
+            self.assertEqual(cm_old.exception.code, 401)
+
+            # 7) Static Bento UI & Session-Lock Anti-Tamper assertions
+            root_dir = Path(__file__).resolve().parents[1]
+            v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+            v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+            self.assertIn("vgBentoVehicleBtn", v_html)
+            self.assertIn("vgBentoQuickCourierBtn", v_html)
+            self.assertIn("vgBentoFamilyTenantBtn", v_html)
+            self.assertIn("vgHostDrawerOverlay", v_html)
+            self.assertIn("vgOwnerVerifyModal", v_html)
+            self.assertIn("vgPreviewExitBar", v_html)
+            self.assertIn("SS_LOCKED_VISIT", v_js)
+        finally:
+            reg.update_workspace("default", {"clear_admin_token": True, "clear_patrol_token": True, "clear_access_token": True})
+            config_manager.update({"voice_gateway": orig_vg})
+            auth_shield.reset_all()
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

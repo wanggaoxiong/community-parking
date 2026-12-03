@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import base64
 import datetime
+import hashlib
+import hmac
 import ipaddress
 import json
 import math
@@ -235,6 +237,25 @@ def mask_phone_public(phone: str) -> str:
     if len(s) == 11:
         return f"{s[:3]}****{s[-4:]}"
     return s[:3] + "****" if len(s) > 4 else ""
+
+
+_COMPOUND_SURNAMES = ("欧阳", "上官", "皇甫", "令狐", "司马", "诸葛", "东方", "南宫", "夏侯", "尉迟", "公孙", "慕容", "长孙", "宇文", "司徒", "司空")
+
+
+def normalize_owner_name(raw: str) -> str:
+    s = re.sub(r"[\s·•\-_.,，。！？、!?:：;；()（）\[\]【】\"'“”‘’]+", "", str(raw or "").strip())
+    return s[:24]
+
+
+def mask_owner_name(raw: str) -> str:
+    clean = normalize_owner_name(raw)
+    if not clean:
+        return ""
+    if len(clean) >= 3 and clean[:2] in _COMPOUND_SURNAMES:
+        return clean[:2] + "*" * max(1, min(2, len(clean) - 2))
+    if len(clean) == 1:
+        return f"{clean}*"
+    return clean[0] + "*" * max(1, min(2, len(clean) - 1))
 
 
 def extract_code_or_plate_from_speech(raw_query: str) -> Tuple[str, str]:
@@ -955,7 +976,379 @@ class VisitorPassManager:
         self.db = database
         self._ws_id = workspace_id_getter
         self.gate_hook = gate_hook or GateAdapterHook()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._cached_hmac_secret: Optional[bytes] = None
+
+    def _get_hmac_secret(self) -> bytes:
+        if self._cached_hmac_secret is not None:
+            return self._cached_hmac_secret
+        with self._lock, self.db._connect() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM ad_settings WHERE setting_key = '_owner_hmac_secret_v1'"
+            ).fetchone()
+            if row and row["value_json"]:
+                try:
+                    sec_hex = json.loads(row["value_json"]).get("hex", "")
+                    if len(sec_hex) >= 32:
+                        self._cached_hmac_secret = bytes.fromhex(sec_hex)
+                        return self._cached_hmac_secret
+                except Exception:
+                    pass
+            fresh = secrets.token_bytes(32)
+            conn.execute(
+                "INSERT OR REPLACE INTO ad_settings (setting_key, value_json, updated_at) VALUES ('_owner_hmac_secret_v1', ?, ?)",
+                (json.dumps({"hex": fresh.hex()}), time.time()),
+            )
+            self._cached_hmac_secret = fresh
+            return fresh
+
+    def _hash_roster_field(self, ws_id: str, unit_id: str, field_tag: str, val: str) -> str:
+        msg = f"{ws_id}|{unit_id}|{field_tag}|{val}".encode("utf-8")
+        return hmac.new(self._get_hmac_secret(), msg, hashlib.sha256).hexdigest()
+
+    def get_unit_epoch(self, unit_id: str) -> int:
+        ws_id = self._ws_id()
+        clean_uid = str(unit_id or "").strip()
+        if not clean_uid:
+            return 1
+        with self.db._connect() as conn:
+            row = conn.execute(
+                "SELECT unit_epoch FROM unit_auth_epochs WHERE workspace_id = ? AND unit_id = ?",
+                (ws_id, clean_uid),
+            ).fetchone()
+            return int(row["unit_epoch"]) if row else 1
+
+    def reset_unit_owner_epoch(self, unit_id: str, revoke_tenants: bool = True) -> int:
+        """Increment unit auth epoch (e.g. property sold) -> 0ms invalidates old family host tokens & optionally tenants."""
+        ws_id = self._ws_id()
+        clean_uid = str(unit_id or "").strip()
+        if not clean_uid:
+            raise ValueError("unit_id 不能为空")
+        now = time.time()
+        with self._lock, self.db._connect() as conn:
+            row = conn.execute(
+                "SELECT unit_epoch FROM unit_auth_epochs WHERE workspace_id = ? AND unit_id = ?",
+                (ws_id, clean_uid),
+            ).fetchone()
+            next_ep = (int(row["unit_epoch"]) + 1) if row else 2
+            conn.execute(
+                "INSERT OR REPLACE INTO unit_auth_epochs (workspace_id, unit_id, unit_epoch, updated_at) VALUES (?, ?, ?, ?)",
+                (ws_id, clean_uid, next_ep, now),
+            )
+            if revoke_tenants:
+                conn.execute(
+                    "UPDATE tenant_delegations SET status = 'REVOKED', revoked_at = ? WHERE workspace_id = ? AND unit_id = ? AND status = 'ACTIVE'",
+                    (now, ws_id, clean_uid),
+                )
+            return next_ep
+
+    def count_owner_roster(self) -> int:
+        ws_id = self._ws_id()
+        with self.db._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM owner_roster WHERE workspace_id = ?",
+                (ws_id,),
+            ).fetchone()
+            return int(row["cnt"] or 0) if row else 0
+
+    def list_owner_roster(self, unit_id: str = "") -> List[Dict[str, Any]]:
+        ws_id = self._ws_id()
+        clean_uid = str(unit_id or "").strip()
+        with self.db._connect() as conn:
+            if clean_uid:
+                rows = conn.execute(
+                    "SELECT roster_id, unit_id, room_no, owner_name_masked, has_phone_last4, plate_masked, created_at FROM owner_roster WHERE workspace_id = ? AND unit_id = ? ORDER BY unit_id, room_no, created_at DESC",
+                    (ws_id, clean_uid),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT roster_id, unit_id, room_no, owner_name_masked, has_phone_last4, plate_masked, created_at FROM owner_roster WHERE workspace_id = ? ORDER BY unit_id, room_no, created_at DESC",
+                    (ws_id,),
+                ).fetchall()
+            return [
+                {
+                    "roster_id": r["roster_id"],
+                    "unit_id": r["unit_id"],
+                    "room_no": r["room_no"] or "",
+                    "owner_name_masked": r["owner_name_masked"],
+                    "has_phone_last4": bool(r["has_phone_last4"]),
+                    "plate_masked": r["plate_masked"] or "",
+                    "created_at": float(r["created_at"] or 0),
+                }
+                for r in rows
+            ]
+
+    def delete_owner_roster_entry(self, roster_id: str) -> bool:
+        ws_id = self._ws_id()
+        rid = str(roster_id or "").strip()
+        if not rid:
+            return False
+        with self._lock, self.db._connect() as conn:
+            row = conn.execute(
+                "SELECT unit_id FROM owner_roster WHERE workspace_id = ? AND roster_id = ?",
+                (ws_id, rid),
+            ).fetchone()
+            if not row:
+                return False
+            conn.execute(
+                "DELETE FROM owner_roster WHERE workspace_id = ? AND roster_id = ?",
+                (ws_id, rid),
+            )
+            return True
+
+    def import_owner_roster(
+        self,
+        lines_text: str = "",
+        items: Optional[List[Dict[str, Any]]] = None,
+        replace_all: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Import owner roster with zero plaintext full-name or full-phone persistence on disk:
+        Accepts `items=[{unit_id, owner_name, phone_last4/phone, room_no, plate}]` OR freeform `lines_text`
+        such as `'8-1, 王建国, 13800136688, 鄂A88990'` / `'8-2 李明'`.
+        """
+        ws_id = self._ws_id()
+        known_units = self.db.list_units()
+        known_ids = {u["unit_id"]: u["unit_id"] for u in known_units}
+        for u in known_units:
+            uid_u = u["unit_id"]
+            m_bu = re.match(r"^(\d+)-(\d+)$", uid_u)
+            if m_bu:
+                known_ids[f"{m_bu.group(1)}栋{m_bu.group(2)}单元"] = uid_u
+                known_ids[f"{m_bu.group(1)}号楼{m_bu.group(2)}单元"] = uid_u
+                if m_bu.group(2) == "1":
+                    known_ids[f"{m_bu.group(1)}栋"] = uid_u
+                    known_ids[f"{m_bu.group(1)}号楼"] = uid_u
+
+        parsed_entries: List[Dict[str, str]] = []
+        if isinstance(items, list):
+            for it in items:
+                if isinstance(it, dict):
+                    parsed_entries.append(
+                        {
+                            "unit_id": str(it.get("unit_id") or "").strip(),
+                            "room_no": str(it.get("room_no") or "").strip(),
+                            "owner_name": str(it.get("owner_name") or it.get("name") or "").strip(),
+                            "phone": str(it.get("phone_last4") or it.get("phone") or "").strip(),
+                            "plate": str(it.get("plate") or it.get("plate_number") or "").strip(),
+                        }
+                    )
+        for raw_ln in str(lines_text or "").splitlines():
+            ln = raw_ln.strip()
+            if not ln or ln.startswith("#"):
+                continue
+            parts = [p.strip() for p in re.split(r"[,，\t;|/]+|\s+", ln) if p.strip()]
+            if len(parts) < 2:
+                continue
+            u_raw = parts[0]
+            rest = parts[1:]
+            room_val = ""
+            name_val = ""
+            phone_val = ""
+            plate_val = ""
+            for tok_p in rest:
+                pl_cand = normalize_cn_plate(tok_p)
+                if pl_cand and not plate_val:
+                    plate_val = pl_cand
+                    continue
+                digits_only = re.sub(r"\D+", "", tok_p)
+                if len(digits_only) == 11 or (len(digits_only) == 4 and name_val and not phone_val):
+                    phone_val = digits_only[-4:]
+                    continue
+                if re.match(r"^\d{3,4}[A-Za-z]?$", tok_p) and not name_val and not room_val:
+                    room_val = tok_p
+                    continue
+                if not name_val:
+                    name_val = tok_p
+                elif not phone_val and len(digits_only) >= 4:
+                    phone_val = digits_only[-4:]
+            if u_raw and name_val:
+                parsed_entries.append(
+                    {
+                        "unit_id": u_raw,
+                        "room_no": room_val,
+                        "owner_name": name_val,
+                        "phone": phone_val,
+                        "plate": plate_val,
+                    }
+                )
+
+        now = time.time()
+        imported = 0
+        with self._lock, self.db._connect() as conn:
+            if replace_all:
+                conn.execute("DELETE FROM owner_roster WHERE workspace_id = ?", (ws_id,))
+            for ent in parsed_entries:
+                raw_u = ent["unit_id"]
+                resolved_u = known_ids.get(raw_u) or raw_u[:24]
+                norm_nm = normalize_owner_name(ent["owner_name"])
+                if not resolved_u or len(norm_nm) < 2:
+                    continue
+                nm_hash = self._hash_roster_field(ws_id, resolved_u, "name", norm_nm)
+                nm_mask = mask_owner_name(norm_nm)
+                digits_p = re.sub(r"\D+", "", ent["phone"])
+                last4 = digits_p[-4:] if len(digits_p) >= 4 else ""
+                p_hash = self._hash_roster_field(ws_id, resolved_u, "last4", last4) if last4 else ""
+                pl_norm = normalize_cn_plate(ent["plate"])
+                pl_mask = mask_plate_public(pl_norm) if pl_norm else ""
+                room_clean = re.sub(r"[^\w\-]", "", ent["room_no"])[:12]
+                # Deduplicate exact `(ws_id, unit_id, nm_hash, p_hash, room_clean)`
+                dup = conn.execute(
+                    "SELECT roster_id FROM owner_roster WHERE workspace_id = ? AND unit_id = ? AND owner_name_hash = ? AND phone_last4_hash = ? AND room_no = ?",
+                    (ws_id, resolved_u, nm_hash, p_hash, room_clean),
+                ).fetchone()
+                if dup:
+                    conn.execute(
+                        "UPDATE owner_roster SET updated_at = ?, plate_masked = COALESCE(NULLIF(?, ''), plate_masked) WHERE roster_id = ?",
+                        (now, pl_mask, dup["roster_id"]),
+                    )
+                else:
+                    rid = f"OR_{secrets.token_hex(5).upper()}"
+                    conn.execute(
+                        """
+                        INSERT INTO owner_roster (
+                            roster_id, workspace_id, unit_id, room_no, owner_name_hash,
+                            owner_name_masked, phone_last4_hash, has_phone_last4, plate_masked, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (rid, ws_id, resolved_u, room_clean, nm_hash, nm_mask, p_hash, 1 if last4 else 0, pl_mask, now, now),
+                    )
+                imported += 1
+            tot = int(
+                conn.execute("SELECT COUNT(*) AS cnt FROM owner_roster WHERE workspace_id = ?", (ws_id,)).fetchone()["cnt"]
+                or 0
+            )
+        return {"ok": True, "imported": imported, "total_roster": tot}
+
+    def _mint_host_verify_token(self, unit_id: str, owner_masked: str, verified: bool, now_ts: Optional[float] = None) -> str:
+        now = int(now_ts if now_ts is not None else time.time())
+        ws_id = self._ws_id()
+        ep = self.get_unit_epoch(unit_id)
+        payload = {
+            "ws": ws_id,
+            "u": str(unit_id),
+            "m": str(owner_masked)[:16],
+            "v": 1 if verified else 0,
+            "ep": ep,
+            "exp": now + 365 * 86400,
+        }
+        raw_b64 = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).decode("ascii").rstrip("=")
+        sig = hmac.new(self._get_hmac_secret(), raw_b64.encode("ascii"), hashlib.sha256).hexdigest()[:24]
+        return f"ov1.{raw_b64}.{sig}"
+
+    def verify_host_token(self, token: str, required_unit_id: str = "", now_ts: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        s = str(token or "").strip()
+        if not s.startswith("ov1."):
+            return None
+        parts = s.split(".")
+        if len(parts) != 3:
+            return None
+        raw_b64, sig = parts[1], parts[2]
+        exp_sig = hmac.new(self._get_hmac_secret(), raw_b64.encode("ascii"), hashlib.sha256).hexdigest()[:24]
+        if not hmac.compare_digest(sig, exp_sig):
+            return None
+        try:
+            pad = "=" * ((4 - len(raw_b64) % 4) % 4)
+            payload = json.loads(base64.urlsafe_b64decode((raw_b64 + pad).encode("ascii")).decode("utf-8"))
+        except Exception:
+            return None
+        now = int(now_ts if now_ts is not None else time.time())
+        if int(payload.get("exp") or 0) <= now:
+            return None
+        if str(payload.get("ws") or "") != self._ws_id():
+            return None
+        uid = str(payload.get("u") or "")
+        if required_unit_id and uid != str(required_unit_id):
+            return None
+        if int(payload.get("ep") or 1) != self.get_unit_epoch(uid):
+            return None
+        # If property has imported real roster, cold-start self-declared tokens must step up to real roster verification!
+        if self.count_owner_roster() > 0 and not int(payload.get("v") or 0):
+            return None
+        return {
+            "unit_id": uid,
+            "owner_masked": str(payload.get("m") or ""),
+            "verified": bool(payload.get("v")),
+            "unit_epoch": int(payload.get("ep") or 1),
+        }
+
+    def verify_owner_identity(self, unit_id: str, owner_name: str, phone_last4: str = "") -> Dict[str, Any]:
+        """
+        Lightweight Owner Verification (Unlimited family devices, zero SMS cost):
+        - When `owner_roster` has >0 entries: verifies `unit_id + owner_name` (+ `phone_last4` when homonym or phone on file).
+        - When `owner_roster` is empty (`0` entries): cold-start self-declared attribution mode.
+        """
+        ws_id = self._ws_id()
+        clean_uid = str(unit_id or "").strip()[:24]
+        norm_nm = normalize_owner_name(owner_name)
+        if not clean_uid:
+            return {"ok": False, "code": "BAD_INPUT", "error": "请选择您所在的楼栋单元"}
+        if len(norm_nm) < 2:
+            return {"ok": False, "code": "BAD_INPUT", "error": "请输入真实的业主姓名（至少 2 个字）"}
+
+        roster_total = self.count_owner_roster()
+        if roster_total == 0:
+            masked_c = mask_owner_name(norm_nm)
+            tok_c = self._mint_host_verify_token(clean_uid, masked_c, verified=False)
+            return {
+                "ok": True,
+                "verified": False,
+                "roster_active": False,
+                "unit_id": clean_uid,
+                "owner_masked": masked_c,
+                "host_verify_token": tok_c,
+            }
+
+        nm_hash = self._hash_roster_field(ws_id, clean_uid, "name", norm_nm)
+        with self.db._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM owner_roster WHERE workspace_id = ? AND unit_id = ? AND owner_name_hash = ?",
+                (ws_id, clean_uid, nm_hash),
+            ).fetchall()
+        if not rows:
+            return {
+                "ok": False,
+                "code": "NOT_FOUND",
+                "strike": True,
+                "error": "未在该单元业主名册中匹配到该姓名，请核对单元与户主登记姓名",
+            }
+
+        need_last4 = len(rows) > 1 or any(bool(r["has_phone_last4"]) for r in rows)
+        if need_last4:
+            digits = re.sub(r"\D+", "", str(phone_last4 or ""))
+            last4 = digits[-4:] if len(digits) == 4 else (digits[-4:] if len(digits) == 11 else "")
+            if len(last4) != 4:
+                return {
+                    "ok": False,
+                    "need_phone_last4": True,
+                    "ambiguous_name": len(rows) > 1,
+                    "strike": False,
+                    "error": "该单元存在同名业主，请补充物业预留手机号后 4 位" if len(rows) > 1 else "请补充物业预留手机号后 4 位完成核验",
+                }
+            l4_hash = self._hash_roster_field(ws_id, clean_uid, "last4", last4)
+            matched = [r for r in rows if r["has_phone_last4"] and hmac.compare_digest(str(r["phone_last4_hash"]), l4_hash)]
+            if not matched:
+                return {
+                    "ok": False,
+                    "code": "BAD_LAST4",
+                    "need_phone_last4": True,
+                    "strike": True,
+                    "error": "预留手机号后 4 位不匹配，请核对后重试",
+                }
+            chosen = matched[0]
+        else:
+            chosen = rows[0]
+
+        masked_ok = str(chosen["owner_name_masked"] or mask_owner_name(norm_nm))
+        tok_ok = self._mint_host_verify_token(clean_uid, masked_ok, verified=True)
+        return {
+            "ok": True,
+            "verified": True,
+            "roster_active": True,
+            "unit_id": clean_uid,
+            "owner_masked": masked_ok,
+            "host_verify_token": tok_ok,
+        }
 
     def _mint_unique_4digit_code(self, conn: Any, ws_id: str, now_ts: float) -> str:
         used = {
@@ -1016,6 +1409,8 @@ class VisitorPassManager:
             "require_plate_for_entry": bool(k_info.get("require_plate_for_entry", False)),
             "pedestrian_only": bool(k_info.get("pedestrian_only", False)),
             "delegated_by_tenant": bool(row_dict.get("delegated_by_id")),
+            "host_verified": bool(row_dict.get("host_verified")),
+            "host_display_name": str(row_dict.get("host_display_name") or ""),
             "has_plate": bool(plate_raw),
             "plate_masked": mask_plate_public(plate_raw),
             "status": st,
@@ -1041,6 +1436,8 @@ class VisitorPassManager:
         visitor_phone: str = "",
         note: str = "",
         delegated_by_id: str = "",
+        host_display_name: str = "",
+        host_verified: bool = False,
         now_ts: Optional[float] = None,
     ) -> Dict[str, Any]:
         now = float(now_ts if now_ts is not None else time.time())
@@ -1094,8 +1491,9 @@ class VisitorPassManager:
                 INSERT INTO visitor_passes (
                     pass_id, workspace_id, invite_token, pass_code, unit_id, unit_name,
                     pass_kind, duration_key, duration_label, plate_number, visitor_phone,
-                    note, status, multi_entry, entry_count, created_at, valid_until, pii_scrubbed, delegated_by_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, 0, ?)
+                    note, status, multi_entry, entry_count, created_at, valid_until, pii_scrubbed,
+                    delegated_by_id, host_display_name, host_verified
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, 0, ?, ?, ?)
                 """,
                 (
                     pass_id,
@@ -1114,6 +1512,8 @@ class VisitorPassManager:
                     now,
                     valid_until,
                     str(delegated_by_id or "")[:32],
+                    str(host_display_name or "")[:32],
+                    1 if host_verified else 0,
                 ),
             )
             row = dict(conn.execute("SELECT * FROM visitor_passes WHERE pass_id = ?", (pass_id,)).fetchone())
@@ -1833,6 +2233,84 @@ def _extract_any_token(qs: Dict[str, List[str]], headers: Any, body: Optional[Di
     return ""
 
 
+def _extract_host_verify_token(qs: Dict[str, List[str]], headers: Any, body: Optional[Dict[str, Any]] = None) -> str:
+    if isinstance(body, dict) and str(body.get("host_verify_token") or "").strip():
+        return str(body["host_verify_token"]).strip()
+    if qs.get("host_verify_token") and str(qs["host_verify_token"][0]).strip():
+        return str(qs["host_verify_token"][0]).strip()
+    hv = str(headers.get("X-Host-Verify-Token") or "").strip()
+    if hv:
+        return hv
+    cookie_raw = str(headers.get("Cookie") or "")
+    for seg in cookie_raw.split(";"):
+        k_v = seg.strip().split("=", 1)
+        if len(k_v) == 2 and k_v[0].strip() == "cp_host_tok":
+            return k_v[1].strip()
+    return ""
+
+
+def _build_host_cookie_header(headers: Any, token_val: str) -> str:
+    host_raw = str(headers.get("X-Forwarded-Host") or headers.get("Host") or "").split(",")[0].strip().split(":")[0].lower()
+    dom_part = ""
+    m_sub = re.match(r"^(?:voice|parking|admin|console|manage|ops)\.([a-z0-9.-]+\.[a-z]{2,})$", host_raw)
+    if m_sub and m_sub.group(1):
+        dom_part = f"; Domain=.{m_sub.group(1)}"
+    xf_proto = str(headers.get("X-Forwarded-Proto") or "").lower()
+    cf_vis = str(headers.get("CF-Visitor") or "").lower()
+    sec_part = "; Secure" if ("https" in xf_proto or '"https"' in cf_vis) else ""
+    return f"cp_host_tok={token_val}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax{dom_part}{sec_part}"
+
+
+def resolve_scoped_parking_read_access(
+    ctx: Any,
+    qs: Dict[str, List[str]],
+    headers: Any,
+    requested_unit_id: Optional[str],
+) -> Tuple[bool, Optional[str], Optional[str]]:
+    """
+    Checks if a request without global `access_token` carries a valid scoped credential:
+    - Non-courier Visitor Pass (`visit` / `invite_token` / `X-Visit-Token`): allowed ONLY for `pass.unit_id`;
+      Courier passes (`pedestrian_only=True`) are explicitly denied (`(False, None, error_msg)`).
+    - Active Tenant Delegation (`tenant` / `tenant_token` / `X-Tenant-Token`): allowed ONLY for `tenant.unit_id`.
+    - Verified Owner Host Token (`X-Host-Verify-Token` / `cp_host_tok` cookie): allowed.
+    Returns `(authorized, enforced_unit_id_or_requested, explicit_deny_error)`.
+    """
+    vp_mgr: VisitorPassManager = ctx.visitor_passes
+    inv_tok = (
+        str((qs.get("visit") or qs.get("invite_token") or [""])[0]).strip()
+        or str(headers.get("X-Visit-Token") or "").strip()
+    )
+    if inv_tok:
+        rec = vp_mgr.get_by_invite_token(inv_tok)
+        if not rec or rec.get("status") in ("REVOKED", "EXPIRED"):
+            return False, None, "来访通行证已过期或已作废"
+        if rec.get("pedestrian_only"):
+            return False, None, "外卖/闪送人行凭证仅提供寻楼路线，不开放车位查询"
+        if requested_unit_id and str(requested_unit_id) != str(rec["unit_id"]):
+            return False, None, "访客通行证仅限查询受访单元附近空车位"
+        return True, str(rec["unit_id"]), None
+
+    ten_tok = (
+        str((qs.get("tenant") or qs.get("tenant_token") or [""])[0]).strip()
+        or str(headers.get("X-Tenant-Token") or "").strip()
+    )
+    if ten_tok:
+        ten = vp_mgr.get_tenant_by_token(ten_tok)
+        if not ten:
+            return False, None, "租客授权已到期或已被房东收回"
+        if requested_unit_id and str(requested_unit_id) != str(ten["unit_id"]):
+            return False, None, "租客授权仅限查询本单元车位"
+        return True, str(ten["unit_id"]), None
+
+    htok = _extract_host_verify_token(qs, headers)
+    if htok:
+        h_sess = vp_mgr.verify_host_token(htok)
+        if h_sess:
+            return True, requested_unit_id or h_sess["unit_id"], None
+
+    return False, requested_unit_id, None
+
+
 def try_handle_visitor_and_inspection_http(
     handler: Any,
     ctx: Any,
@@ -1852,14 +2330,44 @@ def try_handle_visitor_and_inspection_http(
 
     if method == "GET":
         if path == "/api/visitor/presets":
+            htok_p = _extract_host_verify_token(qs, handler.headers)
+            h_sess_p = vp_mgr.verify_host_token(htok_p) if htok_p else None
+            r_cnt = vp_mgr.count_owner_roster()
             handler._send_json(
                 {
                     "ok": True,
                     "community_name": ctx.community_name(),
                     "kinds": list(VISITOR_PASS_KINDS.values()),
                     "units": ctx.db.list_units(),
+                    "roster_active": r_cnt > 0,
+                    "roster_count": r_cnt,
+                    "host_session": h_sess_p,
                 }
             )
+            return True
+
+        if path == "/api/owner/status":
+            htok_s = _extract_host_verify_token(qs, handler.headers)
+            h_sess_s = vp_mgr.verify_host_token(htok_s) if htok_s else None
+            r_cnt_s = vp_mgr.count_owner_roster()
+            handler._send_json(
+                {
+                    "ok": True,
+                    "roster_active": r_cnt_s > 0,
+                    "roster_count": r_cnt_s,
+                    "host_session": h_sess_s,
+                }
+            )
+            return True
+
+        if path == "/api/admin/owner-roster":
+            adm_t_r = _extract_any_token(qs, handler.headers)
+            if not (ctx.verify_admin_token(adm_t_r) or ctx.verify_patrol_token(adm_t_r)):
+                handler._send_json({"ok": False, "error": "需要平台管理或物业管家口令"}, 401)
+                return True
+            u_flt = str((qs.get("unit_id") or [""])[0]).strip()
+            entries = vp_mgr.list_owner_roster(unit_id=u_flt)
+            handler._send_json({"ok": True, "total": vp_mgr.count_owner_roster(), "entries": entries})
             return True
 
         if path == "/api/visitor/invite":
@@ -2105,6 +2613,10 @@ def try_handle_visitor_and_inspection_http(
         return False
 
     if path not in (
+        "/api/owner/verify",
+        "/api/admin/owner-roster/import",
+        "/api/admin/owner-roster/delete",
+        "/api/admin/owner-roster/reset-unit",
         "/api/visitor/create",
         "/api/visitor/parse-speech",
         "/api/visitor/bind-plate",
@@ -2133,6 +2645,56 @@ def try_handle_visitor_and_inspection_http(
         return True
 
     tok = _extract_any_token(qs, handler.headers, body)
+
+    if path == "/api/owner/verify":
+        locked_ov, retry_ov = auth_shield.check_locked("owner_verify", ws_id, client_ip)
+        if locked_ov:
+            handler._send_json({"ok": False, "error": f"核验尝试过于频繁，请 {retry_ov} 秒后再试"}, 429)
+            return True
+        res_ov = vp_mgr.verify_owner_identity(
+            unit_id=str(body.get("unit_id") or ""),
+            owner_name=str(body.get("owner_name") or body.get("name") or ""),
+            phone_last4=str(body.get("phone_last4") or body.get("phone") or ""),
+        )
+        if not res_ov.get("ok"):
+            if res_ov.get("strike"):
+                auth_shield.record_outcome("owner_verify", ws_id, client_ip, False)
+            status_ov = 200 if res_ov.get("need_phone_last4") and not res_ov.get("strike") else 403
+            handler._send_json(res_ov, status_ov)
+            return True
+        auth_shield.record_outcome("owner_verify", ws_id, client_ip, True)
+        cookie_hdr = _build_host_cookie_header(handler.headers, str(res_ov["host_verify_token"]))
+        try:
+            handler._send_json(res_ov, 200, extra_headers={"Set-Cookie": cookie_hdr})
+        except TypeError:
+            handler._send_json(res_ov, 200)
+        return True
+
+    if path in ("/api/admin/owner-roster/import", "/api/admin/owner-roster/delete", "/api/admin/owner-roster/reset-unit"):
+        if not (ctx.verify_admin_token(tok) or ctx.verify_patrol_token(tok)):
+            handler._send_json({"ok": False, "error": "需要平台管理或物业管家口令"}, 401)
+            return True
+        if path == "/api/admin/owner-roster/import":
+            imp_res = vp_mgr.import_owner_roster(
+                lines_text=str(body.get("lines_text") or body.get("text") or ""),
+                items=body.get("items") if isinstance(body.get("items"), list) else None,
+                replace_all=bool(body.get("replace_all", False)),
+            )
+            handler._send_json(imp_res)
+            return True
+        if path == "/api/admin/owner-roster/delete":
+            del_ok = vp_mgr.delete_owner_roster_entry(str(body.get("roster_id") or ""))
+            handler._send_json({"ok": del_ok, "total": vp_mgr.count_owner_roster()}, 200 if del_ok else 404)
+            return True
+        try:
+            new_ep = vp_mgr.reset_unit_owner_epoch(
+                unit_id=str(body.get("unit_id") or ""),
+                revoke_tenants=bool(body.get("revoke_tenants", True)),
+            )
+            handler._send_json({"ok": True, "unit_epoch": new_ep})
+        except ValueError as ve:
+            handler._send_json({"ok": False, "error": str(ve)}, 400)
+        return True
 
     if path == "/api/field-survey/create-token":
         if not ctx.verify_admin_token(tok):
@@ -2242,10 +2804,25 @@ def try_handle_visitor_and_inspection_http(
         return True
 
     if path == "/api/tenant/create":
-        if not (ctx.verify_viewer_token(tok) or ctx.verify_patrol_token(tok)):
+        uid_t = str(body.get("unit_id") or "").strip()
+        htok_t = _extract_host_verify_token(qs, handler.headers, body)
+        h_sess_t = vp_mgr.verify_host_token(htok_t, required_unit_id=uid_t) if htok_t else None
+        is_mgr_t = ctx.verify_patrol_token(tok) or ctx.verify_admin_token(tok)
+        if vp_mgr.count_owner_roster() > 0:
+            if not (h_sess_t or is_mgr_t):
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "owner_verify_required": True,
+                        "unit_id": uid_t,
+                        "error": "生成本户租客授权前，请先核验一次本单元业主姓名",
+                    },
+                    401,
+                )
+                return True
+        elif not (h_sess_t or is_mgr_t or ctx.verify_viewer_token(tok)):
             handler._send_json({"ok": False, "auth_required": True, "error": "请先验证小区访问口令后再生成租客授权"}, 401)
             return True
-        uid_t = str(body.get("unit_id") or "").strip()
         units_map_t = {u["unit_id"]: u.get("name") or u["unit_id"] for u in ctx.db.list_units()}
         try:
             created_td = vp_mgr.create_tenant_delegation(
@@ -2262,7 +2839,9 @@ def try_handle_visitor_and_inspection_http(
         return True
 
     if path == "/api/tenant/revoke":
-        if not (ctx.verify_viewer_token(tok) or ctx.verify_patrol_token(tok)):
+        htok_tr = _extract_host_verify_token(qs, handler.headers, body)
+        h_sess_tr = vp_mgr.verify_host_token(htok_tr) if htok_tr else None
+        if not (h_sess_tr or ctx.verify_viewer_token(tok) or ctx.verify_patrol_token(tok) or ctx.verify_admin_token(tok)):
             handler._send_json({"ok": False, "error": "无权收回租客授权"}, 403)
             return True
         rev_ok = vp_mgr.revoke_tenant_delegation(str(body.get("delegation_id") or ""))
@@ -2277,8 +2856,11 @@ def try_handle_visitor_and_inspection_http(
             return True
         tenant_tok_req = str(body.get("tenant_token") or "").strip()
         delegated_by_id = ""
+        host_disp = ""
+        host_ver = False
         uid_req = str(body.get("unit_id") or "").strip()
         req_kind = str(body.get("pass_kind") or "short_visit")
+        is_pedestrian_courier = bool((VISITOR_PASS_KINDS.get(req_kind) or {}).get("pedestrian_only", False))
 
         if tenant_tok_req:
             ten_rec = vp_mgr.get_tenant_by_token(tenant_tok_req)
@@ -2293,14 +2875,50 @@ def try_handle_visitor_and_inspection_http(
                 return True
             uid_req = ten_rec["unit_id"]
             delegated_by_id = ten_rec["delegation_id"]
+            host_disp = f"{ten_rec.get('tenant_label') or '本户租客'}（租客授权）"
+            host_ver = True
         else:
-            if not (ctx.verify_viewer_token(tok) or ctx.verify_patrol_token(tok)):
-                if tok:
-                    auth_shield.record_outcome("18791_voice", ws_id, client_ip, False)
-                handler._send_json({"ok": False, "auth_required": True, "error": "请先输入小区访问口令后再生成访客码"}, 401)
+            htok_c = _extract_host_verify_token(qs, handler.headers, body)
+            h_sess_c = vp_mgr.verify_host_token(htok_c, required_unit_id=uid_req) if htok_c else None
+            is_mgr_c = ctx.verify_patrol_token(tok) or ctx.verify_admin_token(tok)
+            roster_cnt_c = vp_mgr.count_owner_roster()
+
+            if is_mgr_c:
+                host_disp = "物业管家核发"
+                host_ver = True
+            elif h_sess_c:
+                host_disp = h_sess_c["owner_masked"]
+                host_ver = bool(h_sess_c["verified"])
+            elif is_pedestrian_courier:
+                if not ctx.verify_viewer_token(tok):
+                    handler._send_json({"ok": False, "auth_required": True, "error": "请先输入小区访问口令"}, 401)
+                    return True
+                raw_hn = str(body.get("host_name") or "").strip()
+                host_disp = mask_owner_name(raw_hn) if raw_hn else "本户点餐寻楼"
+                host_ver = False
+            elif roster_cnt_c > 0:
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "owner_verify_required": True,
+                        "unit_id": uid_req,
+                        "error": "首次签发外来车辆放行码，请先核验一次本单元业主姓名（全家设备不限绑定数量）",
+                    },
+                    401,
+                )
                 return True
-            if tok:
-                auth_shield.record_outcome("18791_voice", ws_id, client_ip, True)
+            else:
+                if not ctx.verify_viewer_token(tok):
+                    if tok:
+                        auth_shield.record_outcome("18791_voice", ws_id, client_ip, False)
+                    handler._send_json({"ok": False, "auth_required": True, "error": "请先输入小区访问口令后再生成访客码"}, 401)
+                    return True
+                if tok:
+                    auth_shield.record_outcome("18791_voice", ws_id, client_ip, True)
+                raw_hn = str(body.get("host_name") or "").strip()
+                host_disp = mask_owner_name(raw_hn) if raw_hn else ""
+                host_ver = False
+
         units_map = {u["unit_id"]: u.get("name") or u["unit_id"] for u in ctx.db.list_units()}
         try:
             created = vp_mgr.create_pass(
@@ -2312,6 +2930,8 @@ def try_handle_visitor_and_inspection_http(
                 visitor_phone=str(body.get("visitor_phone") or ""),
                 note=str(body.get("note") or ""),
                 delegated_by_id=delegated_by_id,
+                host_display_name=host_disp,
+                host_verified=host_ver,
             )
             handler._send_json({"ok": True, "pass": created})
         except ValueError as ve:

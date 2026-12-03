@@ -3066,7 +3066,13 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
-        def _send_json(self, data: Any, status: int = 200, etag: str = "") -> None:
+        def _send_json(
+            self,
+            data: Any,
+            status: int = 200,
+            etag: str = "",
+            extra_headers: Optional[Dict[str, str]] = None,
+        ) -> None:
             if status == 200 and etag:
                 inm = str(self.headers.get("If-None-Match") or "").strip()
                 if inm and (inm == etag or inm == f'"{etag}"'):
@@ -3096,6 +3102,9 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
                 self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
                 self.send_header("Pragma", "no-cache")
                 self.send_header("Access-Control-Allow-Origin", "*")
+                if extra_headers:
+                    for hk, hv in extra_headers.items():
+                        self.send_header(hk, hv)
                 self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(body)
@@ -3294,12 +3303,22 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     )
                     return
 
+                scoped_mob_unit: Optional[str] = None
                 if path.startswith("/api/mobile/"):
+                    from app.visitor_pass import resolve_scoped_parking_read_access
+
                     locked_m, retry_m = auth_shield.check_locked("18790_mobile", ctx.workspace_id, cip)
                     if locked_m:
                         self._send_json({"ok": False, "error": f"口令尝试过于频繁，请 {retry_m} 秒后再试"}, 429)
                         return
-                    if not ctx.verify_viewer_token(tok):
+                    req_m_u = (qs.get("unit_id") or qs.get("unit") or [""])[0] or None
+                    sc_ok_m, sc_u_m, sc_err_m = resolve_scoped_parking_read_access(ctx, qs, self.headers, req_m_u)
+                    if sc_err_m:
+                        self._send_json({"ok": False, "error": sc_err_m}, 403)
+                        return
+                    if sc_ok_m:
+                        scoped_mob_unit = sc_u_m
+                    elif not ctx.verify_viewer_token(tok):
                         if tok:
                             auth_shield.record_outcome("18790_mobile", ctx.workspace_id, cip, False)
                         ws_pub = ctx.get_public_workspace_profile(include_templates=False)
@@ -3314,12 +3333,12 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
                             401,
                         )
                         return
-                    if tok:
+                    elif tok:
                         auth_shield.record_outcome("18790_mobile", ctx.workspace_id, cip, True)
 
                 if path == "/api/mobile/overview":
                     vtype = (qs.get("vehicle_type") or ["sedan"])[0]
-                    sel_uid = (qs.get("unit_id") or qs.get("unit") or [""])[0] or None
+                    sel_uid = scoped_mob_unit or (qs.get("unit_id") or qs.get("unit") or [""])[0] or None
                     gate_id = (qs.get("entry_gate_id") or qs.get("gate_id") or [""])[0] or None
                     tag_flt = (qs.get("tag") or qs.get("tag_filter") or [""])[0] or None
                     excl_raw = (qs.get("exclude_groups") or [""])[0].strip()

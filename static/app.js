@@ -3940,6 +3940,10 @@ function populateWorkspaceModalFields(mode) {
     isCreate || curWs.workspace_id === "default"
   );
   document.getElementById("wsExclusiveLinksBox").classList.toggle("hidden", isCreate);
+  document.getElementById("wsOwnerRosterPanel")?.classList.toggle("hidden", isCreate);
+  if (!isCreate && typeof refreshAdminOwnerRosterPreview === "function") {
+    refreshAdminOwnerRosterPreview();
+  }
 
   if (isCreate) {
     const defPreset = state.scenePresets.community || {};
@@ -19854,8 +19858,84 @@ document.addEventListener("DOMContentLoaded", () => {
 
   initTouchPointerBridges();
   initMultiDeviceSimulatorAndShareModals();
+  initOwnerRosterAdminControls();
   initSetupStepperObserver();
 });
+
+async function refreshAdminOwnerRosterPreview() {
+  const badge = document.getElementById("wsRosterCountBadge");
+  const listEl = document.getElementById("wsRosterListPreview");
+  if (!badge || !listEl) return;
+  try {
+    const res = await apiGet("/api/admin/owner-roster");
+    const tot = Number(res.total || 0);
+    badge.textContent = tot > 0 ? `已保护 · ${tot} 户在册` : "未启用 · 公益免核";
+    const items = Array.isArray(res.entries) ? res.entries : [];
+    listEl.innerHTML = items.length
+      ? items
+          .slice(0, 40)
+          .map(
+            (r) =>
+              `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:var(--surface-subtle);border:1px solid var(--hairline);">${escapeHtml(
+                r.unit_id
+              )} ${escapeHtml(r.owner_name_masked)}${r.has_phone_last4 ? "·尾号" : ""} <button type="button" data-del-roster="${escapeHtml(
+                r.roster_id
+              )}" style="border:none;background:none;color:var(--text-tertiary);cursor:pointer;padding:0 2px;">✕</button></span>`
+          )
+          .join("")
+      : "<span>尚未导入名册（当前发车码为自填姓名留痕模式）</span>";
+  } catch (_) {
+    badge.textContent = "需管理口令查看";
+  }
+}
+
+function initOwnerRosterAdminControls() {
+  const runImport = async (replaceAll) => {
+    const ta = document.getElementById("wsRosterImportText");
+    const txt = (ta?.value || "").trim();
+    if (!txt && !replaceAll) {
+      showAppleToast("请先粘贴至少一行业主名册（如：8-1, 王建国, 6688）", "error");
+      return;
+    }
+    try {
+      const d = await apiPost("/api/admin/owner-roster/import", {
+        lines_text: txt,
+        replace_all: Boolean(replaceAll),
+      });
+      if (ta) ta.value = "";
+      await refreshAdminOwnerRosterPreview();
+      showAppleToast(`已导入 ${d.imported} 条，当前共 ${d.total_roster} 户在册`);
+    } catch (err) {
+      showAppleToast(`导入失败：${err.message}`, "error");
+    }
+  };
+
+  document.getElementById("btnImportOwnerRoster")?.addEventListener("click", () => runImport(false));
+  document.getElementById("btnReplaceOwnerRoster")?.addEventListener("click", () => runImport(true));
+  document.getElementById("wsRosterListPreview")?.addEventListener("click", async (ev) => {
+    const b = ev.target.closest("[data-del-roster]");
+    if (!b) return;
+    try {
+      await apiPost("/api/admin/owner-roster/delete", { roster_id: b.getAttribute("data-del-roster") });
+      await refreshAdminOwnerRosterPreview();
+    } catch (err) {
+      showAppleToast(err.message, "error");
+    }
+  });
+  document.getElementById("btnResetUnitEpoch")?.addEventListener("click", async () => {
+    const uid = (document.getElementById("wsResetEpochUnitInput")?.value || "").trim();
+    if (!uid) {
+      showAppleToast("请输入要重置凭据的单元号（如 8-1）", "error");
+      return;
+    }
+    try {
+      await apiPost("/api/admin/owner-roster/reset-unit", { unit_id: uid, revoke_tenants: true });
+      showAppleToast(`已重置 ${uid} 单元凭据，旧设备与租客授权已即时失效`);
+    } catch (err) {
+      showAppleToast(err.message, "error");
+    }
+  });
+}
 
 /* ==================== WAVE 5 & 6: UNIFIED TOUCH/PENCIL BRIDGE, UNDO TOAST, SIMULATOR & SHARE CARD ==================== */
 

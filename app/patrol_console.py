@@ -254,17 +254,20 @@ h2{{margin:0 0 8px;font-size:15px}}
       return;
     }}
     const p = d.pass;
+    const hostBadge = p.host_verified
+      ? `<span style="font-size:11.5px;color:#059669;font-weight:700;">[已核验：${{esc(p.host_display_name || "在册业主")}}]</span>`
+      : `<span style="font-size:11.5px;color:#d97706;font-weight:700;">[${{esc(p.host_display_name ? "自填：" + p.host_display_name : "未核名册")}}]</span>`;
     const guideTxt = d.parking_guide?.primary ? `推荐停：${{d.parking_guide.primary.zone_name}}（余${{d.parking_guide.primary.effective_free}}位）` : "";
     if (d.admitted) {{
       box.innerHTML = `<div style="padding:11px;border-radius:11px;background:rgba(5,150,105,0.12);color:var(--green);font-weight:700;">
-        ✅ 已核验放行：${{esc(p.pass_kind_label)}} · 访问 ${{esc(p.unit_name)}} ${{p.plate_number ? "· 车牌 " + esc(p.plate_number) : ""}}<br/>
+        ✅ 已核验放行：${{esc(p.pass_kind_label)}} · 访问 ${{esc(p.unit_name)}} ${{hostBadge}} ${{p.plate_number ? "· 车牌 " + esc(p.plate_number) : ""}}<br/>
         <span style="font-size:12px;">${{esc(guideTxt)}}</span>
       </div>`;
       return;
     }}
     pendingBindQuery = p.pass_code;
     box.innerHTML = `<div class="ticket" style="border-color:var(--green);">
-      <div><strong>🎫 ${{esc(p.pass_kind_label)}} · 码 ${{esc(p.pass_code)}}</strong> · 受访 ${{esc(p.unit_name)}} ${{p.plate_number ? "(" + esc(p.plate_number) + ")" : "(未绑车牌)"}}</div>
+      <div><strong>🎫 ${{esc(p.pass_kind_label)}} · 码 ${{esc(p.pass_code)}}</strong> · 受访 ${{esc(p.unit_name)}} ${{hostBadge}} ${{p.plate_number ? "(" + esc(p.plate_number) + ")" : "(未绑车牌)"}}</div>
       <div class="row">
         ${{!p.plate_number ? `<button type="button" class="btn" id="pSnapBindAdmitBtn">📷 拍车牌补绑放行</button>` : ""}}
         ${{!d.needs_plate_binding ? `<button type="button" class="btn btn-green" id="pDirectAdmitBtn">✅ 确认放行</button>` : ""}}

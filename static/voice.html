@@ -343,114 +343,88 @@
         </div>
       </div>
 
-      <!-- 差异化车主生活精选橱窗（仅在商业展位开启且有在投计划时显现，独立留白不挤占地图页） -->
-      <div id="vgLifeShowcaseCard" class="vg-card vg-life-showcase hidden" aria-label="社区车主生活精选橱窗">
-        <div class="vg-ai-head">
-          <div>
-            <h2>社区车主生活精选橱窗</h2>
-            <p>周边合作精洗、超充、车险、生鲜与满位地库专属权益</p>
+      <!-- 差异化车主生活精选橱窗（手机端默认收折为简洁单行入口块，点开才展开卡片列表） -->
+      <div id="vgLifeShowcaseCard" class="vg-card vg-life-showcase is-mobile-folded hidden" aria-label="社区车主生活精选橱窗">
+        <button type="button" id="vgShowcaseToggleBtn" class="vg-showcase-fold-head" aria-expanded="false">
+          <div class="vg-showcase-fold-titles">
+            <h2>周边车主专享礼遇</h2>
+            <p id="vgShowcaseFoldSub">合作精洗、超充与临停权益 · 点此展开</p>
           </div>
-          <span class="vg-subtle-tag vg-tag-accent">业主专享</span>
-        </div>
+          <span class="vg-subtle-tag vg-tag-accent" id="vgShowcaseCountTag">礼遇 ›</span>
+        </button>
         <div id="vgLifeShowcaseGrid" class="vg-life-grid"></div>
       </div>
     </section>
 
-    <!-- ==================== 分页 3：来访预约 · 访客绑牌导航 · 门岗拍照/语音核验与车位巡检 ==================== -->
-    <section id="vgPageVisitor" class="vg-page hidden" role="tabpanel" aria-label="来访预约与门岗巡检">
+    <!-- ==================== 分页 3：统一角色隔离 · 手机端 Bento 大块渐进式通行台 ==================== -->
+    <section id="vgPageVisitor" class="vg-page hidden" role="tabpanel" aria-label="来访与寻楼通行">
       <div class="vg-card vg-sc-shell">
-        <div class="vg-seg-group vg-platform-seg" id="vgVisitorRoleTabs" role="tablist" aria-label="来访与核验角色切换">
-          <button type="button" class="vg-seg-btn is-active" data-vrole="host" role="tab" aria-selected="true">
-            业主邀约
-          </button>
-          <button type="button" class="vg-seg-btn" data-vrole="guest" role="tab" aria-selected="false">
-            访客登记
-          </button>
-          <button type="button" class="vg-seg-btn" data-vrole="guard" role="tab" aria-selected="false">
-            门岗巡检
-          </button>
+        <!-- 内部角色切换条对普通住户彻底隐藏（杜绝暴露访客登记/门岗巡检造成混淆；门岗统一走独立 /patrol） -->
+        <div class="vg-seg-group vg-platform-seg hidden" id="vgVisitorRoleTabs" role="tablist" aria-label="来访与核验角色切换">
+          <button type="button" class="vg-seg-btn is-active" data-vrole="host" role="tab" aria-selected="true">业主邀约</button>
+          <button type="button" class="vg-seg-btn" data-vrole="guest" role="tab" aria-selected="false">访客登记</button>
+          <button type="button" class="vg-seg-btn" data-vrole="guard" role="tab" aria-selected="false">门岗巡检</button>
         </div>
 
-        <!-- 子面板 1：业主/租客 3 秒发码（2×2 渐进式披露：亲友来访 / 外卖闪送 / 过夜家政 / 家人常住 + 底部租客授权入口） -->
+        <!-- 子面板 1：业主/租客 Bento 极简大块入口（点开大块才滑出对应操作抽屉，零表单轰炸） -->
         <div id="vgVisitorHostPanel" class="vg-vrole-panel">
-          <div class="vg-voice-fill-card">
-            <div class="vg-voice-fill-main">
-              <div>
-                <strong>一句话智能填单</strong>
-                <p id="vgHostSpeechDemoHint">例：“今天鄂A88990来5栋探亲” · <button type="button" id="vgToggleManualSpeechBtn" class="vg-inline-text-btn">手输/改字</button></p>
+          <div class="vg-bento-head">
+            <div class="vg-bento-head-left">
+              <strong>来访与寻楼</strong>
+              <button type="button" id="vgOwnerVerifyStatusBtn" class="vg-owner-status-pill" title="查看或切换本户业主放行核验身份">
+                公益免登
+              </button>
+            </div>
+            <button type="button" id="vgMyPassesPillBtn" class="vg-passes-count-pill hidden" aria-expanded="false">
+              有效码 <span id="vgMyPassesCountNum">0</span> ›
+            </button>
+          </div>
+
+          <!-- 3 个简洁 Bento 大块（一屏免滚，点开才进入对应操作） -->
+          <div class="vg-bento-grid" id="vgBentoHub">
+            <button type="button" id="vgBentoVehicleBtn" class="vg-bento-tile vg-bento-primary">
+              <div class="vg-bento-icon" aria-hidden="true">
+                <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3.2 11.2 5 6.4A1.8 1.8 0 0 1 6.7 5.2h6.6A1.8 1.8 0 0 1 15 6.4l1.8 4.8"/>
+                  <rect x="2.4" y="11" width="15.2" height="4.8" rx="1.6"/>
+                  <circle cx="5.8" cy="13.4" r="1"/><circle cx="14.2" cy="13.4" r="1"/>
+                </svg>
               </div>
-              <button type="button" id="vgHostVoiceFillBtn" class="vg-voice-pill">说话填单</button>
-            </div>
-            <div class="vg-speech-edit-row hidden" id="vgHostSpeechEditRow">
-              <input
-                id="vgHostSpeechEditInput"
-                type="text"
-                class="vg-input vg-input-sm"
-                maxlength="96"
-                placeholder="识别文字会显示在此，可直接修改错别字（如把 2A 改为 鄂A）或手输一句话…"
-              />
-              <button type="button" id="vgReparseSpeechBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm">解析回填</button>
-            </div>
-            <div id="vgHostVoiceEcho" class="vg-voice-echo hidden"></div>
-          </div>
-
-          <div class="vg-vp-kind-grid" id="vgPassKindGrid" role="radiogroup" aria-label="选择来访或寻楼类型">
-            <button type="button" class="vg-vp-kind-btn is-active" data-kind="short_visit">
-              <strong>亲友来访</strong>
-              <span>4h / 今日有效</span>
-            </button>
-            <button type="button" class="vg-vp-kind-btn" data-kind="courier">
-              <strong>外卖/闪送</strong>
-              <span>45分钟人行寻楼</span>
-            </button>
-            <button type="button" class="vg-vp-kind-btn" data-kind="overnight">
-              <strong>过夜/家政</strong>
-              <span>24h / 周末 / 日间</span>
-            </button>
-            <button type="button" class="vg-vp-kind-btn" id="vgKindFamilyLongBtn" data-kind="family_long">
-              <strong>家人常住</strong>
-              <span>7 / 30 / 90天</span>
-            </button>
-          </div>
-
-          <div class="vg-compact-form-grid" id="vgHostFormGrid">
-            <div class="vg-field-box" id="vgFieldHostUnit">
-              <label for="vgHostUnitSelect">受访楼栋单元</label>
-              <select id="vgHostUnitSelect" class="vg-sub-select"></select>
-            </div>
-            <div class="vg-field-box" id="vgFieldHostDuration">
-              <label for="vgPassDurationSelect">有效时长周期</label>
-              <select id="vgPassDurationSelect" class="vg-sub-select"></select>
-            </div>
-            <div class="vg-field-box" id="vgFieldHostPlate">
-              <label id="vgHostPlateLabel" for="vgHostPrePlateInput">访客车牌（选填）</label>
-              <input id="vgHostPrePlateInput" type="text" class="vg-input vg-input-sm" maxlength="12" placeholder="如 鄂A88990（也可访客自填）" />
-              <div id="vgProvinceQuickBar" class="vg-prov-quick-bar hidden" aria-label="快捷切换车牌省份简称">
-                <button type="button" class="vg-prov-chip" data-prov="鄂">鄂</button>
-                <button type="button" class="vg-prov-chip" data-prov="粤">粤</button>
-                <button type="button" class="vg-prov-chip" data-prov="沪">沪</button>
-                <button type="button" class="vg-prov-chip" data-prov="京">京</button>
-                <button type="button" class="vg-prov-chip" data-prov="川">川</button>
-                <button type="button" class="vg-prov-chip" data-prov="浙">浙</button>
-                <button type="button" class="vg-prov-chip" data-prov="苏">苏</button>
-                <button type="button" class="vg-prov-chip" data-prov="豫">豫</button>
-                <button type="button" class="vg-prov-chip" data-prov="鲁">鲁</button>
+              <div class="vg-bento-copy">
+                <strong>亲友开车 / 探访放行</strong>
+                <span>生成 4 位道闸码 · 支持一句话语音填单与车牌秒过</span>
               </div>
-            </div>
-            <div class="vg-field-box" id="vgFieldHostNote">
-              <label for="vgHostNoteInput">来访备注（选填）</label>
-              <input id="vgHostNoteInput" type="text" class="vg-input vg-input-sm" maxlength="32" placeholder="如 周末聚餐 / 父母探亲" />
-            </div>
-          </div>
-          <p id="vgPassKindRuleHint" class="vg-rule-micro">短时来访未绑车牌也可凭 4 位码放行；绑牌后支持门岗拍车牌秒过与挪车联系</p>
+              <span class="vg-bento-arrow" aria-hidden="true">›</span>
+            </button>
 
-          <div class="vg-cta-stack">
-            <button id="vgCreatePassBtn" type="button" class="vg-btn vg-btn-primary vg-btn-cta">
-              ✨ 生成 4 位通行码 &amp; 微信贵宾邀约卡
+            <button type="button" id="vgBentoQuickCourierBtn" class="vg-bento-tile vg-bento-teal">
+              <div class="vg-bento-icon" aria-hidden="true">
+                <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="10 2.6 17.2 16.4 10 13.2 2.8 16.4 10 2.6"/>
+                </svg>
+              </div>
+              <div class="vg-bento-copy">
+                <strong>外卖 / 快递寻楼码</strong>
+                <span id="vgQuickCourierSub">45 分钟纯人行指路 · 点一下直接出卡复制（不抬车闸）</span>
+              </div>
+              <span class="vg-bento-cta-chip">秒出</span>
+            </button>
+
+            <button type="button" id="vgBentoFamilyTenantBtn" class="vg-bento-tile vg-bento-subtle">
+              <div class="vg-bento-icon" aria-hidden="true">
+                <svg viewBox="0 0 20 20" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="7.5" cy="10" r="3.2"/><path d="M10.7 10h6.1M14.5 10v2.4M16.8 10v2.4"/>
+                </svg>
+              </div>
+              <div class="vg-bento-copy">
+                <strong>常住亲情卡与租客授权</strong>
+                <span>家人多日绑牌通行 · 房屋出租生成租客独立链接</span>
+              </div>
+              <span class="vg-bento-arrow" aria-hidden="true">›</span>
             </button>
           </div>
 
-          <!-- 生成成功后的尊享数字通行证 / 外卖寻楼卡片 -->
+          <!-- 生成成功后的尊享数字通行证 / 外卖寻楼卡片（直接浮现在主面板，一键复制转发） -->
           <div id="vgCreatedPassBox" class="vg-vp-ticket vg-vp-vip hidden" aria-live="polite">
             <div class="vg-vp-ticket-top">
               <span id="vgCreatedKindTag" class="vg-subtle-tag vg-tag-accent">亲友探访</span>
@@ -459,26 +433,29 @@
             <div class="vg-vp-code-hero" id="vgCreatedPassCode">8392</div>
             <p class="vg-vp-sub" id="vgCreatedPassSub">门岗报此 4 位码即可核验（绑定车牌后门岗拍车牌自动放行）</p>
             <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:10px;">
-              <button type="button" id="vgCopyInviteWechatBtn" class="vg-btn vg-btn-primary vg-btn-sm">💬 复制卡片链接发微信/外卖</button>
-              <button type="button" id="vgPreviewGuestCardBtn" class="vg-btn vg-btn-soft vg-btn-sm">👁️ 预览导引卡</button>
+              <button type="button" id="vgCopyInviteWechatBtn" class="vg-btn vg-btn-primary vg-btn-sm">复制微信/外卖卡片</button>
+              <button type="button" id="vgPreviewGuestCardBtn" class="vg-btn vg-btn-soft vg-btn-sm">预览视角</button>
               <button type="button" id="vgRevokeCreatedBtn" class="vg-btn vg-btn-soft vg-btn-sm">作废</button>
             </div>
           </div>
 
+          <!-- 已生效通行码折叠抽屉（默认收折在顶部「有效码 N ›」胶囊后） -->
           <div id="vgMyPassesWrap" class="vg-my-passes hidden">
-            <div style="font-size:12px;font-weight:700;color:var(--muted);margin:10px 0 6px;">本机有效通行码</div>
+            <div style="font-size:12px;font-weight:700;color:var(--muted);margin:6px 0;">本机有效通行码</div>
             <div id="vgMyPassesList" style="display:flex;flex-direction:column;gap:6px;"></div>
           </div>
 
-          <!-- 低频渐进披露入口：房东授权租客日常使用（租客模式下自动隐藏） -->
-          <button type="button" id="vgOpenTenantSheetBtn" class="vg-subtle-drawer-row">
-            <span>🔑 房屋出租？授权租客独立使用本单元寻位、外卖与访客码</span>
-            <span aria-hidden="true">›</span>
-          </button>
+          <div class="vg-role-quiet-foot" id="vgPatrolQuietFoot">
+            <a id="vgGoPatrolFooterLink" href="/patrol" class="vg-quiet-patrol-link">物业门岗与巡逻执勤入口 ↗</a>
+          </div>
         </div>
 
         <!-- 子面板 2：尊贵访客通行证 / 外卖骑手第一视角极简寻楼导引卡 -->
         <div id="vgVisitorGuestPanel" class="vg-vrole-panel hidden">
+          <div id="vgPreviewExitBar" class="vg-preview-exit-bar hidden">
+            <span>正在预览来访者/骑手视角（真实分享链接不含返回按钮）</span>
+            <button type="button" id="vgExitGuestPreviewBtn" class="vg-btn vg-btn-soft vg-btn-sm">← 返回业主端</button>
+          </div>
           <div id="vgGuestEmptyBox" class="ios-group" style="padding:14px;">
             <strong style="font-size:14px;">📩 请打开业主发给您的贵宾来访或外卖寻楼卡片</strong>
             <p style="font-size:12.5px;color:var(--muted);margin:6px 0 10px;">也可粘贴邀约链接或标识直接亮证导引：</p>
@@ -760,6 +737,134 @@
           </div>
         </div>
         <button type="button" id="vgSaveTenantSelfBtn" class="vg-btn vg-btn-primary vg-btn-cta">✅ 保存我的租客登记</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 点开 Bento 大块后才滑出的半屏发码操作抽屉（挂载于 body 根节点，彻底规避 iOS Safari 局部层叠上下文裁切） -->
+  <div id="vgHostDrawerOverlay" class="vg-host-drawer-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="vgHostDrawerTitle">
+    <div id="vgHostDrawerBackdrop" class="vg-host-drawer-backdrop"></div>
+    <div class="vg-host-drawer-sheet" id="vgHostFormDrawer">
+      <div class="vg-ad-sheet-head">
+        <div>
+          <strong id="vgHostDrawerTitle" style="font-size:15px;">生成来访放行码</strong>
+          <span style="font-size:11.5px;color:var(--muted);display:block;">支持一句话语音自动填单，或点选下方参数</span>
+        </div>
+        <button type="button" id="vgCloseHostDrawerBtn" class="vg-ad-close" aria-label="收起操作抽屉">✕</button>
+      </div>
+
+      <div class="vg-voice-fill-card">
+        <div class="vg-voice-fill-main">
+          <div>
+            <strong>一句话智能填单</strong>
+            <p id="vgHostSpeechDemoHint">例：“今天鄂A88990来5栋探亲” · <button type="button" id="vgToggleManualSpeechBtn" class="vg-inline-text-btn">手输/改字</button></p>
+          </div>
+          <button type="button" id="vgHostVoiceFillBtn" class="vg-voice-pill">说话填单</button>
+        </div>
+        <div class="vg-speech-edit-row hidden" id="vgHostSpeechEditRow">
+          <input
+            id="vgHostSpeechEditInput"
+            type="text"
+            class="vg-input vg-input-sm"
+            maxlength="96"
+            placeholder="识别文字会显示在此，可直接修改错别字（如把 2A 改为 鄂A）或手输一句话…"
+          />
+          <button type="button" id="vgReparseSpeechBtn" class="vg-btn vg-btn-soft vg-btn-sm">解析回填</button>
+        </div>
+        <div id="vgHostVoiceEcho" class="vg-voice-echo hidden"></div>
+      </div>
+
+      <div class="vg-vp-kind-grid" id="vgPassKindGrid" role="radiogroup" aria-label="选择来访或寻楼类型">
+        <button type="button" class="vg-vp-kind-btn is-active" data-kind="short_visit">
+          <strong>亲友来访</strong>
+          <span>4h / 今日有效</span>
+        </button>
+        <button type="button" class="vg-vp-kind-btn" data-kind="courier">
+          <strong>外卖/闪送</strong>
+          <span>45分钟人行寻楼</span>
+        </button>
+        <button type="button" class="vg-vp-kind-btn" data-kind="overnight">
+          <strong>过夜/家政</strong>
+          <span>24h / 周末 / 日间</span>
+        </button>
+        <button type="button" class="vg-vp-kind-btn" id="vgKindFamilyLongBtn" data-kind="family_long">
+          <strong>家人常住</strong>
+          <span>7 / 30 / 90天</span>
+        </button>
+      </div>
+
+      <div class="vg-compact-form-grid" id="vgHostFormGrid">
+        <div class="vg-field-box" id="vgFieldHostUnit">
+          <label for="vgHostUnitSelect">受访楼栋单元</label>
+          <select id="vgHostUnitSelect" class="vg-sub-select"></select>
+        </div>
+        <div class="vg-field-box" id="vgFieldHostDuration">
+          <label for="vgPassDurationSelect">有效时长周期</label>
+          <select id="vgPassDurationSelect" class="vg-sub-select"></select>
+        </div>
+        <div class="vg-field-box" id="vgFieldHostPlate">
+          <label id="vgHostPlateLabel" for="vgHostPrePlateInput">访客车牌（选填）</label>
+          <input id="vgHostPrePlateInput" type="text" class="vg-input vg-input-sm" maxlength="12" placeholder="如 鄂A88990（也可访客自填）" />
+          <div id="vgProvinceQuickBar" class="vg-prov-quick-bar hidden" aria-label="快捷切换车牌省份简称">
+            <button type="button" class="vg-prov-chip" data-prov="鄂">鄂</button>
+            <button type="button" class="vg-prov-chip" data-prov="粤">粤</button>
+            <button type="button" class="vg-prov-chip" data-prov="沪">沪</button>
+            <button type="button" class="vg-prov-chip" data-prov="京">京</button>
+            <button type="button" class="vg-prov-chip" data-prov="川">川</button>
+            <button type="button" class="vg-prov-chip" data-prov="浙">浙</button>
+            <button type="button" class="vg-prov-chip" data-prov="苏">苏</button>
+            <button type="button" class="vg-prov-chip" data-prov="豫">豫</button>
+            <button type="button" class="vg-prov-chip" data-prov="鲁">鲁</button>
+          </div>
+        </div>
+        <div class="vg-field-box" id="vgFieldHostNote">
+          <label for="vgHostNoteInput">来访备注（选填）</label>
+          <input id="vgHostNoteInput" type="text" class="vg-input vg-input-sm" maxlength="32" placeholder="如 周末聚餐 / 父母探亲" />
+        </div>
+      </div>
+      <p id="vgPassKindRuleHint" class="vg-rule-micro">短时来访未绑车牌也可凭 4 位码放行；绑牌后支持门岗拍车牌秒过与挪车联系</p>
+
+      <div class="vg-cta-stack">
+        <button id="vgCreatePassBtn" type="button" class="vg-btn vg-btn-primary vg-btn-cta">
+          生成 4 位通行码 &amp; 微信邀约卡
+        </button>
+      </div>
+
+      <button type="button" id="vgOpenTenantSheetBtn" class="vg-subtle-drawer-row">
+        <span>房屋出租？生成租客独立寻位与发码授权链接</span>
+        <span aria-hidden="true">›</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- 首次发车辆放行码 · 轻量业主姓名核验半屏抽屉（全家设备不限绑定数量，核验一次本机常驻） -->
+  <div id="vgOwnerVerifyModal" class="vg-ad-modal hidden" role="dialog" aria-modal="true" aria-labelledby="vgOwnerVerifyTitle">
+    <div id="vgOwnerVerifyBackdrop" class="vg-ad-backdrop"></div>
+    <div class="vg-ad-sheet">
+      <div class="vg-ad-sheet-head">
+        <div>
+          <span class="vg-ad-adv">防门口外来车自批放行 · 全家手机不限绑定台数</span>
+          <strong id="vgOwnerVerifyTitle" style="display:block;font-size:15px;margin-top:2px;">首次开通本户放行权限</strong>
+        </div>
+        <button type="button" id="vgCloseOwnerVerifyBtn" class="vg-ad-close" aria-label="关闭">✕</button>
+      </div>
+      <div class="vg-ad-body">
+        <div class="vg-compact-form-grid" style="margin-top:0;">
+          <div class="vg-field-box">
+            <label for="vgOvUnitSelect">所在楼栋单元</label>
+            <select id="vgOvUnitSelect" class="vg-sub-select"></select>
+          </div>
+          <div class="vg-field-box">
+            <label for="vgOvNameInput">业主姓名</label>
+            <input id="vgOvNameInput" type="text" class="vg-input vg-input-sm" maxlength="24" placeholder="输入物业登记的户主姓名" autocomplete="name" />
+          </div>
+          <div class="vg-field-box hidden" id="vgOvLast4Wrap" style="grid-column:1 / -1;">
+            <label for="vgOvLast4Input" id="vgOvLast4Label">物业预留手机号后 4 位（用于同名业主消歧）</label>
+            <input id="vgOvLast4Input" type="tel" inputmode="numeric" maxlength="4" class="vg-input vg-input-sm" placeholder="输入 4 位数字尾号（如 6688）" />
+          </div>
+        </div>
+        <p id="vgOvFeedback" class="vg-rule-micro" style="margin:4px 0 0;">看车位播报永久免登；仅签发外来车辆放行码需核验一次，本机激活后长期免填。</p>
+        <button type="button" id="vgOvSubmitBtn" class="vg-btn vg-btn-primary vg-btn-cta">确认核验并继续</button>
       </div>
     </div>
   </div>

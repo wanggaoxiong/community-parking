@@ -9619,8 +9619,10 @@ class CommunityParkingSystemTests(unittest.TestCase):
 
             self.assertIn("推荐车位已满 · 换下一处", v_html)
             self.assertIn("推荐车位已满 · 换下一处", m_html)
-            self.assertIn("🚘 语音伴航", m_html)
-            self.assertIn("🗺️ 全屏大图", v_html)
+            self.assertIn("mobOpenVoicePortalLink", m_html)
+            self.assertIn("vgOpenMobileMapLink", v_html)
+            self.assertIn("cp-util-capsule", m_html)
+            self.assertIn("cp-util-capsule", v_html)
             self.assertIn("vgAutoInspectBoard", v_html)
             self.assertIn("vgGuardAlbumFileInput", v_html)
             self.assertIn("simScaleBox", i_html)
@@ -10022,6 +10024,102 @@ class CommunityParkingSystemTests(unittest.TestCase):
             for s in (adm_srv, mob_srv, voice_srv):
                 s.shutdown()
                 s.server_close()
+
+    def test_prod_council_round8_public_domain_url_pairing_simulator_and_mobile_minimalism(self) -> None:
+        """Round-8 regression gates: public domain sibling pairing over stale loopback config, simulator URL bar, and Apple HIG mobile minimalism."""
+        from app.config import config_manager
+        from app.voice_gateway import (
+            _infer_paired_mobile_url,
+            _resolve_effective_voice_base_url,
+            create_voice_http_server,
+        )
+        from app.security_shield import auth_shield
+
+        auth_shield.reset_all()
+        ctx = ParkingAppContext(self.db)
+        orig_vg = dict(config_manager.get().get("voice_gateway", {}))
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        v_port = voice_srv.server_address[1]
+        threading.Thread(target=voice_srv.serve_forever, daemon=True).start()
+
+        try:
+            # Simulate exact cloud production drift: stale `http://127.0.0.1:18790` saved in runtime config
+            config_manager.update(
+                {
+                    "voice_gateway": {
+                        **orig_vg,
+                        "public_mobile_url": "http://127.0.0.1:18790",
+                        "public_voice_url": "",
+                        "access_token": "",
+                    }
+                }
+            )
+
+            # 1) Pure helper verification for voice.*, admin.*, and local loopback
+            self.assertEqual(
+                _infer_paired_mobile_url("https://voice.listingworker.com", "http://127.0.0.1:18790"),
+                "https://parking.listingworker.com",
+            )
+            self.assertEqual(
+                _infer_paired_mobile_url("https://admin.listingworker.com", "http://127.0.0.1:18790"),
+                "https://parking.listingworker.com",
+            )
+            self.assertEqual(
+                _resolve_effective_voice_base_url("https://voice.listingworker.com", "http://127.0.0.1:18791"),
+                "https://voice.listingworker.com",
+            )
+            # Localhost requests still honor local loopback ports
+            self.assertEqual(
+                _infer_paired_mobile_url("http://127.0.0.1:18791", "http://127.0.0.1:18790"),
+                "http://127.0.0.1:18790",
+            )
+
+            # 2) Live HTTP simulation with Cloudflare Tunnel headers (`Host: voice.listingworker.com` + `CF-Visitor`)
+            cf_headers = {
+                "Host": "voice.listingworker.com",
+                "CF-Visitor": '{"scheme":"https"}',
+            }
+            req_st = urllib.request.Request(f"http://127.0.0.1:{v_port}/api/voice/status", headers=cf_headers)
+            with urllib.request.urlopen(req_st, timeout=5) as rst:
+                st_body = json.loads(rst.read().decode("utf-8"))
+            self.assertEqual(st_body["public_mobile_url"], "https://parking.listingworker.com")
+            self.assertEqual(st_body["public_voice_url"], "https://voice.listingworker.com")
+
+            req_br = urllib.request.Request(f"http://127.0.0.1:{v_port}/api/voice/brief?unit=8-1", headers=cf_headers)
+            with urllib.request.urlopen(req_br, timeout=5) as rbr:
+                br_body = json.loads(rbr.read().decode("utf-8"))
+            self.assertEqual(br_body["public_mobile_url"], "https://parking.listingworker.com")
+
+            # 3) Static UI / CSS / JS anti-regression assertions across all 3 surfaces
+            root_dir = Path(__file__).resolve().parents[1]
+            tokens_css = (root_dir / "static" / "tokens.css").read_text(encoding="utf-8")
+            m_html = (root_dir / "static" / "mobile.html").read_text(encoding="utf-8")
+            m_js = (root_dir / "static" / "mobile.js").read_text(encoding="utf-8")
+            v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+            v_css = (root_dir / "static" / "voice.css").read_text(encoding="utf-8")
+            v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+            i_html = (root_dir / "static" / "index.html").read_text(encoding="utf-8")
+            a_js = (root_dir / "static" / "app.js").read_text(encoding="utf-8")
+
+            self.assertIn("[hidden] {\n  display: none !important;\n}", tokens_css)
+            self.assertIn("max(16px,", tokens_css)
+            self.assertIn("isMeaningfulOfferValue", m_js)
+            self.assertIn("!hasTagBarEv", m_js)
+            self.assertIn("isMeaningfulVoiceOffer", v_js)
+            self.assertIn("resolveMobileViewerUrl", v_js)
+            self.assertIn("isPrivateOrLoopbackHost", v_js)
+            self.assertIn("resolvePairedServiceOrigin", a_js)
+            self.assertIn("simCurrentUrlCode", i_html)
+            self.assertIn("simOpenExternalLink", i_html)
+            self.assertIn("position: fixed;", v_css)
+            self.assertIn("vgToggleManualSpeechBtn", v_html)
+            self.assertIn("cp-util-capsule", m_html)
+            self.assertIn("cp-util-capsule", v_html)
+        finally:
+            config_manager.update({"voice_gateway": orig_vg})
+            auth_shield.reset_all()
+            voice_srv.shutdown()
+            voice_srv.server_close()
 
 
 if __name__ == "__main__":

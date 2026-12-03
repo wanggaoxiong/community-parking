@@ -3867,13 +3867,55 @@ async function switchActiveWorkspace(nextWsId) {
   showAppleToast(`已切换至工作空间：${state.overview?.community_name || cleanId}`);
 }
 
+function isLoopbackOrPrivateHostname(hostname) {
+  const h = String(hostname || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h) return true;
+  if (h === "localhost" || h === "0.0.0.0" || h === "::1" || h.endsWith(".local") || h.endsWith(".localhost")) {
+    return true;
+  }
+  if (/^127\.\d+\.\d+\.\d+$/.test(h) || /^10\.\d+\.\d+\.\d+$/.test(h) || /^192\.168\.\d+\.\d+$/.test(h)) {
+    return true;
+  }
+  if (/^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(h) || /^169\.254\.\d+\.\d+$/.test(h)) {
+    return true;
+  }
+  return false;
+}
+
+function resolvePairedServiceOrigin(configuredUrl, subdomainPrefix, fallbackPort) {
+  const locHost = location.hostname || "127.0.0.1";
+  const locProto = location.protocol || "http:";
+  const locPort = location.port || "";
+  const curIsPublic = !isLoopbackOrPrivateHostname(locHost);
+  if (configuredUrl && String(configuredUrl).trim()) {
+    const raw = String(configuredUrl).trim().replace(/\/+$/, "");
+    try {
+      const u = new URL(raw, location.origin);
+      if (!(curIsPublic && isLoopbackOrPrivateHostname(u.hostname))) {
+        if (locProto === "https:" && u.protocol === "http:" && !isLoopbackOrPrivateHostname(u.hostname)) {
+          u.protocol = "https:";
+        }
+        return u.toString().replace(/\/+$/, "");
+      }
+    } catch (_) {
+      if (!curIsPublic) return raw;
+    }
+  }
+  const subMatch = locHost.match(/^(?:admin|console|manage|ops|parking|voice)\.(.+)$/i);
+  if (subMatch && subMatch[1]) {
+    const pSuffix = locPort && !["80", "443"].includes(locPort) ? `:${locPort}` : "";
+    return `${locProto}//${subdomainPrefix}.${subMatch[1]}${pSuffix}`;
+  }
+  return `${locProto}//${locHost}:${fallbackPort}`;
+}
+
 function buildWorkspaceExclusiveUrls(wsId) {
   const cfg = state.overview?.config || {};
   const vg = cfg.voice_gateway || {};
   const mobPort = cfg.mobile_http_port || 18790;
   const voicePort = cfg.voice_http_port || 18791;
-  const mobBase = (vg.public_mobile_url || `${location.protocol}//${location.hostname}:${mobPort}`).replace(/\/+$/, "");
-  const voiceBase = (vg.public_voice_url || `${location.protocol}//${location.hostname}:${voicePort}`).replace(/\/+$/, "");
+  const mobBase = resolvePairedServiceOrigin(vg.public_mobile_url, "parking", mobPort);
+  const voiceBase = resolvePairedServiceOrigin(vg.public_voice_url, "voice", voicePort);
   const wsSeg = wsId && wsId !== "default" ? `/w/${encodeURIComponent(wsId)}` : "";
   return {
     url18790: `${mobBase}${wsSeg}/`,
@@ -20078,8 +20120,13 @@ function initMultiDeviceSimulatorAndShareModals() {
   });
 
   const refreshSimIframe = () => {
+    const targetUrl = resolveSimUrl(activeSurface);
     const ifr = document.getElementById("simPreviewIframe");
-    if (ifr) ifr.src = resolveSimUrl(activeSurface);
+    const urlCode = document.getElementById("simCurrentUrlCode");
+    const extLink = document.getElementById("simOpenExternalLink");
+    if (urlCode) urlCode.textContent = targetUrl;
+    if (extLink) extLink.href = targetUrl;
+    if (ifr) ifr.src = targetUrl;
     requestAnimationFrame(fitSimDeviceViewport);
   };
 

@@ -3183,16 +3183,20 @@
       <div class="sheet-body cp-sim-sheet-body">
         <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;">
           <div class="segmented-nav" id="simSurfaceTabs">
-            <button type="button" class="tab-btn active" data-sim-surface="18790">🗺️ :18790 全屏大图</button>
-            <button type="button" class="tab-btn" data-sim-surface="18791">🚘 :18791 语音伴航与通行</button>
-            <button type="button" class="tab-btn" data-sim-surface="patrol">🛡️ /patrol 物业巡检台</button>
+            <button type="button" class="tab-btn active" data-sim-surface="18790">全屏大图 (:18790)</button>
+            <button type="button" class="tab-btn" data-sim-surface="18791">语音伴航 (:18791)</button>
+            <button type="button" class="tab-btn" data-sim-surface="patrol">物业巡检 (/patrol)</button>
           </div>
           <div class="segmented-nav" id="simDeviceTabs">
-            <button type="button" class="tab-btn active" data-w="390" data-h="844">📱 手机竖屏</button>
-            <button type="button" class="tab-btn" data-w="844" data-h="390">🚗 车载横屏</button>
-            <button type="button" class="tab-btn" data-w="820" data-h="1080">📲 iPad 平板</button>
-            <button type="button" class="tab-btn" data-w="1280" data-h="800">💻 PC 宽屏</button>
+            <button type="button" class="tab-btn active" data-w="390" data-h="844">手机竖屏</button>
+            <button type="button" class="tab-btn" data-w="844" data-h="390">车载横屏</button>
+            <button type="button" class="tab-btn" data-w="820" data-h="1080">iPad 平板</button>
+            <button type="button" class="tab-btn" data-w="1280" data-h="800">PC 宽屏</button>
           </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 12px;border-radius:10px;background:var(--surface-subtle);border:1px solid var(--hairline);">
+          <code id="simCurrentUrlCode" style="font-size:12px;color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">—</code>
+          <a id="simOpenExternalLink" href="#" target="_blank" rel="noopener" class="btn-apple btn-apple-ghost btn-apple-sm" style="flex-shrink:0;">新窗口打开 ↗</a>
         </div>
         <div class="cp-sim-frame-wrap" id="simViewportStage">
           <div id="simScaleBox" class="cp-sim-scale-box">

@@ -9,6 +9,7 @@ import hmac
 import html
 import importlib.util
 import io
+import ipaddress
 import json
 import logging
 import math
@@ -69,15 +70,51 @@ def _pack_slug_for_base_url(base_url: str) -> str:
     return f"{scheme}_{safe_host}{port_part}"
 
 
+def _is_loopback_or_private_host(host: str) -> bool:
+    h = str(host or "").strip().lower().strip("[]")
+    if not h:
+        return True
+    if h in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or h.endswith(".local") or h.endswith(".localhost"):
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(h)
+        return bool(ip_obj.is_loopback or ip_obj.is_private or ip_obj.is_link_local or ip_obj.is_unspecified)
+    except ValueError:
+        return False
+
+
+def _resolve_effective_voice_base_url(request_base_url: str, configured_voice_url: str = "") -> str:
+    req_clean = str(request_base_url or "").strip().rstrip("/")
+    cfg_clean = str(configured_voice_url or "").strip().rstrip("/")
+    if not cfg_clean:
+        return req_clean
+    req_parsed = urlparse(req_clean) if req_clean else None
+    cfg_parsed = urlparse(cfg_clean)
+    req_host = (req_parsed.hostname or "").lower() if req_parsed else ""
+    cfg_host = (cfg_parsed.hostname or "").lower()
+    if req_host and not _is_loopback_or_private_host(req_host) and _is_loopback_or_private_host(cfg_host):
+        return req_clean
+    if req_parsed and (req_parsed.scheme or "").lower() == "https" and (cfg_parsed.scheme or "").lower() == "http" and not _is_loopback_or_private_host(cfg_host):
+        return "https://" + cfg_clean[len("http://"):]
+    return cfg_clean
+
+
 def _infer_paired_mobile_url(voice_base_url: str, configured_mobile_url: str = "") -> str:
-    cfg_mob = str(configured_mobile_url or "").strip().rstrip("/")
-    if cfg_mob:
-        return cfg_mob
     parsed = urlparse(str(voice_base_url or "").strip())
     host = (parsed.hostname or "").lower()
     scheme = (parsed.scheme or "http").lower()
-    if host.startswith("voice.") and len(host) > 6:
-        root_dom = host[6:]
+    cfg_mob = str(configured_mobile_url or "").strip().rstrip("/")
+    if cfg_mob:
+        cfg_parsed = urlparse(cfg_mob)
+        cfg_host = (cfg_parsed.hostname or "").lower()
+        cfg_scheme = (cfg_parsed.scheme or "http").lower()
+        if not (host and not _is_loopback_or_private_host(host) and _is_loopback_or_private_host(cfg_host)):
+            if scheme == "https" and cfg_scheme == "http" and not _is_loopback_or_private_host(cfg_host):
+                return "https://" + cfg_mob[len("http://"):]
+            return cfg_mob
+    m_sub = re.match(r"^(?:voice|admin|console|manage|ops)\.(.+)$", host)
+    if m_sub and m_sub.group(1):
+        root_dom = m_sub.group(1)
         port_sfx = f":{parsed.port}" if parsed.port and parsed.port not in (80, 443) else ""
         return f"{scheme}://parking.{root_dom}{port_sfx}"
     mob_port = int(config_manager.get().get("mobile_http_port", 18790))
@@ -1230,8 +1267,15 @@ class WeixinClawBridge:
                         client_ip="weixin_ilink",
                     )
                     reply_txt = str(reply_obj.get("answer") or reply_obj.get("speech_text") or "").strip()
-                    mob_url = str(cfg.get("public_mobile_url") or "").strip()
-                    if mob_url and ("图" in user_text or "哪" in user_text or user_text in WAKE_BRIEF_WORDS):
+                    mob_url = _infer_paired_mobile_url(
+                        str(cfg.get("public_voice_url") or ""),
+                        str(cfg.get("public_mobile_url") or ""),
+                    )
+                    if (
+                        mob_url
+                        and not _is_loopback_or_private_host(urlparse(mob_url).hostname or "")
+                        and ("图" in user_text or "哪" in user_text or user_text in WAKE_BRIEF_WORDS)
+                    ):
                         reply_txt = f"{reply_txt}\n\n🗺️ 实时平面图：{mob_url}"
                     if reply_txt:
                         self._send_text_reply(api_base, bot_token, from_uid, ctx_tok, reply_txt)
@@ -2139,7 +2183,10 @@ class VoiceGatewayService:
             "in_transit_ahead": int((raw_primary or {}).get("soft_locked") or 0),
             "backup": rec.get("backup"),
             "alternatives": alternatives,
-            "public_mobile_url": str(vg_cfg.get("public_mobile_url") or ""),
+            "public_mobile_url": _infer_paired_mobile_url(
+                str(vg_cfg.get("public_voice_url") or ""),
+                str(vg_cfg.get("public_mobile_url") or ""),
+            ),
             "elapsed_ms": elapsed_ms,
         }
 
@@ -5476,9 +5523,9 @@ document.querySelectorAll('.sp').forEach(function(el){{
         self, request_base_url: str, unit_id: str = "8-1", repeat: int = 2
     ) -> Dict[str, Any]:
         vg_cfg = config_manager.get().get("voice_gateway", {})
-        pub_voice = str(vg_cfg.get("public_voice_url") or "").strip().rstrip("/")
-        pub_mobile = str(vg_cfg.get("public_mobile_url") or "").strip().rstrip("/")
-        base = pub_voice or self._prefer_lan_base_url(request_base_url)
+        eff_req = self._prefer_lan_base_url(request_base_url)
+        base = _resolve_effective_voice_base_url(eff_req, str(vg_cfg.get("public_voice_url") or ""))
+        pub_mobile = _infer_paired_mobile_url(base, str(vg_cfg.get("public_mobile_url") or ""))
         tok = str(vg_cfg.get("access_token") or "").strip()
         sc_info = self._shortcut_delivery_info(vg_cfg)
 
@@ -5878,9 +5925,20 @@ def make_voice_http_handler(root_ctx: Any):
             return str(prof.get("geo_region") or vg_cfg.get("geo_region") or "auto").strip()
 
         def _request_base_url(self) -> str:
-            proto = (self.headers.get("X-Forwarded-Proto") or "http").split(",")[0].strip()
-            host = self.headers.get("Host") or f"127.0.0.1:{config_manager.get().get('voice_http_port', 18791)}"
-            return f"{proto}://{host}"
+            xf_proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+            if not xf_proto:
+                cf_vis = self.headers.get("CF-Visitor") or ""
+                if '"https"' in cf_vis.lower():
+                    xf_proto = "https"
+            host = (
+                (self.headers.get("X-Forwarded-Host") or "").split(",")[0].strip()
+                or self.headers.get("Host")
+                or f"127.0.0.1:{config_manager.get().get('voice_http_port', 18791)}"
+            )
+            host_only = host.split(":")[0].strip("[]").lower()
+            if not xf_proto:
+                xf_proto = "https" if (self.headers.get("CF-Ray") and not _is_loopback_or_private_host(host_only)) else "http"
+            return f"{xf_proto}://{host}"
 
         def _extract_token(self, qs: Dict[str, List[str]], body: Optional[Dict[str, Any]] = None) -> str:
             if qs.get("token"):
@@ -6186,8 +6244,17 @@ def make_voice_http_handler(root_ctx: Any):
                             "authorized": bool(is_auth),
                             "default_unit_id": metrics.get("default_unit_id", "8-1"),
                             "default_repeat": metrics.get("default_repeat", 2),
-                            "public_mobile_url": metrics.get("public_mobile_url", ""),
-                            "public_voice_url": metrics.get("public_voice_url", ""),
+                            "public_mobile_url": _infer_paired_mobile_url(
+                                _resolve_effective_voice_base_url(
+                                    self._request_base_url(),
+                                    str(metrics.get("public_voice_url") or ""),
+                                ),
+                                str(metrics.get("public_mobile_url") or ""),
+                            ),
+                            "public_voice_url": _resolve_effective_voice_base_url(
+                                self._request_base_url(),
+                                str(metrics.get("public_voice_url") or ""),
+                            ),
                             "arrival_place": metrics.get("arrival_place", ""),
                             "arrival_radius_m": ws_pub.get("arrival_radius_m") or metrics.get("arrival_radius_m", 250),
                             "arrival_lat": ws_pub.get("arrival_lat"),
@@ -6266,6 +6333,13 @@ def make_voice_http_handler(root_ctx: Any):
                         lock_owner_key=f"siri:{uid}",
                         exclude_groups=excl_list_v,
                         actor_role=actor_role_q,
+                    )
+                    res["public_mobile_url"] = _infer_paired_mobile_url(
+                        _resolve_effective_voice_base_url(
+                            self._request_base_url(),
+                            str(config_manager.get().get("voice_gateway", {}).get("public_voice_url") or ""),
+                        ),
+                        str(res.get("public_mobile_url") or ""),
                     )
                     ads_mgr_b = getattr(ctx, "ads", None)
                     ua_b = str(self.headers.get("User-Agent") or "")
@@ -6684,7 +6758,10 @@ def make_voice_http_handler(root_ctx: Any):
                     want_raw = ((qs.get("raw") or qs.get("unsigned") or ["0"])[0]).lower() in ("1", "true", "yes")
                     want_prepare = ((qs.get("prepare") or qs.get("prewarm") or ["0"])[0]).lower() in ("1", "true", "yes")
 
-                    pub_base = str(vg_cfg.get("public_voice_url") or "").strip() or self._request_base_url()
+                    pub_base = _resolve_effective_voice_base_url(
+                        self._request_base_url(),
+                        str(vg_cfg.get("public_voice_url") or ""),
+                    )
                     pub_mob = _infer_paired_mobile_url(pub_base, str(vg_cfg.get("public_mobile_url") or ""))
                     cfg_tok = vg._effective_access_token()
 

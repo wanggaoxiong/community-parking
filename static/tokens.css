@@ -54,6 +54,69 @@
   }
 }
 
+/* Global [hidden] enforcement — prevents flex/inline-flex component classes from overriding HTML hidden! */
+[hidden] {
+  display: none !important;
+}
+
+/* Unified Apple HIG Frosted Utility Capsule (:18790 & :18791) */
+.cp-util-capsule {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  border-radius: 999px;
+  background: var(--cp-surface-glass);
+  border: 0.5px solid var(--cp-line-strong);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  backdrop-filter: saturate(180%) blur(18px);
+  -webkit-backdrop-filter: saturate(180%) blur(18px);
+  flex-shrink: 0;
+}
+
+.cp-util-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 100%;
+  min-width: 38px;
+  padding: 0 10px;
+  border: none;
+  background: transparent;
+  color: var(--cp-text);
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s ease, background-color 0.15s ease, opacity 0.12s ease;
+}
+
+/* Expand invisible touch hit-area to >=44pt without inflating visual height */
+.cp-util-btn::after {
+  content: "";
+  position: absolute;
+  inset: -4px 0;
+}
+
+.cp-util-btn + .cp-util-btn {
+  border-left: 0.5px solid var(--cp-line);
+}
+
+.cp-util-btn:hover {
+  color: var(--cp-accent);
+}
+
+.cp-util-btn:active {
+  opacity: 0.68;
+}
+
+.cp-util-btn svg {
+  flex-shrink: 0;
+}
+
 /* Genuine Senior Accessibility [Aa] Scaling (Standard 100% / Large 114% / Extra-Large 126%) */
 html.font-scale-lg {
   --cp-font-scale: 1.14;
@@ -73,6 +136,25 @@ html.font-scale-xl {
 .m-unit-select,
 .vg-unit-select {
   font-size: calc(15px * var(--cp-font-scale)) !important;
+}
+
+/* Prevent iOS Safari auto-zoom on form controls (<16px triggers forced zoom); placed AFTER .m-unit-select/.vg-unit-select */
+@media (max-width: 767px) {
+  .m-unit-select,
+  .vg-unit-select,
+  select,
+  input[type="text"],
+  input[type="password"],
+  input[type="search"],
+  input[type="tel"],
+  input[type="number"],
+  textarea {
+    font-size: max(16px, calc(15px * var(--cp-font-scale))) !important;
+  }
+
+  .cp-privacy-pill {
+    display: none !important;
+  }
 }
 
 .m-speak-btn,

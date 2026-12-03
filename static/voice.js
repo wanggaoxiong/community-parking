@@ -231,15 +231,46 @@
     return urlObj;
   }
 
+  function isPrivateOrLoopbackHost(hostname) {
+    const h = String(hostname || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+    if (!h) return true;
+    if (h === "localhost" || h === "0.0.0.0" || h === "::1" || h.endsWith(".local") || h.endsWith(".localhost")) {
+      return true;
+    }
+    if (/^127\.\d+\.\d+\.\d+$/.test(h) || /^10\.\d+\.\d+\.\d+$/.test(h) || /^192\.168\.\d+\.\d+$/.test(h)) {
+      return true;
+    }
+    if (/^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(h) || /^169\.254\.\d+\.\d+$/.test(h)) {
+      return true;
+    }
+    return false;
+  }
+
   function resolveMobileViewerUrl(configuredUrl) {
+    const locHost = window.location.hostname || "127.0.0.1";
+    const locProto = window.location.protocol || "http:";
+    const locPort = window.location.port || "";
+    const curIsPublic = !isPrivateOrLoopbackHost(locHost);
     if (configuredUrl && configuredUrl.trim()) {
-      return configuredUrl.trim();
+      const raw = configuredUrl.trim().replace(/\/+$/, "");
+      try {
+        const u = new URL(raw, window.location.origin);
+        if (!(curIsPublic && isPrivateOrLoopbackHost(u.hostname))) {
+          if (locProto === "https:" && u.protocol === "http:" && !isPrivateOrLoopbackHost(u.hostname)) {
+            u.protocol = "https:";
+          }
+          return u.toString().replace(/\/+$/, "");
+        }
+      } catch (_) {
+        if (!curIsPublic) return raw;
+      }
     }
-    const host = window.location.hostname || "127.0.0.1";
-    if (/^voice\./i.test(host) && host.length > 6) {
-      return `${window.location.protocol}//parking.${host.slice(6)}`;
+    const subMatch = locHost.match(/^(?:voice|admin|console|manage|ops)\.(.+)$/i);
+    if (subMatch && subMatch[1]) {
+      const pSuffix = locPort && !["80", "443"].includes(locPort) ? `:${locPort}` : "";
+      return `${locProto}//parking.${subMatch[1]}${pSuffix}`;
     }
-    return `${window.location.protocol}//${host}:18790`;
+    return `${locProto}//${locHost}:18790`;
   }
 
   function sanitizeShortcutName(raw) {
@@ -836,7 +867,9 @@
     const btn = el("vgSpeakBriefBtn");
     if (!btn) return;
     btn.classList.toggle("is-speaking", state.speaking);
-    btn.textContent = state.speaking ? "⏹ 停止" : "🔊 播报";
+    const lbl = el("vgSpeakBriefLabel") || btn.querySelector("span");
+    if (lbl) lbl.textContent = state.speaking ? "停止" : "播报";
+    else btn.textContent = state.speaking ? "停止" : "播报";
   }
 
   function syncRepeatButtonsUI() {
@@ -901,7 +934,7 @@
     const svg = el("vgMapSvg");
     const stage = el("vgMapStage");
     if (!svg) return;
-    const z = Math.max(1, Math.min(4.5, Number(state.mapZoom || 1)));
+    const z = Math.max(0.55, Math.min(4.5, Number(state.mapZoom || 1)));
     const vw = state.mapWorldW / z;
     const vh = state.mapWorldH / z;
     if (z < 0.999) {
@@ -917,6 +950,7 @@
       "viewBox",
       `${state.mapPanX.toFixed(2)} ${state.mapPanY.toFixed(2)} ${vw.toFixed(2)} ${vh.toFixed(2)}`
     );
+    el("vgZoomResetBtn")?.classList.toggle("hidden", Math.abs(z - 1.0) <= 0.02);
     // At <=1x zoom, let single-finger vertical swipes natively scroll the page (`pan-y pinch-zoom`)!
     const ta = z > 1.01 ? "none" : "pan-y pinch-zoom";
     svg.style.touchAction = ta;
@@ -1257,9 +1291,9 @@
       const wStr = wPts.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(" ");
       let mxLbl = (wPts[0][0] + wPts[wPts.length - 1][0]) / 2;
       let myLbl = (wPts[0][1] + wPts[wPts.length - 1][1]) / 2 - 1.25 * invScale;
-      const walkText = `🚶 距单元门 ${walkObj.walk_meters}m`;
-      const pillW = Math.max(7.6, walkText.length * 1.15 + 1.8) * invScale;
-      const pillH = 2.0 * invScale;
+      const walkText = `${walkObj.walk_meters}m`;
+      const pillW = Math.max(5.2, walkText.length * 1.12 + 1.6) * invScale;
+      const pillH = 1.9 * invScale;
       html += `<g pointer-events="none">
         <polyline points="${wStr}" fill="none" stroke="rgba(13, 148, 136, 0.22)" stroke-width="${(1.45 * invScale).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>
         <polyline points="${wStr}" fill="none" stroke="#0D9488" stroke-width="${(0.52 * invScale).toFixed(2)}" stroke-dasharray="${(0.95 * invScale).toFixed(2)},${(0.65 * invScale).toFixed(2)}" class="active-walk-route" stroke-linecap="round" stroke-linejoin="round"/>
@@ -1288,9 +1322,16 @@
       const dispName = grp.group_name || grp.group_code;
       const shortDisp = dispName.length > 8 ? `${dispName.slice(0, 7)}…` : dispName;
       const isRecGrp = recGroupCode && grp.group_code === recGroupCode;
-      const chipTxt = `${isRecGrp ? "★ " : ""}${shortDisp} · ${grp.is_bound ? `余${grp.effective_free}` : "待接入"}`;
-      const bw = Math.max(7.2, chipTxt.length * 1.05 + 1.6) * invScale;
-      const bh = 1.92 * invScale;
+      const statusTxt = grp.is_bound ? `余${grp.effective_free}` : "待接入";
+      const useCompactGrpChip =
+        typeof window !== "undefined" &&
+        window.innerWidth <= 767 &&
+        (state.mapZoom || 1) <= 1.32;
+      const chipTxt = useCompactGrpChip
+        ? `${isRecGrp ? "★ " : ""}${statusTxt}`
+        : `${isRecGrp ? "★ " : ""}${shortDisp} · ${statusTxt}`;
+      const bw = Math.max(useCompactGrpChip ? 4.8 : 7.2, chipTxt.length * 1.05 + 1.5) * invScale;
+      const bh = 1.88 * invScale;
       let gcx = baseCx;
       let minGY = topY;
       for (const [cxCand, cyCand] of [[baseCx, topY], [baseCx, topY - 2.15 * invScale], [baseCx, botY]]) {
@@ -1362,27 +1403,27 @@
       bar.innerHTML = "";
       return;
     }
-    const iconMap = {
-      ev_charging: "⚡",
-      rentable: "🤝",
-      private: "🔒",
-      large_friendly: "🚙",
-      accessible: "♿",
-      visitor: "访",
+    const shortLabelMap = {
+      ev_charging: "充电",
+      rentable: "招租",
+      private: "私享",
+      large_friendly: "宽体",
+      accessible: "无障碍",
+      visitor: "访客",
     };
     let html = `<button type="button" class="vg-tag-pill ${!state.tagFilter ? "is-active" : ""} ${Number(totalFreeAll || 0) > 0 ? "has-free" : ""}" data-tag="">
-      <span>全部车位</span>
-      <em>余${Number(totalFreeAll || 0)}</em>
+      <span>全部</span>
+      <em>${Number(totalFreeAll || 0)}</em>
     </button>`;
     activeItems.forEach((item) => {
       const code = String(item.code || "");
-      const ic = iconMap[code] || item.short_badge || "#";
+      const cleanLbl = shortLabelMap[code] || String(item.label || code).replace(/^新能源/, "");
       const freeN = Number(item.effective_free || 0);
       const totN = Number(item.total_spots || 0);
       const isOn = state.tagFilter === code;
       html += `<button type="button" class="vg-tag-pill ${isOn ? "is-active" : ""} ${freeN > 0 ? "has-free" : ""}" data-tag="${escapeSvgHtml(code)}">
-        <span>${escapeSvgHtml(ic)} ${escapeSvgHtml(item.label || code)}</span>
-        <em>余${freeN}/${totN}</em>
+        <span>${escapeSvgHtml(cleanLbl)}</span>
+        <em>${freeN}/${totN}</em>
       </button>`;
     });
     bar.innerHTML = html;
@@ -1929,32 +1970,32 @@
         recTag.textContent = data.tag_label ? `${data.tag_label}` : "推荐";
         recTag.classList.remove("is-empty");
         el("vgBriefSummary").textContent =
-          `${data.primary_zone.zone_name}（余 ${data.primary_zone.effective_free} 位）`;
-        el("vgBriefWalk").textContent = `🚶 ${Math.round(data.primary_zone.distance_m)}m`;
+          `${data.primary_zone.zone_name} · 余${data.primary_zone.effective_free}`;
+        el("vgBriefWalk").textContent = `${Math.round(data.primary_zone.distance_m)}m`;
         if (transitEl) {
           transitEl.classList.toggle("hidden", aheadCnt <= 0);
-          if (aheadCnt > 0) transitEl.textContent = `🚗 前方 ${aheadCnt} 台车正前往`;
+          if (aheadCnt > 0) transitEl.textContent = `前方 ${aheadCnt} 车`;
         }
         if (rerouteBtn) {
-          rerouteBtn.style.display = "inline-flex";
+          rerouteBtn.hidden = false;
           rerouteBtn.dataset.groupCode = data.primary_zone.group_code || data.primary_zone.zone_id || "";
         }
         if (freshEl) {
           freshEl.className = "cp-fresh-pill is-fresh";
-          freshEl.textContent = "🟢 实时视觉核验";
+          freshEl.textContent = "实时核验";
         }
       } else {
         if (transitEl) transitEl.classList.add("hidden");
-        recTag.textContent = data.tag_label ? `${data.tag_label}已满` : "已满";
+        recTag.textContent = data.tag_label ? `${data.tag_label}满` : "暂满";
         recTag.classList.add("is-empty");
         el("vgBriefSummary").textContent = data.tag_label
-          ? `当前「${data.tag_label}」车位净余 0/${data.tag_total_spots || 0} 位`
-          : "院内车位已停满，请往周边车场";
+          ? `${data.tag_label}空余 0/${data.tag_total_spots || 0}`
+          : "地面车位暂满";
         el("vgBriefWalk").textContent = data.unit_name || "";
-        if (rerouteBtn) rerouteBtn.style.display = "none";
+        if (rerouteBtn) rerouteBtn.hidden = true;
         if (freshEl) {
           freshEl.className = "cp-fresh-pill is-warn";
-          freshEl.textContent = "🟡 全场巡检中";
+          freshEl.textContent = "实时巡检";
         }
       }
 
@@ -2810,16 +2851,17 @@
         const gc = rerouteBtn.dataset.groupCode || "";
         if (!gc) return;
         rerouteBtn.disabled = true;
-        const orig = rerouteBtn.textContent;
-        rerouteBtn.textContent = "⏳ 切换中…";
+        const lblSpan = rerouteBtn.querySelector("span");
+        const orig = lblSpan ? lblSpan.textContent : rerouteBtn.textContent;
+        if (lblSpan) lblSpan.textContent = "切换中…";
         try {
           if (!Array.isArray(state.excludedGroups)) state.excludedGroups = [];
           if (!state.excludedGroups.includes(gc)) state.excludedGroups.push(gc);
           await refreshBrief(true);
-          showToast("✅ 已为您切换备选推荐车位");
+          showToast("已切换备选推荐车位");
         } finally {
           rerouteBtn.disabled = false;
-          rerouteBtn.textContent = orig;
+          if (lblSpan) lblSpan.textContent = orig;
         }
       });
     }
@@ -3363,6 +3405,11 @@
     }, 1000);
   }
 
+  function isMeaningfulVoiceOffer(val) {
+    const s = String(val == null ? "" : val).trim();
+    return Boolean(s && !/^0+(\.0+)?$/.test(s));
+  }
+
   function renderVoiceAdSurfaces(ads) {
     const capEl = el("vgLiveAdCapsule");
     const showEl = el("vgLifeShowcaseCard");
@@ -3380,8 +3427,8 @@
         const accent = liveCap.accent_color || "#0071e3";
         capEl.innerHTML = `
           <div style="display:flex;align-items:center;gap:6px;min-width:0;">
-            <span class="vg-ad-badge" style="background:${escHtmlAd(accent)}1A;color:${escHtmlAd(accent)}">${escHtmlAd(liveCap.badge_text || "车主礼遇")}</span>
-            ${liveCap.offer_value ? `<span class="vg-ad-offer">${escHtmlAd(liveCap.offer_value)}</span>` : ""}
+            <span class="vg-ad-badge" style="background:${escHtmlAd(accent)}1A;color:${escHtmlAd(accent)}">${escHtmlAd(liveCap.badge_text || "礼遇")}</span>
+            ${isMeaningfulVoiceOffer(liveCap.offer_value) ? `<span class="vg-ad-offer">${escHtmlAd(liveCap.offer_value)}</span>` : ""}
             <span style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtmlAd(liveCap.title)}</span>
           </div>
           <span style="font-size:12px;font-weight:700;color:${escHtmlAd(accent)};flex-shrink:0;">${escHtmlAd(liveCap.cta_text || "详情")} ›</span>`;
@@ -3415,7 +3462,7 @@
               ${mediaHtml}
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <span class="vg-ad-badge" style="background:${escHtmlAd(accent)}1A;color:${escHtmlAd(accent)}">${escHtmlAd(it.badge_text || it.category_label)}</span>
-                ${it.offer_value ? `<span class="vg-ad-offer">${escHtmlAd(it.offer_value)}</span>` : ""}
+                ${isMeaningfulVoiceOffer(it.offer_value) ? `<span class="vg-ad-offer">${escHtmlAd(it.offer_value)}</span>` : ""}
                 ${it.distance_hint ? `<span style="font-size:11px;color:#6e6e73;margin-left:auto;">${escHtmlAd(it.distance_hint)}</span>` : ""}
               </div>
               <strong style="font-size:13.5px;line-height:1.35;">${escHtmlAd(it.title)}</strong>
@@ -3455,7 +3502,7 @@
       <div style="min-width:0;">
         <div style="display:flex;align-items:center;gap:6px;">
           <span class="vg-ad-badge" style="background:${escHtmlAd(accent)}1A;color:${escHtmlAd(accent)}">${escHtmlAd(ad.badge_text || "关联合作服务")}</span>
-          ${ad.offer_value ? `<span class="vg-ad-offer">${escHtmlAd(ad.offer_value)}</span>` : ""}
+          ${isMeaningfulVoiceOffer(ad.offer_value) ? `<span class="vg-ad-offer">${escHtmlAd(ad.offer_value)}</span>` : ""}
         </div>
         <div style="font-size:13px;font-weight:700;margin-top:4px;">${escHtmlAd(ad.title)}</div>
         <div style="font-size:11.5px;color:#6e6e73;">${escHtmlAd(ad.distance_hint || ad.advertiser_name || "")}</div>
@@ -3510,8 +3557,9 @@
       (ad.advertiser_name || "社区合作商户") + (ad.distance_hint ? ` · ${ad.distance_hint}` : "");
     el("vgAdModalTitle").textContent = ad.title || "";
     const offerEl = el("vgAdModalOffer");
-    offerEl.textContent = ad.offer_value || "";
-    offerEl.classList.toggle("hidden", !ad.offer_value);
+    const validOffer = isMeaningfulVoiceOffer(ad.offer_value);
+    offerEl.textContent = validOffer ? ad.offer_value : "";
+    offerEl.classList.toggle("hidden", !validOffer);
     el("vgAdModalSub").textContent = ad.subtitle || ad.terms_note || "";
 
     const body = el("vgAdModalBody");
@@ -4277,9 +4325,17 @@
       inp.focus();
     });
 
+    el("vgToggleManualSpeechBtn")?.addEventListener("click", () => {
+      const editRow = el("vgHostSpeechEditRow");
+      if (!editRow) return;
+      const isHidden = editRow.classList.toggle("hidden");
+      if (!isHidden) el("vgHostSpeechEditInput")?.focus();
+    });
+
     const applySpokenHostInvite = async (rawText) => {
       const clean = String(rawText || "").trim();
       if (!clean) return;
+      el("vgHostSpeechEditRow")?.classList.remove("hidden");
       const editInp = el("vgHostSpeechEditInput");
       if (editInp) editInp.value = clean;
       const u = applyWsParam(new URL("/api/visitor/parse-speech", window.location.origin));
@@ -4721,8 +4777,12 @@
           const liveTab = topTabs.querySelector('[data-page="live"]');
           const visTab = topTabs.querySelector('[data-page="visitor"]');
           aiTab?.classList.add("hidden");
-          if (liveTab) liveTab.textContent = "📍 院内空车位导引";
-          if (visTab) visTab.textContent = "🎫 我的贵宾通行证";
+          const liveSpan = liveTab?.querySelector("span");
+          const visSpan = visTab?.querySelector("span");
+          if (liveSpan) liveSpan.textContent = "空位导引";
+          else if (liveTab) liveTab.textContent = "空位导引";
+          if (visSpan) visSpan.textContent = "我的通行证";
+          else if (visTab) visTab.textContent = "我的通行证";
         }
         if (activeGuestPass) {
           state.lockedSingleUnit = {

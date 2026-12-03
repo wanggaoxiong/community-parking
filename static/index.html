@@ -2800,6 +2800,26 @@
             </div>
           </div>
 
+          <details id="wsOwnerRosterPanel" class="inset-group" style="margin-top:10px;padding:10px 12px;">
+            <summary style="cursor:pointer;font-weight:700;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <span>🏠 业主轻量核名花名册（防门口外来车自批放行 · 零明文落盘 · 全家不限绑）</span>
+              <span id="wsRosterCountBadge" class="badge-pill">加载中…</span>
+            </summary>
+            <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;">
+              <p style="margin:0;font-size:12px;color:var(--text-secondary);line-height:1.5;">
+                寻位看图保持 0 门槛公益开放；导入名册后，仅在<strong>首次签发外来车辆放行码</strong>时核验一次业主姓名（同名或录有手机号时自动补验后 4 位），全家多手机不限绑定数量。服务器仅存 HMAC 摘要与脱敏姓氏。
+              </p>
+              <textarea id="wsRosterImportText" rows="4" placeholder="每行一条：单元号, 业主姓名, 手机后4位或手机号(选填), 车牌(选填)&#10;示例：&#10;8-1, 王建国, 6688, 鄂A88990&#10;5-1, 李明" style="width:100%;border-radius:10px;padding:8px 10px;border:1px solid var(--hairline-strong);background:var(--surface-subtle);color:var(--text-primary);font-size:12.5px;"></textarea>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <button type="button" id="btnImportOwnerRoster" class="btn-apple btn-apple-primary btn-apple-xs">追加导入名册</button>
+                <button type="button" id="btnReplaceOwnerRoster" class="btn-apple btn-apple-secondary btn-apple-xs">覆盖全表更新</button>
+                <input type="text" id="wsResetEpochUnitInput" placeholder="过户单元号(如 8-1)" style="width:130px;height:28px;padding:0 8px;border-radius:8px;border:1px solid var(--hairline-strong);font-size:12px;" />
+                <button type="button" id="btnResetUnitEpoch" class="btn-apple btn-apple-ghost btn-apple-xs" title="房屋买卖过户后一键失效该单元旧业主及租客设备凭据">过户重置该单元凭据</button>
+              </div>
+              <div id="wsRosterListPreview" style="max-height:120px;overflow-y:auto;font-size:12px;color:var(--text-secondary);display:flex;flex-wrap:wrap;gap:6px;"></div>
+            </div>
+          </details>
+
           <div id="wsExclusiveLinksBox" class="ws-links-bar">
             <div class="ws-link-item">
               <span>📱 本场所专属 :18790 交互平面图：</span>

@@ -5955,7 +5955,13 @@ def make_voice_http_handler(root_ctx: Any):
                 return str(body["token"])
             return ""
 
-        def _send_json(self, data: Any, status: int = 200, etag: str = "") -> None:
+        def _send_json(
+            self,
+            data: Any,
+            status: int = 200,
+            etag: str = "",
+            extra_headers: Optional[Dict[str, str]] = None,
+        ) -> None:
             if status == 200 and etag:
                 inm = str(self.headers.get("If-None-Match") or "").strip()
                 if inm and (inm == etag or inm == f'"{etag}"'):
@@ -5986,6 +5992,9 @@ def make_voice_http_handler(root_ctx: Any):
                 self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
                 self.send_header("Pragma", "no-cache")
                 self.send_header("Expires", "0")
+                if extra_headers:
+                    for hk, hv in extra_headers.items():
+                        self.send_header(hk, hv)
                 self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(raw)
@@ -6274,8 +6283,10 @@ def make_voice_http_handler(root_ctx: Any):
 
                 # Token check for functional voice/map/shortcut endpoints
                 tok = self._extract_token(qs)
+                scoped_unit_override: Optional[str] = None
                 if path.startswith("/api/voice/"):
                     from app.security_shield import auth_shield
+                    from app.visitor_pass import resolve_scoped_parking_read_access
 
                     ws_cur_id = getattr(ctx, "workspace_id", "default")
                     cip = self._client_ip()
@@ -6283,7 +6294,14 @@ def make_voice_http_handler(root_ctx: Any):
                     if locked:
                         self._send_json({"ok": False, "error": f"口令尝试过于频繁，请 {retry_s} 秒后再试"}, 429)
                         return
-                    if not vg.verify_token(tok):
+                    req_u_cand = (qs.get("unit") or qs.get("unit_id") or [""])[0] or None
+                    scoped_ok, scoped_u, scoped_err = resolve_scoped_parking_read_access(ctx, qs, self.headers, req_u_cand)
+                    if scoped_err:
+                        self._send_json({"ok": False, "error": scoped_err}, 403)
+                        return
+                    if scoped_ok:
+                        scoped_unit_override = scoped_u
+                    elif not vg.verify_token(tok):
                         if tok:
                             auth_shield.record_outcome("18791_voice", ws_cur_id, cip, False)
                         fmt = (qs.get("format") or ["json"])[0].lower()
@@ -6292,11 +6310,11 @@ def make_voice_http_handler(root_ctx: Any):
                         else:
                             self._send_json({"ok": False, "error": "口令校验未通过 (Unauthorized)"}, 401)
                         return
-                    if tok:
+                    elif tok:
                         auth_shield.record_outcome("18791_voice", ws_cur_id, cip, True)
 
                 if path == "/api/voice/brief":
-                    unit_id = (qs.get("unit") or qs.get("unit_id") or [""])[0] or None
+                    unit_id = scoped_unit_override or (qs.get("unit") or qs.get("unit_id") or [""])[0] or None
                     rep_raw = (qs.get("repeat") or [""])[0]
                     rep = int(rep_raw) if rep_raw.strip().isdigit() else None
                     vtype = (qs.get("vehicle_type") or qs.get("vehicle") or [""])[0] or None
@@ -6568,7 +6586,7 @@ def make_voice_http_handler(root_ctx: Any):
                 if path == "/api/voice/map-overview":
                     from app.server import _build_mobile_overview_payload
 
-                    unit_id = (qs.get("unit") or qs.get("unit_id") or [""])[0] or None
+                    unit_id = scoped_unit_override or (qs.get("unit") or qs.get("unit_id") or [""])[0] or None
                     vtype = vg._normalize_vehicle_type((qs.get("vehicle_type") or qs.get("vehicle") or ["sedan"])[0])
                     tag_flt = (qs.get("tag") or qs.get("tag_filter") or [""])[0] or None
                     self._send_json(

@@ -986,11 +986,37 @@ class Database:
                     verified_by TEXT NOT NULL DEFAULT '',
                     created_at REAL NOT NULL,
                     valid_until REAL NOT NULL,
-                    pii_scrubbed INTEGER NOT NULL DEFAULT 0
+                    pii_scrubbed INTEGER NOT NULL DEFAULT 0,
+                    delegated_by_id TEXT NOT NULL DEFAULT '',
+                    host_display_name TEXT NOT NULL DEFAULT '',
+                    host_verified INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_vp_ws_code ON visitor_passes(workspace_id, pass_code);
                 CREATE INDEX IF NOT EXISTS idx_vp_ws_token ON visitor_passes(workspace_id, invite_token);
                 CREATE INDEX IF NOT EXISTS idx_vp_ws_plate ON visitor_passes(workspace_id, plate_number);
+
+                CREATE TABLE IF NOT EXISTS owner_roster (
+                    roster_id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    unit_id TEXT NOT NULL,
+                    room_no TEXT NOT NULL DEFAULT '',
+                    owner_name_hash TEXT NOT NULL,
+                    owner_name_masked TEXT NOT NULL DEFAULT '',
+                    phone_last4_hash TEXT NOT NULL DEFAULT '',
+                    has_phone_last4 INTEGER NOT NULL DEFAULT 0,
+                    plate_masked TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_or_ws_unit ON owner_roster(workspace_id, unit_id);
+
+                CREATE TABLE IF NOT EXISTS unit_auth_epochs (
+                    workspace_id TEXT NOT NULL,
+                    unit_id TEXT NOT NULL,
+                    unit_epoch INTEGER NOT NULL DEFAULT 1,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (workspace_id, unit_id)
+                );
 
                 CREATE TABLE IF NOT EXISTS tenant_delegations (
                     delegation_id TEXT PRIMARY KEY,
@@ -1304,8 +1330,14 @@ class Database:
             conn.execute("ALTER TABLE ad_campaigns ADD COLUMN daily_budget_fen INTEGER NOT NULL DEFAULT 0")
 
         vp_cols = {r["name"] for r in conn.execute("PRAGMA table_info(visitor_passes)").fetchall()}
-        if vp_cols and "delegated_by_id" not in vp_cols:
-            conn.execute("ALTER TABLE visitor_passes ADD COLUMN delegated_by_id TEXT NOT NULL DEFAULT ''")
+        if vp_cols:
+            for col_n, col_d in (
+                ("delegated_by_id", "TEXT NOT NULL DEFAULT ''"),
+                ("host_display_name", "TEXT NOT NULL DEFAULT ''"),
+                ("host_verified", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if col_n not in vp_cols:
+                    conn.execute(f"ALTER TABLE visitor_passes ADD COLUMN {col_n} {col_d}")
 
     def _seed_if_empty(self) -> None:
         with self._lock, self._connect() as conn:

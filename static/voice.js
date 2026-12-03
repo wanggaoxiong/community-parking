@@ -5768,13 +5768,35 @@
       renderGuardGateCard(await r.json());
     };
 
-    // 4-Wheel Mechanical Combination-Lock Scroll Drum for Guard Verification (`vgGuardCodeWheels`)
+    // 4-Wheel Mechanical Combination-Lock Scroll Drum for Guard Verification (`vgGuardCodeWheels`) + WebAudio Gear Click
     const VG_DRUM_SLOTS = ["·", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
     const vgWheelCols = Array.from(document.querySelectorAll("#vgGuardCodeWheels .vg-drum-col"));
     const vgWheelVals = ["·", "·", "·", "·"];
     let vgDrumTimer = null;
     let vgLastDrumCode = "";
     let vgProgrammaticSpin = false;
+    let vgGearCtx = null;
+
+    const playVgGearClick = (isLockIn = false) => {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      try {
+        if (!vgGearCtx) vgGearCtx = new AC();
+        if (vgGearCtx.state === "suspended") vgGearCtx.resume().catch(() => {});
+        const now = vgGearCtx.currentTime;
+        const osc = vgGearCtx.createOscillator();
+        const g = vgGearCtx.createGain();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(isLockIn ? 2050 : 1680, now);
+        osc.frequency.exponentialRampToValueAtTime(isLockIn ? 740 : 410, now + 0.013);
+        g.gain.setValueAtTime(0.14, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.015);
+        osc.connect(g);
+        g.connect(vgGearCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.016);
+      } catch (_) {}
+    };
 
     const syncVgGuardDrums = (code4) => {
       if (!/^\d{4}$/.test(code4) || !vgWheelCols.length) return;
@@ -5810,6 +5832,7 @@
           const nv = VG_DRUM_SLOTS[idx];
           if (vgWheelVals[wIdx] !== nv) {
             vgWheelVals[wIdx] = nv;
+            playVgGearClick(false);
             if (navigator.vibrate) {
               try {
                 navigator.vibrate(6);
@@ -5825,6 +5848,7 @@
             vgDrumTimer = setTimeout(() => {
               if (c4 !== vgLastDrumCode) {
                 vgLastDrumCode = c4;
+                playVgGearClick(true);
                 runGuardVerify(c4, false);
               }
             }, 340);

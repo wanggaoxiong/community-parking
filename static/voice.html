@@ -552,79 +552,84 @@
             </div>
           </div>
 
-          <!-- 模块 A：全区车位视觉自动巡检三色灯看板 -->
-          <div class="ios-group vg-inspect-kanban" id="vgAutoInspectBoard">
-            <div class="vg-kanban-head">
-              <div>
-                <strong>📊 全区车位自动巡检看板</strong>
-                <span id="vgKanbanSummaryMeta" class="vg-kanban-meta">相机 10~20s 自动巡航</span>
+          <!-- 模块 A：全区车位视觉自动巡检三色灯看板（独立可折叠） -->
+          <details class="ios-group vg-fold-panel" id="vgAutoInspectBoard" open>
+            <summary style="display:flex;justify-content:space-between;align-items:center;">
+              <span>全区车位自动巡检看板</span>
+              <span id="vgKanbanSummaryMeta" class="vg-kanban-meta">相机 10~20s 自动巡航</span>
+            </summary>
+            <div style="padding:0 12px 12px;">
+              <div style="display:flex;justify-content:flex-end;margin-bottom:6px;">
+                <button type="button" id="vgRefreshKanbanBtn" class="vg-btn vg-btn-soft vg-btn-sm">↻ 刷新</button>
               </div>
-              <button type="button" id="vgRefreshKanbanBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm">↻ 刷新</button>
+              <div class="vg-lights-grid">
+                <div class="vg-light-card is-red" id="vgLightRedBox">
+                  <span class="vg-light-dot"></span>
+                  <div>
+                    <strong id="vgLightRedNum">0</strong>
+                    <span>禁停区违停</span>
+                  </div>
+                </div>
+                <div class="vg-light-card is-yellow" id="vgLightYellowBox">
+                  <span class="vg-light-dot"></span>
+                  <div>
+                    <strong id="vgLightYellowNum">0</strong>
+                    <span>一车占多位</span>
+                  </div>
+                </div>
+                <div class="vg-light-card is-orange" id="vgLightOrangeBox">
+                  <span class="vg-light-dot"></span>
+                  <div>
+                    <strong id="vgLightOrangeNum">0</strong>
+                    <span>电瓶车/杂物霸位</span>
+                  </div>
+                </div>
+              </div>
+              <div id="vgGuardOpenTicketsList" class="vg-open-tickets"></div>
+              <div id="vgKanbanZonesStrip" class="vg-kanban-zones"></div>
             </div>
-            <div class="vg-lights-grid">
-              <div class="vg-light-card is-red" id="vgLightRedBox">
-                <span class="vg-light-dot"></span>
-                <div>
-                  <strong id="vgLightRedNum">0</strong>
-                  <span>🚫 禁停区违停</span>
-                </div>
-              </div>
-              <div class="vg-light-card is-yellow" id="vgLightYellowBox">
-                <span class="vg-light-dot"></span>
-                <div>
-                  <strong id="vgLightYellowNum">0</strong>
-                  <span>⚠️ 一车占多位</span>
-                </div>
-              </div>
-              <div class="vg-light-card is-orange" id="vgLightOrangeBox">
-                <span class="vg-light-dot"></span>
-                <div>
-                  <strong id="vgLightOrangeNum">0</strong>
-                  <span>🛵 电瓶车/杂物霸位</span>
-                </div>
-              </div>
-            </div>
-            <div id="vgGuardOpenTicketsList" class="vg-open-tickets"></div>
-            <div id="vgKanbanZonesStrip" class="vg-kanban-zones"></div>
-          </div>
+          </details>
 
-          <!-- 模块 B：门岗极简核验（语音Siri胶囊 / iOS实景摄像头快门抽屉 / 仅门岗入口相机显隐） -->
-          <div class="ios-group" style="padding:12px;margin-top:10px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-              <strong style="font-size:14px;">🚧 门岗通行核验 &amp; 车牌补绑</strong>
-              <span style="font-size:11px;color:var(--green);font-weight:700;">🛡️ 内存识牌即焚</span>
-            </div>
-            <div class="vg-code-lock-bar">
-              <span class="vg-code-lock-lbl">拨轮验码<em>竖滑4位即验</em></span>
-              <div id="vgGuardCodeWheels" class="vg-drum-stage" role="group" aria-label="4位通行码竖向滚动密码锁">
-                <div class="vg-drum-lens" aria-hidden="true"></div>
-                <div class="vg-drum-col" data-wheel="0" aria-label="第1位"></div>
-                <div class="vg-drum-col" data-wheel="1" aria-label="第2位"></div>
-                <div class="vg-drum-col" data-wheel="2" aria-label="第3位"></div>
-                <div class="vg-drum-col" data-wheel="3" aria-label="第4位"></div>
+          <!-- 模块 B：门岗极简核验（独立可折叠 · 单键拍照/选图 + 拨轮咔嗒验码 + 低频固定相机收折） -->
+          <details class="ios-group vg-fold-panel" style="margin-top:10px;" open>
+            <summary style="display:flex;justify-content:space-between;align-items:center;">
+              <span>门岗通行核验 &amp; 识牌放行</span>
+              <span style="font-size:11px;color:var(--green);font-weight:700;">内存识牌即焚</span>
+            </summary>
+            <div style="padding:0 12px 12px;">
+              <div class="vg-code-lock-bar">
+                <span class="vg-code-lock-lbl">拨轮验码<em>竖滑4位即验</em></span>
+                <div id="vgGuardCodeWheels" class="vg-drum-stage" role="group" aria-label="4位通行码竖向滚动密码锁">
+                  <div class="vg-drum-lens" aria-hidden="true"></div>
+                  <div class="vg-drum-col" data-wheel="0" aria-label="第1位"></div>
+                  <div class="vg-drum-col" data-wheel="1" aria-label="第2位"></div>
+                  <div class="vg-drum-col" data-wheel="2" aria-label="第3位"></div>
+                  <div class="vg-drum-col" data-wheel="3" aria-label="第4位"></div>
+                </div>
+                <button type="button" id="vgGuardDrumResetBtn" class="vg-btn vg-btn-soft vg-btn-sm" title="密码轮归零">↺</button>
               </div>
-              <button type="button" id="vgGuardDrumResetBtn" class="vg-btn vg-btn-soft vg-btn-sm" title="密码轮归零">↺</button>
-            </div>
-            <div class="vg-inline-form">
-              <input id="vgGuardVerifyInput" type="text" class="vg-input vg-input-sm" maxlength="24" placeholder="或直接输车牌号 / 点右侧语音报码" />
-              <button id="vgGuardVoiceBtn" type="button" class="vg-voice-pill vg-voice-pill-soft" title="点击开始收音，说完自动清洗标点并核验">语音</button>
-              <button id="vgGuardVerifyBtn" type="button" class="vg-btn vg-btn-primary vg-btn-sm">核验</button>
-            </div>
-            <div class="vg-cam-action-row">
-              <button id="vgGuardSnapPlateBtn" type="button" class="vg-btn vg-btn-primary vg-btn-sm" style="background:#047857;flex:1;">📷 拍照识别放行</button>
-              <button id="vgGuardPickAlbumBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm">🖼️ 相册</button>
-              <!-- 仅当后台配置了“门岗入口相机”时显现（0台自动隐藏，1台单按钮，多入口显切换） -->
-              <div class="vg-gate-cam-inline hidden" id="vgGateCamWrap">
-                <select id="vgGuardLiveCamSelect" class="vg-sub-select hidden" aria-label="选择门岗入口相机"></select>
-                <button id="vgGuardLiveCamVerifyBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm" title="调用当前大门入口摄像机抓拍核验">📹 门岗相机核验</button>
+              <div class="vg-inline-form">
+                <button id="vgGuardSnapPlateBtn" type="button" class="vg-btn vg-btn-primary vg-btn-sm" style="background:#047857;">拍牌/选图</button>
+                <button id="vgGuardPickAlbumBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm hidden">相册</button>
+                <input id="vgGuardVerifyInput" type="text" class="vg-input vg-input-sm" maxlength="24" placeholder="或输车牌 / 语音报码" />
+                <button id="vgGuardVoiceBtn" type="button" class="vg-voice-pill vg-voice-pill-soft" title="点击开始收音，说完自动清洗标点并核验">语音</button>
+                <button id="vgGuardVerifyBtn" type="button" class="vg-btn vg-btn-primary vg-btn-sm">核验</button>
               </div>
-              <input id="vgGuardCamFileInput" type="file" accept="image/*" capture="environment" class="hidden" />
+              <!-- 低频硬件相机抓拍收折在次级折叠条内（无门岗相机时彻底隐藏） -->
+              <details class="vg-gate-cam-inline hidden" id="vgGateCamWrap" style="margin-top:8px;font-size:12px;">
+                <summary style="cursor:pointer;color:var(--muted);">调取门岗固定道闸相机核验（设备可选）</summary>
+                <div style="display:flex;gap:6px;margin-top:6px;">
+                  <select id="vgGuardLiveCamSelect" class="vg-sub-select hidden" aria-label="选择门岗入口相机"></select>
+                  <button id="vgGuardLiveCamVerifyBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm">抓拍核验</button>
+                </div>
+              </details>
+              <input id="vgGuardCamFileInput" type="file" accept="image/*" class="hidden" />
               <input id="vgGuardAlbumFileInput" type="file" accept="image/*" class="hidden" />
-              <input id="vgGuardBindSnapInput" type="file" accept="image/*" capture="environment" class="hidden" />
-            </div>
+              <input id="vgGuardBindSnapInput" type="file" accept="image/*" class="hidden" />
 
-            <div id="vgGuardVerifyResult" class="vg-guard-result hidden" aria-live="polite"></div>
-          </div>
+              <div id="vgGuardVerifyResult" class="vg-guard-result hidden" aria-live="polite"></div>
+            </div>
+          </details>
 
           <!-- 模块 C：管家巡逻异常随手拍 & 访客挪车速查（折叠低频人工校准，保持界面极简） -->
           <details class="ios-group vg-fold-panel" style="margin-top:10px;">
@@ -639,10 +644,10 @@
                 <select id="vgInspectZoneSelect" class="vg-sub-select"></select>
               </div>
               <div class="vg-inline-form">
-                <input id="vgInspectPlateInput" type="text" class="vg-input vg-input-sm" maxlength="16" placeholder="车牌号（可语音或拍照识别）" />
-                <button id="vgInspectSnapBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm">📷 拍照</button>
-                <button id="vgInspectAlbumBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm">🖼️ 选图</button>
-                <input id="vgInspectSnapFileInput" type="file" accept="image/*" capture="environment" class="hidden" />
+                <button id="vgInspectSnapBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm">拍照/选图</button>
+                <button id="vgInspectAlbumBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm hidden">选图</button>
+                <input id="vgInspectPlateInput" type="text" class="vg-input vg-input-sm" maxlength="16" placeholder="车牌号（可识图填入）" />
+                <input id="vgInspectSnapFileInput" type="file" accept="image/*" class="hidden" />
                 <input id="vgInspectAlbumFileInput" type="file" accept="image/*" class="hidden" />
               </div>
               <div style="display:flex;gap:8px;margin-top:8px;">

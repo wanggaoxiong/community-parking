@@ -1036,6 +1036,10 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     )
                     return
 
+                from app.brand_svg_library import try_handle_public_brand_and_qr_get
+
+                if try_handle_public_brand_and_qr_get(self, ctx, path, qs):
+                    return
                 if try_handle_public_ad_get(self, ctx, path, qs, default_surface="8790_admin"):
                     return
                 if try_handle_visitor_and_inspection_http(self, ctx, "GET", path, qs, extract_handler_client_ip(self)):
@@ -3244,6 +3248,10 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     )
                     return
 
+                from app.brand_svg_library import try_handle_public_brand_and_qr_get
+
+                if try_handle_public_brand_and_qr_get(self, ctx, path, qs):
+                    return
                 if try_handle_public_ad_get(self, ctx, path, qs, default_surface="18790_mobile"):
                     return
 

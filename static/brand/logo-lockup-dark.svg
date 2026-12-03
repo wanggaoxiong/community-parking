@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 80" width="760" height="160" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+  <rect width="380" height="80" rx="16" fill="#0F172A"/>
+  <g transform="translate(14, 12) scale(0.875)">
+  <defs>
+    <linearGradient id="cpBgEm" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0AD168"/>
+      <stop offset="55%" stop-color="#07C160"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#cpBgEm)"/>
+  <rect x="1" y="1" width="62" height="62" rx="15" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5"/>
+  <path d="M13 28L32 13.5L51 28" fill="none" stroke="#FFFFFF" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="48.5" cy="17" r="3.4" fill="#BBF7D0"/>
+  <path d="M20.5 33.5V46.5C20.5 49 22.5 51 25 51H39C41.5 51 43.5 49 43.5 46.5V33.5" fill="none" stroke="#A7F3D0" stroke-width="4.4" stroke-linecap="round"/>
+  <circle cx="32" cy="40.5" r="4.2" fill="#FFFFFF"/>
+  </g>
+  <text x="84" y="47" font-size="22" font-weight="800" letter-spacing="-0.4" fill="#FFFFFF">邻里寻位</text>
+  <line x1="192" y1="29" x2="192" y2="51" stroke="rgba(255,255,255,0.22)" stroke-width="1.5"/>
+  <text x="204" y="46" font-size="15.5" font-weight="600" fill="#94A3B8">Community Parking</text>
+</svg>

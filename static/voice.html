@@ -12,6 +12,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="小区车位" />
   <link rel="manifest" href="/manifest.webmanifest" />
+  <link id="vgFaviconSvg" rel="icon" type="image/svg+xml" href="/brand/sonic-carplay-wave.svg" />
   <link rel="apple-touch-icon" href="/icon-192.png" />
   <title>邻里寻位 · 车载语音伴航与来访通行</title>
   <link rel="stylesheet" href="/tokens.css?v=__ASSET_VER__" />
@@ -22,6 +23,7 @@
     <!-- 顶部极简状态栏 -->
     <header class="vg-topbar">
       <div class="vg-brand">
+        <img id="vgBrandLogoImg" src="/brand/sonic-carplay-wave.svg" alt="" width="24" height="24" style="border-radius:6px;flex-shrink:0;" />
         <span class="live-dot" id="vgLiveDot" aria-hidden="true"></span>
         <h1 class="vg-title" id="vgTitle">邻里公益寻位</h1>
       </div>
@@ -433,7 +435,8 @@
             <div class="vg-vp-code-hero" id="vgCreatedPassCode">8392</div>
             <p class="vg-vp-sub" id="vgCreatedPassSub">门岗报此 4 位码即可核验（绑定车牌后门岗拍车牌自动放行）</p>
             <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:10px;">
-              <button type="button" id="vgCopyInviteWechatBtn" class="vg-btn vg-btn-primary vg-btn-sm">复制微信/外卖卡片</button>
+              <button type="button" id="vgCopyInviteWechatBtn" class="vg-btn vg-btn-primary vg-btn-sm">转发微信/复制</button>
+              <button type="button" id="vgShowCreatedQrBtn" class="vg-btn vg-btn-soft vg-btn-sm">当面扫码/亮码</button>
               <button type="button" id="vgPreviewGuestCardBtn" class="vg-btn vg-btn-soft vg-btn-sm">预览视角</button>
               <button type="button" id="vgRevokeCreatedBtn" class="vg-btn vg-btn-soft vg-btn-sm">作废</button>
             </div>
@@ -473,6 +476,9 @@
             </div>
             <div class="vg-vp-code-hero" id="vgGuestPassCode">----</div>
             <p class="vg-vp-sub" id="vgGuestParkingHint">到达门岗可报上方 4 位通行码；绑定车牌后享门岗识别放行与院内空位导引</p>
+            <div id="vgGuestQrRow" style="display:flex;justify-content:center;gap:8px;margin-top:6px;">
+              <button type="button" id="vgGuestShowQrBtn" class="vg-btn vg-btn-soft vg-btn-sm">全屏大字/二维码亮码</button>
+            </div>
 
             <!-- 车辆绑牌表单（外卖/纯步导模式下自动隐藏，零冗余） -->
             <div id="vgGuestVehicleFields">
@@ -865,6 +871,27 @@
         </div>
         <p id="vgOvFeedback" class="vg-rule-micro" style="margin:4px 0 0;">看车位播报永久免登；仅签发外来车辆放行码需核验一次，本机激活后长期免填。</p>
         <button type="button" id="vgOvSubmitBtn" class="vg-btn vg-btn-primary vg-btn-cta">确认核验并继续</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 当面扫码 / 门岗全屏高亮通行码抽屉 -->
+  <div id="vgQrPassModal" class="vg-ad-modal hidden" role="dialog" aria-modal="true" aria-labelledby="vgQrPassTitle">
+    <div id="vgQrPassBackdrop" class="vg-ad-backdrop"></div>
+    <div class="vg-ad-sheet" style="text-align:center;">
+      <div class="vg-ad-sheet-head" style="text-align:left;">
+        <div>
+          <span class="vg-ad-adv" id="vgQrPassSub">向门岗出示大字码，或让访客/骑手微信当面扫码</span>
+          <strong id="vgQrPassTitle" style="display:block;font-size:15px;margin-top:2px;">通行凭证亮码</strong>
+        </div>
+        <button type="button" id="vgCloseQrPassBtn" class="vg-ad-close" aria-label="关闭">✕</button>
+      </div>
+      <div class="vg-ad-body" style="align-items:center;">
+        <div id="vgQrHeroCode" style="font-size:48px;font-weight:900;letter-spacing:6px;color:var(--accent);font-variant-numeric:tabular-nums;line-height:1.1;">----</div>
+        <div style="margin:8px auto;padding:10px;border-radius:16px;background:#ffffff;border:1px solid var(--line);display:inline-flex;">
+          <img id="vgQrSvgImg" src="" alt="通行二维码" width="200" height="200" style="display:block;" />
+        </div>
+        <p style="margin:0;font-size:12px;color:var(--muted);">已针对地库/弱网缓存本通行码，无信号仍可亮码核验</p>
       </div>
     </div>
   </div>

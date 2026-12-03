@@ -6138,9 +6138,12 @@ def make_voice_http_handler(root_ctx: Any):
                     )
                     return
 
+                from app.brand_svg_library import try_handle_public_brand_and_qr_get
                 from app.server import try_handle_public_ad_get
                 from app.visitor_pass import try_handle_visitor_and_inspection_http
 
+                if try_handle_public_brand_and_qr_get(self, ctx, path, qs):
+                    return
                 if try_handle_public_ad_get(self, ctx, path, qs, default_surface="18791_voice"):
                     return
                 if try_handle_visitor_and_inspection_http(self, ctx, "GET", path, qs, self._client_ip()):
@@ -7211,11 +7214,21 @@ code{{display:block;background:#0f172a;padding:10px;border-radius:8px;word-break
                         og_desc = "打开即用本单元实时寻位播报、外卖闪送寻楼码与访客登记"
                 esc_t = html_txt and html.escape(og_title, quote=True)
                 esc_d = html_txt and html.escape(og_desc, quote=True)
+                pub_og_base = _resolve_effective_voice_base_url(
+                    self._request_base_url(),
+                    str(config_manager.get().get("voice_gateway", {}).get("public_voice_url") or ""),
+                )
+                og_img_url = (
+                    f"{pub_og_base}/api/public/og-card.png?visit={quote(visit_tok)}"
+                    if visit_tok
+                    else f"{pub_og_base}/api/public/og-card.png"
+                )
+                esc_img = html.escape(og_img_url, quote=True)
                 og_block = (
                     f'\n  <meta property="og:type" content="website" />'
                     f'\n  <meta property="og:title" content="{esc_t}" />'
                     f'\n  <meta property="og:description" content="{esc_d}" />'
-                    f'\n  <meta property="og:image" content="/icon-512.png" />'
+                    f'\n  <meta property="og:image" content="{esc_img}" />'
                 )
                 html_txt = re.sub(r"<title>.*?</title>", f"<title>{esc_t}</title>{og_block}", html_txt, count=1, flags=re.DOTALL)
                 content = html_txt.encode("utf-8")

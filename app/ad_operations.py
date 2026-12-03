@@ -272,8 +272,43 @@ AD_INDUSTRY_PRESETS: List[Dict[str, Any]] = [
 ]
 
 
+AD_ROLLOUT_STAGES: Dict[str, Dict[str, Any]] = {
+    "stage1_welfare": {
+        "label": "Stage 1 · 口碑冷启动期（纯公益 + 满位周边临停互助）",
+        "ads_enabled": False,
+        "allow_overflow_when_full": True,
+        "allow_ai_intent_match": False,
+        "allow_portal_showcase": False,
+        "allow_live_map_capsule": False,
+        "voice_tail_master_enabled": False,
+    },
+    "stage2_intent": {
+        "label": "Stage 2 · 被动意图互助期（AI 提问匹配 + 折叠礼遇，地图首屏零打扰）",
+        "ads_enabled": True,
+        "allow_overflow_when_full": True,
+        "allow_ai_intent_match": True,
+        "allow_portal_showcase": True,
+        "allow_live_map_capsule": False,
+        "voice_tail_master_enabled": False,
+    },
+    "stage3_commercial": {
+        "label": "Stage 3 · 正交商业反哺期（全触点独立可控 + 公益补贴公示）",
+        "ads_enabled": True,
+        "allow_overflow_when_full": True,
+        "allow_ai_intent_match": True,
+        "allow_portal_showcase": True,
+        "allow_live_map_capsule": True,
+        "voice_tail_master_enabled": False,
+    },
+}
+
 DEFAULT_AD_SETTINGS: Dict[str, Any] = {
+    "rollout_stage": "stage1_welfare",
     "ads_enabled": False,
+    "allow_overflow_when_full": True,
+    "allow_ai_intent_match": False,
+    "allow_portal_showcase": False,
+    "allow_live_map_capsule": False,
     "voice_tail_master_enabled": False,
     "max_carousel_items": 3,
     "default_quiet_hours": "22:00-07:30",
@@ -453,24 +488,63 @@ class AdOperationsManager:
     def get_settings(self) -> Dict[str, Any]:
         saved = self.db.get_ad_settings()
         merged = dict(DEFAULT_AD_SETTINGS)
+        if saved.get("ads_enabled") and "rollout_stage" not in saved:
+            merged.update(AD_ROLLOUT_STAGES["stage3_commercial"])
         merged.update(saved)
         merged["ads_enabled"] = bool(merged.get("ads_enabled", False))
+        merged["allow_overflow_when_full"] = bool(merged.get("allow_overflow_when_full", True))
+        merged["allow_ai_intent_match"] = bool(merged.get("allow_ai_intent_match", merged["ads_enabled"]))
+        merged["allow_portal_showcase"] = bool(merged.get("allow_portal_showcase", merged["ads_enabled"]))
+        merged["allow_live_map_capsule"] = bool(merged.get("allow_live_map_capsule", merged["ads_enabled"]))
         merged["voice_tail_master_enabled"] = bool(merged.get("voice_tail_master_enabled", False))
         merged["max_carousel_items"] = max(1, min(6, int(merged.get("max_carousel_items") or 3)))
+        merged["stages_catalog"] = {k: v["label"] for k, v in AD_ROLLOUT_STAGES.items()}
         return merged
 
     def update_settings(self, patch: Dict[str, Any]) -> Dict[str, Any]:
         cur = self.get_settings()
-        if "ads_enabled" in patch:
-            cur["ads_enabled"] = bool(patch["ads_enabled"])
-        if "voice_tail_master_enabled" in patch:
-            cur["voice_tail_master_enabled"] = bool(patch["voice_tail_master_enabled"])
+        cur.pop("stages_catalog", None)
+        stage_in = str(patch.get("rollout_stage") or "").strip()
+        if stage_in in AD_ROLLOUT_STAGES:
+            st_preset = AD_ROLLOUT_STAGES[stage_in]
+            for k in (
+                "ads_enabled",
+                "allow_overflow_when_full",
+                "allow_ai_intent_match",
+                "allow_portal_showcase",
+                "allow_live_map_capsule",
+                "voice_tail_master_enabled",
+            ):
+                cur[k] = st_preset[k]
+            cur["rollout_stage"] = stage_in
+        elif "ads_enabled" in patch:
+            on_flag = bool(patch["ads_enabled"])
+            cur["ads_enabled"] = on_flag
+            if "rollout_stage" not in patch and not any(
+                k in patch for k in ("allow_ai_intent_match", "allow_portal_showcase", "allow_live_map_capsule")
+            ):
+                preset_key = "stage3_commercial" if on_flag else "stage1_welfare"
+                cur["rollout_stage"] = preset_key
+                for k in ("allow_overflow_when_full", "allow_ai_intent_match", "allow_portal_showcase", "allow_live_map_capsule"):
+                    cur[k] = AD_ROLLOUT_STAGES[preset_key][k]
+
+        for orth_k in (
+            "allow_overflow_when_full",
+            "allow_ai_intent_match",
+            "allow_portal_showcase",
+            "allow_live_map_capsule",
+            "voice_tail_master_enabled",
+        ):
+            if orth_k in patch:
+                cur[orth_k] = bool(patch[orth_k])
+                if stage_in not in AD_ROLLOUT_STAGES:
+                    cur["rollout_stage"] = "custom"
         if "max_carousel_items" in patch:
             cur["max_carousel_items"] = max(1, min(6, int(patch["max_carousel_items"] or 3)))
         if "default_quiet_hours" in patch:
             cur["default_quiet_hours"] = _clean_text(patch["default_quiet_hours"], 16) or "22:00-07:30"
         self.db.save_ad_settings(cur)
-        return cur
+        return self.get_settings()
 
     @staticmethod
     def normalize_campaign_payload(
@@ -935,9 +1009,21 @@ class AdOperationsManager:
         """Rank eligible campaigns by Waterfall Tier (1->2->3), Contextual Bonus, and Weighted Rotation."""
         settings = self.get_settings()
         commercial_on = bool(settings.get("ads_enabled", False))
+        overflow_ok = bool(settings.get("allow_overflow_when_full", True)) and int(total_effective_free or 0) <= 0
         all_camps = self.db.list_ad_campaigns(only_enabled=True)
         if not commercial_on:
-            all_camps = [c for c in all_camps if str(c.get("billing_model") or "").upper() == "PUBLIC"]
+            all_camps = [
+                c
+                for c in all_camps
+                if str(c.get("billing_model") or "").upper() == "PUBLIC"
+                or (
+                    overflow_ok
+                    and (
+                        str(c.get("category") or "") == "overflow_parking"
+                        or str((c.get("targeting") or {}).get("trigger_mode") or "").lower() == "when_full"
+                    )
+                )
+            ]
         if not all_camps:
             return []
 
@@ -998,8 +1084,24 @@ class AdOperationsManager:
     ) -> Dict[str, Any]:
         settings = self.get_settings()
         max_items = int(settings.get("max_carousel_items") or 3)
+        live_cap_ok = bool(settings.get("allow_live_map_capsule", True))
+        is_full_lot = int(total_effective_free or 0) <= 0
+        overflow_ok = bool(settings.get("allow_overflow_when_full", True)) and is_full_lot
+
+        def _mob_ok(c: Dict[str, Any]) -> bool:
+            if not bool((c.get("placements") or {}).get("p18790_enabled", True)):
+                return False
+            if live_cap_ok or str(c.get("billing_model") or "").upper() == "PUBLIC":
+                return True
+            if overflow_ok and (
+                str(c.get("category") or "") == "overflow_parking"
+                or str((c.get("targeting") or {}).get("trigger_mode") or "").lower() == "when_full"
+            ):
+                return True
+            return False
+
         matched = self._select_waterfall_campaigns(
-            surface_filter_fn=lambda c: bool((c.get("placements") or {}).get("p18790_enabled", True)),
+            surface_filter_fn=_mob_ok,
             unit_id=unit_id,
             vehicle_type=vehicle_type,
             tag_filter=tag_filter,
@@ -1047,6 +1149,9 @@ class AdOperationsManager:
         now_dt: Optional[datetime.datetime] = None,
     ) -> Dict[str, Any]:
         settings = self.get_settings()
+        showcase_ok = bool(settings.get("allow_portal_showcase", True))
+        live_cap_ok = bool(settings.get("allow_live_map_capsule", True))
+        overflow_ok = bool(settings.get("allow_overflow_when_full", True)) and int(total_effective_free or 0) <= 0
         web_matched = self._select_waterfall_campaigns(
             surface_filter_fn=lambda c: bool((c.get("placements") or {}).get("p18791_web_enabled", True)),
             unit_id=unit_id,
@@ -1057,12 +1162,19 @@ class AdOperationsManager:
             now_dt=now_dt,
         )
         if not web_matched and not settings.get("ads_enabled", False):
-            return {"enabled": False, "live_capsule": None, "portal_items": []}
+            return {"enabled": False, "rollout_stage": settings.get("rollout_stage", "stage1_welfare"), "live_capsule": None, "portal_items": []}
         pub_list = [self.to_public_ad(c, surface="18791_web", include_full_image=True) for c in web_matched]
+
+        def _is_essential_live(pub_ad: Dict[str, Any]) -> bool:
+            return bool(pub_ad.get("is_public_notice")) or (overflow_ok and pub_ad.get("category") == "overflow_parking")
+
+        live_item = next((a for a in pub_list if live_cap_ok or _is_essential_live(a)), None)
+        portal_items = [a for a in pub_list if showcase_ok or _is_essential_live(a)]
         return {
-            "enabled": bool(pub_list) or bool(settings.get("ads_enabled", False)),
-            "live_capsule": pub_list[0] if pub_list else None,
-            "portal_items": pub_list,
+            "enabled": bool(live_item or portal_items) or bool(settings.get("ads_enabled", False)),
+            "rollout_stage": settings.get("rollout_stage", "stage1_welfare"),
+            "live_capsule": live_item,
+            "portal_items": portal_items,
         }
 
     def select_for_siri_execution(
@@ -1136,7 +1248,7 @@ class AdOperationsManager:
     ) -> Optional[Dict[str, Any]]:
         """Match a contextual service/partner card ONLY when user's voice question expresses matching intent."""
         settings = self.get_settings()
-        if not settings.get("ads_enabled", True):
+        if not (settings.get("ads_enabled", True) and settings.get("allow_ai_intent_match", True)):
             return None
         q = str(question or "").strip().lower()
         if not q:

@@ -21,22 +21,27 @@ def render_patrol_guard_html(community_name: str, workspace_id: str = "default")
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F2F4F7"/>
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0B0F17"/>
+<link rel="icon" type="image/svg+xml" href="/brand/steward-patrol-shield.svg"/>
 <title>{esc(community_name)} · 物业巡逻管家工作台</title>
 <style>
 :root{{color-scheme:light dark;--bg:#f2f4f7;--card:#ffffff;--sub:#f8fafc;--text:#1d1d1f;--muted:#6e6e73;--line:rgba(15,23,42,0.09);--green:#059669;--amber:#d97706;--accent:#0071e3}}
 @media (prefers-color-scheme: dark){{:root{{--bg:#0b0f17;--card:#161b26;--sub:#1e293b;--text:#f8fafc;--muted:#94a3b8;--line:rgba(148,163,184,0.18);--green:#10b981;--amber:#f59e0b;--accent:#38bdf8}}}}
 *{{box-sizing:border-box;-webkit-tap-highlight-color:transparent}}
-body{{margin:0;padding:14px 14px 40px;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif}}
-.shell{{max-width:720px;margin:0 auto;display:flex;flex-direction:column;gap:12px}}
-.card{{background:var(--card);border:0.5px solid var(--line);border-radius:18px;padding:15px;box-shadow:0 4px 18px rgba(0,0,0,0.05)}}
-h1{{margin:2px 0 4px;font-size:18.5px}}
+body{{margin:0;padding:12px 12px 40px;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif}}
+.shell{{max-width:720px;margin:0 auto;display:flex;flex-direction:column;gap:11px}}
+.card{{background:var(--card);border:0.5px solid var(--line);border-radius:18px;padding:14px;box-shadow:0 4px 18px rgba(0,0,0,0.05)}}
+h1{{margin:1px 0 2px;font-size:17.5px}}
 h2{{margin:0 0 8px;font-size:15px}}
 .muted{{font-size:12px;color:var(--muted);margin:0}}
-.btn{{min-height:44px;padding:0 14px;border-radius:11px;border:none;background:var(--accent);color:#fff;font-size:13.5px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;text-decoration:none}}
+.btn{{min-height:44px;padding:0 14px;border-radius:11px;border:none;background:var(--accent);color:#fff;font-size:13.5px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;text-decoration:none;flex-shrink:0;white-space:nowrap}}
 .btn:disabled{{opacity:0.55;cursor:not-allowed}}
 .btn-green{{background:var(--green)}}
 .btn-ghost{{background:var(--sub);color:var(--text);border:0.5px solid var(--line);min-height:40px;font-size:12.5px}}
-.inp{{min-height:44px;width:100%;padding:0 12px;border-radius:11px;border:1px solid var(--line);background:var(--sub);color:var(--text);font-size:14px}}
+.inp{{min-height:44px;width:100%;padding:0 12px;border-radius:11px;border:1px solid var(--line);background:var(--sub);color:var(--text);font-size:16px}}
+.row > .inp{{flex:1;min-width:0}}
+.numpad{{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;margin-bottom:8px}}
+.np-key{{height:44px;border-radius:10px;border:0.5px solid var(--line);background:var(--sub);color:var(--text);font-size:17px;font-weight:800;cursor:pointer;font-variant-numeric:tabular-nums}}
+.np-key:active{{background:var(--accent);color:#fff}}
 .row{{display:flex;gap:8px;align-items:center;flex-wrap:wrap}}
 .lights{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}}
 .lbox{{padding:10px;border-radius:13px;background:var(--sub);border:1px solid var(--line);display:flex;align-items:center;gap:8px}}
@@ -57,13 +62,16 @@ h2{{margin:0 0 8px;font-size:15px}}
 <div class="shell">
   <header class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-      <div>
-        <div style="font-size:11.5px;font-weight:700;color:var(--green);">🛡️ 物业管家工作台 · 相机 10~20s 自动巡检</div>
-        <h1 id="pCommTitle">{esc(community_name)}</h1>
+      <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+        <img src="/brand/steward-patrol-shield.svg" alt="" width="36" height="36" style="border-radius:9px;flex-shrink:0;"/>
+        <div style="min-width:0;">
+          <div style="font-size:11px;font-weight:700;color:var(--green);">物业执勤工作台 · 零原图智巡</div>
+          <h1 id="pCommTitle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{esc(community_name)}</h1>
+        </div>
       </div>
       <div class="row">
-        <button id="pSharePortalBtn" type="button" class="btn btn-ghost">🔗 推广给业主</button>
-        <a href="/{f'w/{ws_js}/' if ws_js != 'default' else ''}" class="btn btn-ghost">🗺️ 车主大图</a>
+        <button id="pSharePortalBtn" type="button" class="btn btn-ghost">推广分享</button>
+        <a href="/{f'w/{ws_js}/' if ws_js != 'default' else ''}" class="btn btn-ghost">全屏大图</a>
       </div>
     </div>
   </header>
@@ -99,10 +107,24 @@ h2{{margin:0 0 8px;font-size:15px}}
       <h2 style="margin:0;">🚧 门岗访客极速核验 &amp; 车牌补绑</h2>
       <span style="font-size:11px;color:var(--green);font-weight:700;">🛡️ 内存识牌即焚</span>
     </div>
-    <div class="row" style="flex-wrap:nowrap;margin-bottom:8px;">
-      <input id="pGateInp" type="text" class="inp" maxlength="24" placeholder="输4位码/车牌，或🎤报“幺洞拐八”"/>
-      <button id="pGateVoiceBtn" type="button" class="btn btn-ghost">🎤</button>
+    <div class="row" style="flex-wrap:nowrap;margin-bottom:7px;">
+      <input id="pGateInp" type="text" class="inp" maxlength="24" placeholder="点下方数字输4位码（满4位秒核验）或输车牌"/>
+      <button id="pGateVoiceBtn" type="button" class="btn btn-ghost" aria-label="语音输入">语音</button>
       <button id="pGateVerifyBtn" type="button" class="btn">核验</button>
+    </div>
+    <div id="pNumKeypad" class="numpad" aria-label="4位通行码快捷数字盘">
+      <button type="button" class="np-key" data-k="1">1</button>
+      <button type="button" class="np-key" data-k="2">2</button>
+      <button type="button" class="np-key" data-k="3">3</button>
+      <button type="button" class="np-key" data-k="4">4</button>
+      <button type="button" class="np-key" data-k="5">5</button>
+      <button type="button" class="np-key" data-k="⌫" style="font-size:14px;">⌫</button>
+      <button type="button" class="np-key" data-k="6">6</button>
+      <button type="button" class="np-key" data-k="7">7</button>
+      <button type="button" class="np-key" data-k="8">8</button>
+      <button type="button" class="np-key" data-k="9">9</button>
+      <button type="button" class="np-key" data-k="0">0</button>
+      <button type="button" class="np-key" data-k="C" style="font-size:13px;color:var(--muted);">清空</button>
     </div>
     <div class="row">
       <button id="pGateSnapBtn" type="button" class="btn btn-green">📷 手机拍照</button>
@@ -281,11 +303,34 @@ h2{{margin:0 0 8px;font-size:15px}}
     document.getElementById("pSnapBindAdmitBtn")?.addEventListener("click", () => document.getElementById("pBindSnapInp").click());
   }}
 
-  document.getElementById("pGateVerifyBtn").addEventListener("click", async () => {{
-    const q = document.getElementById("pGateInp").value.trim();
+  const runGateVerifyQuery = async (qStr) => {{
+    const q = String(qStr || "").trim();
     if (!q) return;
-    const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ query: q, confirm_admit: false }}) }});
-    renderGateResult(await r.json());
+    document.getElementById("pGateResult").textContent = "正在核验…";
+    try {{
+      const r = await fetch("/api/patrol/verify-visitor" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ query: q, confirm_admit: false }}) }});
+      renderGateResult(await r.json());
+    }} catch (_err) {{
+      document.getElementById("pGateResult").innerHTML = '<div style="color:var(--amber);font-weight:700;">网络波动，请轻触「核验」重试</div>';
+    }}
+  }};
+
+  document.getElementById("pGateVerifyBtn").addEventListener("click", () => {{
+    runGateVerifyQuery(document.getElementById("pGateInp").value);
+  }});
+
+  document.getElementById("pNumKeypad")?.addEventListener("click", (ev) => {{
+    const b = ev.target.closest("[data-k]");
+    if (!b) return;
+    const k = b.getAttribute("data-k");
+    const inp = document.getElementById("pGateInp");
+    if (k === "C") {{ inp.value = ""; document.getElementById("pGateResult").innerHTML = ""; return; }}
+    if (k === "⌫") {{ inp.value = inp.value.slice(0, -1); return; }}
+    if (/^\\d{{4}}$/.test(inp.value)) inp.value = "";
+    inp.value = (inp.value + k).slice(0, 12);
+    if (/^\\d{{4}}$/.test(inp.value)) {{
+      runGateVerifyQuery(inp.value);
+    }}
   }});
   let pSrActive = null;
   document.getElementById("pGateVoiceBtn").addEventListener("click", (ev) => {{

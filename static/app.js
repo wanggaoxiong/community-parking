@@ -3944,6 +3944,9 @@ function populateWorkspaceModalFields(mode) {
   if (!isCreate && typeof refreshAdminOwnerRosterPreview === "function") {
     refreshAdminOwnerRosterPreview();
   }
+  if (!isCreate && typeof refreshBrandSvgStudioGallery === "function") {
+    refreshBrandSvgStudioGallery();
+  }
 
   if (isCreate) {
     const defPreset = state.scenePresets.community || {};
@@ -19101,6 +19104,18 @@ function renderAdsDashboard(data) {
   if (mSw) mSw.checked = settings.ads_enabled !== false;
   const vSw = document.getElementById("adsVoiceTailSwitch");
   if (vSw) vSw.checked = settings.voice_tail_master_enabled !== false;
+  const ovChk = document.getElementById("adsOrthOverflowChk");
+  if (ovChk) ovChk.checked = settings.allow_overflow_when_full !== false;
+  const aiChk = document.getElementById("adsOrthAiIntentChk");
+  if (aiChk) aiChk.checked = Boolean(settings.allow_ai_intent_match);
+  const shChk = document.getElementById("adsOrthShowcaseChk");
+  if (shChk) shChk.checked = Boolean(settings.allow_portal_showcase);
+  const lcChk = document.getElementById("adsOrthLiveCapChk");
+  if (lcChk) lcChk.checked = Boolean(settings.allow_live_map_capsule);
+  const activeStage = settings.rollout_stage || (settings.ads_enabled ? "stage3_commercial" : "stage1_welfare");
+  document.querySelectorAll("#adsStageSegGroup [data-ad-stage]").forEach((b) => {
+    b.classList.toggle("active", b.getAttribute("data-ad-stage") === activeStage);
+  });
   const qInp = document.getElementById("adsQuietHoursInput");
   if (qInp && document.activeElement !== qInp) {
     qInp.value = settings.default_quiet_hours || "22:00-07:30";
@@ -19588,24 +19603,41 @@ function bindAdsOperationsConsole() {
 
   document.getElementById("adsStatsDaysSelect")?.addEventListener("change", refreshAdsDashboard);
 
-  const pushGlobalSettings = async () => {
+  const pushGlobalSettings = async (extraPatch) => {
     try {
-      await api("/api/ads/settings", {
-        method: "POST",
-        body: JSON.stringify({
+      const payload = Object.assign(
+        {
           ads_enabled: Boolean(document.getElementById("adsMasterSwitch")?.checked),
+          allow_overflow_when_full: Boolean(document.getElementById("adsOrthOverflowChk")?.checked),
+          allow_ai_intent_match: Boolean(document.getElementById("adsOrthAiIntentChk")?.checked),
+          allow_portal_showcase: Boolean(document.getElementById("adsOrthShowcaseChk")?.checked),
+          allow_live_map_capsule: Boolean(document.getElementById("adsOrthLiveCapChk")?.checked),
           voice_tail_master_enabled: Boolean(document.getElementById("adsVoiceTailSwitch")?.checked),
           default_quiet_hours: document.getElementById("adsQuietHoursInput")?.value || "22:00-07:30",
-        }),
+        },
+        extraPatch || {}
+      );
+      await api("/api/ads/settings", {
+        method: "POST",
+        body: JSON.stringify(payload),
       });
-      showAppleToast("已同步更新全站广告运营与免打扰策略");
+      await refreshAdsDashboard();
+      showAppleToast("已同步更新分阶段推进与触点策略");
     } catch (err) {
       showAppleToast(`保存设置失败：${err.message}`, "error");
     }
   };
-  document.getElementById("adsMasterSwitch")?.addEventListener("change", pushGlobalSettings);
-  document.getElementById("adsVoiceTailSwitch")?.addEventListener("change", pushGlobalSettings);
-  document.getElementById("adsQuietHoursInput")?.addEventListener("change", pushGlobalSettings);
+  document.getElementById("adsMasterSwitch")?.addEventListener("change", () => pushGlobalSettings());
+  document.getElementById("adsVoiceTailSwitch")?.addEventListener("change", () => pushGlobalSettings());
+  document.getElementById("adsQuietHoursInput")?.addEventListener("change", () => pushGlobalSettings());
+  ["adsOrthOverflowChk", "adsOrthAiIntentChk", "adsOrthShowcaseChk", "adsOrthLiveCapChk"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("change", () => pushGlobalSettings());
+  });
+  document.getElementById("adsStageSegGroup")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-ad-stage]");
+    if (!btn) return;
+    pushGlobalSettings({ rollout_stage: btn.getAttribute("data-ad-stage") });
+  });
 
   document.getElementById("btnAdsPublicLedgerCopy")?.addEventListener("click", async () => {
     const comm = state.overview?.community_name || "本小区";
@@ -19889,7 +19921,57 @@ async function refreshAdminOwnerRosterPreview() {
   }
 }
 
+async function refreshBrandSvgStudioGallery() {
+  const grid = document.getElementById("wsBrandPresetsGrid");
+  const badge = document.getElementById("wsActiveBrandBadge");
+  if (!grid) return;
+  try {
+    const d = await apiGet("/api/public/brand/presets");
+    const items = Array.isArray(d.presets) ? d.presets : [];
+    const act = items.find((x) => x.is_active) || items[0];
+    if (badge && act) badge.textContent = `当前主标：${act.name}`;
+    grid.innerHTML = items
+      .map(
+        (p) => `<div style="padding:9px 10px;border-radius:12px;background:var(--surface-subtle);border:1.5px solid ${
+          p.is_active ? "var(--accent)" : "var(--hairline)"
+        };display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <img src="${escapeHtml(p.url)}" alt="" width="34" height="34" style="border-radius:8px;flex-shrink:0;" />
+            <div style="min-width:0;">
+              <strong style="font-size:12.5px;display:block;">${escapeHtml(p.code)} · ${escapeHtml(p.name)}</strong>
+              <span style="font-size:11px;color:var(--text-tertiary);">${escapeHtml(p.scene_label)}</span>
+            </div>
+          </div>
+          <p style="margin:0;font-size:11px;color:var(--text-secondary);line-height:1.4;">${escapeHtml(p.desc)}</p>
+          <div style="display:flex;gap:6px;margin-top:auto;">
+            <button type="button" class="btn-apple btn-apple-${p.is_active ? "primary" : "secondary"} btn-apple-xs" data-pick-brand="${escapeHtml(
+          p.id
+        )}">${p.is_active ? "✓ 已设为主标" : "设为主标"}</button>
+            <a href="${escapeHtml(p.download_mark_url)}" class="btn-apple btn-apple-ghost btn-apple-xs" target="_blank" rel="noopener">SVG ↗</a>
+          </div>
+        </div>`
+      )
+      .join("");
+  } catch (_) {}
+}
+
 function initOwnerRosterAdminControls() {
+  document.getElementById("wsBrandPresetsGrid")?.addEventListener("click", async (ev) => {
+    const b = ev.target.closest("[data-pick-brand]");
+    if (!b) return;
+    const pid = b.getAttribute("data-pick-brand");
+    try {
+      const wsId = state.workspaceId || "default";
+      await api(`/api/workspaces/${encodeURIComponent(wsId)}`, {
+        method: "POST",
+        body: JSON.stringify({ brand_logo_preset: pid }),
+      });
+      await refreshBrandSvgStudioGallery();
+      showAppleToast("已更新本空间默认矢量品牌标");
+    } catch (err) {
+      showAppleToast(`切换品牌标失败：${err.message}`, "error");
+    }
+  });
   const runImport = async (replaceAll) => {
     const ta = document.getElementById("wsRosterImportText");
     const txt = (ta?.value || "").trim();

@@ -236,6 +236,43 @@
     } catch (_) {}
   }
 
+  const isWeChatBrowser = () => /MicroMessenger/i.test(navigator.userAgent || "");
+
+  function setBrandSceneLogo(presetId) {
+    const pid = String(presetId || "sonic-carplay-wave").trim();
+    const url = `/brand/${encodeURIComponent(pid)}.svg`;
+    const imgEl = el("vgBrandLogoImg");
+    const favEl = el("vgFaviconSvg");
+    if (imgEl && imgEl.getAttribute("src") !== url) imgEl.setAttribute("src", url);
+    if (favEl && favEl.getAttribute("href") !== url) favEl.setAttribute("href", url);
+  }
+
+  function fetchWithTimeout(urlStr, opts, timeoutMs = 4800) {
+    if (typeof AbortController === "undefined") return fetch(urlStr, opts);
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => {
+      try {
+        ctrl.abort();
+      } catch (_) {}
+    }, timeoutMs);
+    return fetch(urlStr, Object.assign({}, opts || {}, { signal: ctrl.signal })).finally(() =>
+      clearTimeout(tid)
+    );
+  }
+
+  async function shareOrCopyText(shareTitle, shareText, shareUrl, toastCopiedMsg) {
+    // Always copy to clipboard first if supported so WeChat paste is ready, then invoke native OS share sheet on mobile!
+    if (navigator.share && /iphone|ipad|ipod|android/i.test(navigator.userAgent || "") && !isWeChatBrowser()) {
+      try {
+        await navigator.share({ title: shareTitle, text: shareText, url: shareUrl });
+        return;
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+      }
+    }
+    copyToClipboard(`${shareText}\n${shareUrl}`.trim(), toastCopiedMsg || "已复制卡片链接，可直接粘贴到微信");
+  }
+
   function getHostVerifyTokenForUnit(unitId) {
     const uid = String(unitId || state.unitId || "").trim();
     const rec = state.hostVerifyMap && uid ? state.hostVerifyMap[uid] : null;
@@ -650,12 +687,13 @@
     const browserVoicesNow = "speechSynthesis" in window ? window.speechSynthesis.getVoices() || [] : [];
     const hasLocalDialectVoice = browserVoicesNow.some((v) => doesVoiceMatchLangCode(v, activeLangCode));
 
-    // When user chooses `zh-NE` (东北话) / `zh-SN` on iPhone Safari/Chrome (no Edge Xiaobei in WebKit),
-    // stream `/api/voice/tts.mp3` (`晓北` neural voice) directly via HTML5 Audio!
+    // When user chooses `zh-NE`/`zh-SN` without local dialect voice, OR inside WeChat WebView where
+    // `window.speechSynthesis` is frequently muted/broken, stream `/api/voice/tts.mp3` via HTML5 Audio!
     if (
-      (activeLangCode === "zh-NE" || activeLangCode === "zh-SN") &&
-      !hasLocalDialectVoice &&
-      isCloudTtsReadyForLang(activeLangCode) &&
+      (((activeLangCode === "zh-NE" || activeLangCode === "zh-SN") &&
+        !hasLocalDialectVoice &&
+        isCloudTtsReadyForLang(activeLangCode)) ||
+        (isWeChatBrowser() && (!("speechSynthesis" in window) || browserVoicesNow.length === 0))) &&
       typeof Audio !== "undefined"
     ) {
       stopSpeaking();
@@ -1905,6 +1943,9 @@
     }
     populateUnitDropdown(state.units, state.unitId);
 
+    if (data.workspace && data.workspace.brand_logo_preset && !state.visitToken) {
+      setBrandSceneLogo(data.workspace.brand_logo_preset);
+    }
     el("vgVehicleSelect").value = state.vehicle;
     syncRepeatButtonsUI();
 
@@ -1974,25 +2015,54 @@
     u.searchParams.set("include_map", "1");
     u.searchParams.set("format", "json");
 
+    const LS_BRIEF_LKG = `cp_vg_brief_lkg_${state.workspaceId || "default"}`;
     try {
       const reqHeaders = authHeaders();
       if (!speakAfterFetch && state.lastBriefEtag && state.mapOverview) {
         reqHeaders["If-None-Match"] = `"${state.lastBriefEtag}"`;
       }
-      const res = await fetch(u.toString(), { headers: reqHeaders, cache: "no-store" });
-      if (res.status === 304 && state.mapOverview) {
-        el("vgLiveDot").classList.remove("is-offline");
-        return;
+      let res = null;
+      let data = null;
+      let isWeakCache = false;
+      try {
+        res = await fetchWithTimeout(u.toString(), { headers: reqHeaders, cache: "no-store" }, 4600);
+      } catch (netErr) {
+        try {
+          const savedB = JSON.parse(localStorage.getItem(LS_BRIEF_LKG) || "null");
+          if (savedB && savedB.payload) {
+            data = savedB.payload;
+            isWeakCache = true;
+            el("vgLiveDot")?.classList.add("is-offline");
+          } else {
+            throw netErr;
+          }
+        } catch (_e2) {
+          throw netErr;
+        }
       }
-      if (res.status === 401) {
-        el("vgAuthBar").classList.remove("hidden");
-        showToast("请输入站点访问口令");
-        return;
+      if (res) {
+        if (res.status === 304 && state.mapOverview) {
+          el("vgLiveDot").classList.remove("is-offline");
+          return;
+        }
+        if (res.status === 401) {
+          el("vgAuthBar").classList.remove("hidden");
+          showToast("请输入站点访问口令");
+          return;
+        }
+        const etagRaw = (res.headers.get("ETag") || "").replace(/"/g, "").trim();
+        if (etagRaw) state.lastBriefEtag = etagRaw;
+        isWeakCache = res.headers.get("X-Parking-Offline-Snapshot") === "1";
+        data = await res.json();
+        if (!isWeakCache) {
+          el("vgLiveDot").classList.remove("is-offline");
+          try {
+            localStorage.setItem(LS_BRIEF_LKG, JSON.stringify({ ts: Date.now(), payload: data }));
+          } catch (_) {}
+        } else {
+          el("vgLiveDot").classList.add("is-offline");
+        }
       }
-      const etagRaw = (res.headers.get("ETag") || "").replace(/"/g, "").trim();
-      if (etagRaw) state.lastBriefEtag = etagRaw;
-      const data = await res.json();
-      el("vgLiveDot").classList.remove("is-offline");
 
       const totFree = Number(data.total_effective_free || 0);
       el("vgFreeNum").textContent = String(totFree);
@@ -2022,8 +2092,8 @@
           rerouteBtn.dataset.groupCode = data.primary_zone.group_code || data.primary_zone.zone_id || "";
         }
         if (freshEl) {
-          freshEl.className = "cp-fresh-pill is-fresh";
-          freshEl.textContent = "实时核验";
+          freshEl.className = isWeakCache ? "cp-fresh-pill is-warn" : "cp-fresh-pill is-fresh";
+          freshEl.textContent = isWeakCache ? "弱网缓存" : "实时核验";
         }
       } else {
         if (transitEl) transitEl.classList.add("hidden");
@@ -2205,7 +2275,23 @@
       });
     }
 
+    let vadAudioCtx = null;
+    let vadRafId = null;
+    const cleanupVad = () => {
+      if (vadRafId) {
+        cancelAnimationFrame(vadRafId);
+        vadRafId = null;
+      }
+      if (vadAudioCtx) {
+        try {
+          vadAudioCtx.close();
+        } catch (_) {}
+        vadAudioCtx = null;
+      }
+    };
+
     const stopCloudRecorder = () => {
+      cleanupVad();
       if (autoStopTimer) {
         clearTimeout(autoStopTimer);
         autoStopTimer = null;
@@ -2218,9 +2304,18 @@
     };
 
     const startCloudMediaRecorder = async () => {
+      if (!state.asrConfigured) {
+        el("vgAskInput")?.focus();
+        showToast(
+          isWeChatBrowser()
+            ? "请点键盘右下角「语音」直接说话输入"
+            : "当前未配置云端转写密钥，请使用输入法语音输入"
+        );
+        return;
+      }
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
         el("vgAskInput").focus();
-        showToast("当前环境不支持麦克风录音，请使用键盘听写或 Siri 快捷指令");
+        showToast("请点键盘右下角「语音」直接说话输入");
         return;
       }
       try {
@@ -2235,12 +2330,48 @@
         audioChunks = [];
         state.recording = true;
         micBtn.classList.add("recording");
-        micLabel.textContent = "录音中·点结束";
+        micLabel.textContent = "请说话…";
+
+        // WebAudio RMS Silence Endpoint Detector (1.8s silence after speech auto-submits!)
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) {
+          try {
+            vadAudioCtx = new AC();
+            const srcNode = vadAudioCtx.createMediaStreamSource(mediaStream);
+            const analyser = vadAudioCtx.createAnalyser();
+            analyser.fftSize = 512;
+            srcNode.connect(analyser);
+            const buf = new Uint8Array(analyser.fftSize);
+            let heardSpeech = false;
+            let lastVoiceTs = Date.now();
+            const pollVad = () => {
+              if (!state.recording) return;
+              analyser.getByteTimeDomainData(buf);
+              let sumSq = 0;
+              for (let i = 0; i < buf.length; i++) {
+                const v = (buf[i] - 128) / 128;
+                sumSq += v * v;
+              }
+              const rms = Math.sqrt(sumSq / buf.length);
+              if (rms > 0.024) {
+                heardSpeech = true;
+                lastVoiceTs = Date.now();
+                micLabel.textContent = "收音中·点完";
+              } else if (heardSpeech && Date.now() - lastVoiceTs >= 1850) {
+                stopCloudRecorder();
+                return;
+              }
+              vadRafId = requestAnimationFrame(pollVad);
+            };
+            vadRafId = requestAnimationFrame(pollVad);
+          } catch (_) {}
+        }
 
         mediaRecorder.ondataavailable = (ev) => {
           if (ev.data && ev.data.size > 0) audioChunks.push(ev.data);
         };
         mediaRecorder.onstop = async () => {
+          cleanupVad();
           state.recording = false;
           micBtn.classList.remove("recording");
           if (mediaStream) {
@@ -2299,27 +2430,58 @@
     const rec = SR ? new SR() : null;
     if (rec) {
       rec.lang = "zh-CN";
-      rec.interimResults = false;
+      rec.continuous = true;
+      rec.interimResults = true;
       rec.maxAlternatives = 1;
       let gotResult = false;
+      let accTranscript = "";
+      let pauseCommitTimer = null;
+      const clearPauseTimer = () => {
+        if (pauseCommitTimer) {
+          clearTimeout(pauseCommitTimer);
+          pauseCommitTimer = null;
+        }
+      };
+      const commitRecognizedQuestion = () => {
+        clearPauseTimer();
+        const finalTxt = String(accTranscript || el("vgAskInput")?.value || "").trim();
+        accTranscript = "";
+        try {
+          rec.stop();
+        } catch (_) {}
+        if (finalTxt && !gotResult) {
+          gotResult = true;
+          el("vgAskInput").value = finalTxt;
+          askGateway(finalTxt);
+        }
+      };
 
       rec.onstart = () => {
         gotResult = false;
+        accTranscript = "";
         state.recording = true;
         micBtn.classList.add("recording");
         micLabel.textContent = "聆听中";
       };
       rec.onend = () => {
+        clearPauseTimer();
         state.recording = false;
         micBtn.classList.remove("recording");
         micLabel.textContent = "说话";
+        if (!gotResult && accTranscript.trim()) {
+          const tailTxt = accTranscript.trim();
+          accTranscript = "";
+          gotResult = true;
+          el("vgAskInput").value = tailTxt;
+          askGateway(tailTxt);
+        }
       };
       rec.onerror = (ev) => {
+        clearPauseTimer();
         state.recording = false;
         micBtn.classList.remove("recording");
         micLabel.textContent = "说话";
         const errType = String((ev && ev.error) || "").toLowerCase();
-        // Hybrid Fallback: if browser SpeechRecognition fails due to network/service block and cloud ASR is configured, seamlessly switch to gpt-4o-transcribe!
         if (
           state.asrConfigured &&
           state.asrMode !== "browser" &&
@@ -2329,23 +2491,52 @@
           startCloudMediaRecorder();
           return;
         }
-        if (!gotResult) {
-          showToast("未听清语音，请重试或点切换云端听写");
+        if (!gotResult && !accTranscript.trim()) {
+          showToast("未听清语音，请重试或直接输入");
         }
       };
       rec.onresult = (ev) => {
-        const transcript =
-          ev.results && ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript : "";
-        if (transcript) {
-          gotResult = true;
-          el("vgAskInput").value = transcript;
-          askGateway(transcript);
+        let fullStr = "";
+        for (let i = 0; i < (ev.results ? ev.results.length : 0); i++) {
+          fullStr += ev.results[i][0]?.transcript || "";
+        }
+        if (fullStr.trim()) {
+          accTranscript = fullStr.trim();
+          if (el("vgAskInput")) el("vgAskInput").value = accTranscript;
+          // 2.2s thinking-pause buffer: user can pause to recall unit/plate without premature cutoff!
+          clearPauseTimer();
+          pauseCommitTimer = setTimeout(commitRecognizedQuestion, 2200);
         }
       };
       state.recognition = rec;
     }
 
+    // Support BOTH tap-to-toggle AND WeChat-style push-to-talk (hold >340ms -> release to send)
+    let pttDownTs = 0;
+    let suppressNextClick = false;
+    micBtn.addEventListener("pointerdown", () => {
+      if (!state.recording) pttDownTs = Date.now();
+    });
+    micBtn.addEventListener("pointerup", () => {
+      if (pttDownTs > 0 && Date.now() - pttDownTs >= 340 && state.recording) {
+        suppressNextClick = true;
+        pttDownTs = 0;
+        if (mediaRecorder && mediaRecorder.state !== "inactive") stopCloudRecorder();
+        else if (rec) {
+          try {
+            rec.stop();
+          } catch (_) {}
+        }
+      } else {
+        pttDownTs = 0;
+      }
+    });
+
     micBtn.addEventListener("click", () => {
+      if (suppressNextClick) {
+        suppressNextClick = false;
+        return;
+      }
       if (state.recording) {
         if (mediaRecorder && mediaRecorder.state !== "inactive") {
           stopCloudRecorder();
@@ -2790,7 +2981,7 @@
       } catch (_e2) {}
       showToast("已全选链接，点击弹出菜单「复制」即可");
     } else {
-      window.prompt("请长按全选并复制以下地址：", clean);
+      showToast("复制受限，可点击「当面扫码/亮码」直接展示二维码");
     }
   }
 
@@ -3742,14 +3933,41 @@
       .toUpperCase();
   }
 
-  // Reusable Apple Siri 4-State Recording Pill (`Idle -> Listening [waveform + timer] -> Processing -> Done -> Idle`)
+  // Reusable Apple Siri 4-State Recording Pill (`Idle -> Listening [2.2s pause-tolerant + WeChat Cloud VAD] -> Processing -> Done`)
   let activeVoiceSessionStop = null;
-  function bindSiriVoicePill(btnEl, idleHtml, onResultAsync, fallbackPromptTitle) {
+  function bindSiriVoicePill(btnEl, idleHtml, onResultAsync, fallbackInputElOrId) {
     if (!btnEl) return;
     let srInst = null;
+    let cloudRec = null;
+    let cloudStream = null;
+    let cloudAudioCtx = null;
+    let cloudRaf = null;
     let tickTimer = null;
+    let pauseTimer = null;
     let watchdogTimer = null;
     let isListening = false;
+    let accText = "";
+    let submitted = false;
+
+    const getFallbackInp = () =>
+      typeof fallbackInputElOrId === "string" ? el(fallbackInputElOrId) : fallbackInputElOrId;
+
+    const cleanupCloudVad = () => {
+      if (cloudRaf) {
+        cancelAnimationFrame(cloudRaf);
+        cloudRaf = null;
+      }
+      if (cloudAudioCtx) {
+        try {
+          cloudAudioCtx.close();
+        } catch (_) {}
+        cloudAudioCtx = null;
+      }
+      if (cloudStream) {
+        cloudStream.getTracks().forEach((t) => t.stop());
+        cloudStream = null;
+      }
+    };
 
     const resetToIdle = () => {
       isListening = false;
@@ -3757,10 +3975,15 @@
         clearInterval(tickTimer);
         tickTimer = null;
       }
+      if (pauseTimer) {
+        clearTimeout(pauseTimer);
+        pauseTimer = null;
+      }
       if (watchdogTimer) {
         clearTimeout(watchdogTimer);
         watchdogTimer = null;
       }
+      cleanupCloudVad();
       btnEl.disabled = false;
       btnEl.classList.remove("is-listening", "is-processing", "is-done");
       btnEl.innerHTML = idleHtml;
@@ -3768,6 +3991,16 @@
     };
 
     const stopNow = () => {
+      if (pauseTimer) {
+        clearTimeout(pauseTimer);
+        pauseTimer = null;
+      }
+      if (cloudRec && cloudRec.state !== "inactive") {
+        try {
+          cloudRec.stop();
+        } catch (_e) {}
+        return;
+      }
       if (srInst) {
         try {
           srInst.stop();
@@ -3777,13 +4010,18 @@
 
     const handleTranscript = async (txt) => {
       const trimmed = String(txt || "").trim();
-      if (!trimmed) {
-        resetToIdle();
+      if (!trimmed || submitted) {
+        if (!submitted) resetToIdle();
         return;
       }
+      submitted = true;
       if (tickTimer) {
         clearInterval(tickTimer);
         tickTimer = null;
+      }
+      if (pauseTimer) {
+        clearTimeout(pauseTimer);
+        pauseTimer = null;
       }
       if (watchdogTimer) {
         clearTimeout(watchdogTimer);
@@ -3793,7 +4031,7 @@
       btnEl.classList.remove("is-listening");
       btnEl.classList.add("is-processing");
       btnEl.disabled = true;
-      btnEl.textContent = "⏳ 识别中…";
+      btnEl.textContent = "识别中…";
       try {
         await onResultAsync(trimmed);
         btnEl.classList.remove("is-processing");
@@ -3805,40 +4043,141 @@
       }
     };
 
-    btnEl.addEventListener("click", () => {
-      if (isListening) {
-        stopNow();
-        return;
-      }
-      if (activeVoiceSessionStop) {
-        activeVoiceSessionStop();
-      }
+    const startListeningPill = async () => {
+      if (activeVoiceSessionStop) activeVoiceSessionStop();
       stopSpeaking();
+      submitted = false;
+      accText = "";
+      let sec = 0;
+      const renderTick = () => {
+        const sPad = String(sec).padStart(2, "0");
+        btnEl.innerHTML = `<span class="vg-wave-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>0:${sPad} 完</span>`;
+      };
+
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SR) {
-        if (fallbackPromptTitle) {
-          const manual = window.prompt(fallbackPromptTitle, "");
-          if (manual) handleTranscript(manual);
-        } else {
-          showToast("当前浏览器暂不支持直接听写，请使用输入法麦克风");
+      const useCloudRec = !SR || (state.asrMode === "cloud" && state.asrConfigured);
+
+      if (useCloudRec) {
+        if (
+          state.asrConfigured &&
+          navigator.mediaDevices &&
+          navigator.mediaDevices.getUserMedia &&
+          typeof MediaRecorder !== "undefined"
+        ) {
+          try {
+            cloudStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+              ? "audio/webm;codecs=opus"
+              : MediaRecorder.isTypeSupported("audio/mp4")
+              ? "audio/mp4"
+              : "";
+            cloudRec = mime ? new MediaRecorder(cloudStream, { mimeType: mime }) : new MediaRecorder(cloudStream);
+            const chunks = [];
+            isListening = true;
+            activeVoiceSessionStop = stopNow;
+            btnEl.classList.add("is-listening");
+            renderTick();
+            tickTimer = setInterval(() => {
+              sec += 1;
+              renderTick();
+            }, 1000);
+            watchdogTimer = setTimeout(stopNow, 15000);
+
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (AC) {
+              try {
+                cloudAudioCtx = new AC();
+                const src = cloudAudioCtx.createMediaStreamSource(cloudStream);
+                const an = cloudAudioCtx.createAnalyser();
+                an.fftSize = 512;
+                src.connect(an);
+                const buf = new Uint8Array(an.fftSize);
+                let heard = false;
+                let lastV = Date.now();
+                const stepVad = () => {
+                  if (!isListening) return;
+                  an.getByteTimeDomainData(buf);
+                  let sq = 0;
+                  for (let i = 0; i < buf.length; i++) {
+                    const v = (buf[i] - 128) / 128;
+                    sq += v * v;
+                  }
+                  if (Math.sqrt(sq / buf.length) > 0.024) {
+                    heard = true;
+                    lastV = Date.now();
+                  } else if (heard && Date.now() - lastV >= 1850) {
+                    stopNow();
+                    return;
+                  }
+                  cloudRaf = requestAnimationFrame(stepVad);
+                };
+                cloudRaf = requestAnimationFrame(stepVad);
+              } catch (_) {}
+            }
+
+            cloudRec.ondataavailable = (e) => {
+              if (e.data && e.data.size > 0) chunks.push(e.data);
+            };
+            cloudRec.onstop = async () => {
+              const actualMime = (cloudRec && cloudRec.mimeType) || mime || "audio/webm";
+              cleanupCloudVad();
+              if (!chunks.length) {
+                resetToIdle();
+                return;
+              }
+              btnEl.classList.remove("is-listening");
+              btnEl.classList.add("is-processing");
+              btnEl.disabled = true;
+              btnEl.textContent = "转写中…";
+              try {
+                const blob = new Blob(chunks, { type: actualMime });
+                const b64 = await new Promise((res, rej) => {
+                  const fr = new FileReader();
+                  fr.onloadend = () => res(String(fr.result || ""));
+                  fr.onerror = rej;
+                  fr.readAsDataURL(blob);
+                });
+                const trUrl = applyWsParam(new URL("/api/voice/transcribe", window.location.origin));
+                const r = await fetch(trUrl.toString(), {
+                  method: "POST",
+                  headers: authHeaders({ "Content-Type": "application/json" }),
+                  body: JSON.stringify({ audio_base64: b64, mime_type: actualMime, language: "zh-CN" }),
+                });
+                const d = await r.json();
+                if (r.ok && d.ok && d.text) {
+                  await handleTranscript(d.text);
+                } else {
+                  resetToIdle();
+                  showToast(d.error || "未听清语音，请重试或点选输入框手输");
+                }
+              } catch (_) {
+                resetToIdle();
+                showToast("网络波动，可直接点选下方输入框使用输入法语音");
+              }
+            };
+            cloudRec.start();
+            return;
+          } catch (_) {
+            cleanupCloudVad();
+          }
         }
+        el("vgHostSpeechEditRow")?.classList.remove("hidden");
+        const fbInp = getFallbackInp() || el("vgHostSpeechEditInput") || el("vgGuardVerifyInput");
+        fbInp?.focus();
+        showToast("请点手机键盘右下角「语音」直接说出内容");
         return;
       }
+
       srInst = new SR();
       srInst.lang = "zh-CN";
-      srInst.interimResults = false;
+      srInst.continuous = true;
+      srInst.interimResults = true;
       srInst.maxAlternatives = 1;
-      let gotAny = false;
-      let sec = 0;
 
       srInst.onstart = () => {
         isListening = true;
         activeVoiceSessionStop = stopNow;
         btnEl.classList.add("is-listening");
-        const renderTick = () => {
-          const sPad = String(sec).padStart(2, "0");
-          btnEl.innerHTML = `<span class="vg-wave-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>0:${sPad} 完</span>`;
-        };
         renderTick();
         tickTimer = setInterval(() => {
           sec += 1;
@@ -3846,27 +4185,45 @@
         }, 1000);
         watchdogTimer = setTimeout(() => {
           stopNow();
-          if (!gotAny) resetToIdle();
-        }, 12000);
-      };
-      srInst.onspeechend = () => {
-        stopNow();
+          if (!accText.trim() && !submitted) resetToIdle();
+        }, 15000);
       };
       srInst.onresult = (ev) => {
-        const t = ev.results?.[0]?.[0]?.transcript || "";
-        if (t) {
-          gotAny = true;
-          handleTranscript(t);
+        let s = "";
+        for (let i = 0; i < (ev.results ? ev.results.length : 0); i++) {
+          s += ev.results[i][0]?.transcript || "";
+        }
+        if (s.trim()) {
+          accText = s.trim();
+          const previewInp = getFallbackInp();
+          if (previewInp && previewInp.tagName === "INPUT") {
+            el("vgHostSpeechEditRow")?.classList.remove("hidden");
+            previewInp.value = accText;
+          }
+          if (pauseTimer) clearTimeout(pauseTimer);
+          pauseTimer = setTimeout(() => {
+            stopNow();
+            handleTranscript(accText);
+          }, 2200);
         }
       };
-      srInst.onerror = () => {
-        if (!gotAny) {
+      srInst.onerror = (ev) => {
+        const errCode = String((ev && ev.error) || "").toLowerCase();
+        if (!accText.trim() && state.asrConfigured && (errCode === "network" || errCode === "service-not-allowed")) {
           resetToIdle();
-          showToast("未听清语音，请再试一次或直接输入");
+          state.asrMode = "cloud";
+          startListeningPill();
+          return;
+        }
+        if (!accText.trim() && !submitted) {
+          resetToIdle();
+          showToast("未听清语音，请再试一次或手输");
         }
       };
       srInst.onend = () => {
-        if (!gotAny && !btnEl.classList.contains("is-processing") && !btnEl.classList.contains("is-done")) {
+        if (accText.trim() && !submitted) {
+          handleTranscript(accText);
+        } else if (!submitted && !btnEl.classList.contains("is-processing") && !btnEl.classList.contains("is-done")) {
           resetToIdle();
         }
       };
@@ -3875,6 +4232,33 @@
       } catch (_err) {
         resetToIdle();
       }
+    };
+
+    let holdTs = 0;
+    let skipClick = false;
+    btnEl.addEventListener("pointerdown", () => {
+      if (!isListening) holdTs = Date.now();
+    });
+    btnEl.addEventListener("pointerup", () => {
+      if (holdTs > 0 && Date.now() - holdTs >= 340 && isListening) {
+        skipClick = true;
+        holdTs = 0;
+        stopNow();
+      } else {
+        holdTs = 0;
+      }
+    });
+
+    btnEl.addEventListener("click", () => {
+      if (skipClick) {
+        skipClick = false;
+        return;
+      }
+      if (isListening) {
+        stopNow();
+        return;
+      }
+      startListeningPill();
     });
   }
 
@@ -4517,9 +4901,13 @@
       return u.toString();
     };
 
+    let pendingCreateReqId = "";
     const submitHostPassCreate = async () => {
       const btn = el("vgCreatePassBtn");
       const orig = btn ? btn.textContent : "生成 4 位通行码";
+      if (!pendingCreateReqId) {
+        pendingCreateReqId = `cr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      }
       if (btn) {
         btn.disabled = true;
         btn.textContent = "生成中…";
@@ -4531,22 +4919,27 @@
         const effKind = (durMeta && durMeta.actualKind) || activePassKind;
         const unitVerifyTok = getHostVerifyTokenForUnit(unitVal);
         const u = applyWsParam(new URL("/api/visitor/create", window.location.origin));
-        const res = await fetch(u.toString(), {
-          method: "POST",
-          headers: authHeaders({
-            "Content-Type": "application/json",
-            ...(unitVerifyTok ? { "X-Host-Verify-Token": unitVerifyTok } : {}),
-          }),
-          body: JSON.stringify({
-            unit_id: unitVal,
-            pass_kind: effKind,
-            duration_key: selDurKey,
-            plate_number: effKind === "courier" ? "" : el("vgHostPrePlateInput")?.value?.trim() || "",
-            note: effKind === "courier" ? "外卖/闪送寻楼" : el("vgHostNoteInput")?.value?.trim() || "",
-            tenant_token: activeTenantToken || "",
-            host_verify_token: unitVerifyTok,
-          }),
-        });
+        const res = await fetchWithTimeout(
+          u.toString(),
+          {
+            method: "POST",
+            headers: authHeaders({
+              "Content-Type": "application/json",
+              ...(unitVerifyTok ? { "X-Host-Verify-Token": unitVerifyTok } : {}),
+            }),
+            body: JSON.stringify({
+              unit_id: unitVal,
+              pass_kind: effKind,
+              duration_key: selDurKey,
+              plate_number: effKind === "courier" ? "" : el("vgHostPrePlateInput")?.value?.trim() || "",
+              note: effKind === "courier" ? "外卖/闪送寻楼" : el("vgHostNoteInput")?.value?.trim() || "",
+              tenant_token: activeTenantToken || "",
+              host_verify_token: unitVerifyTok,
+              client_req_id: pendingCreateReqId,
+            }),
+          },
+          7000
+        );
         const d = await res.json();
         if (res.status === 401 && d.owner_verify_required) {
           openOwnerVerifyModal(unitVal, submitHostPassCreate);
@@ -4558,9 +4951,11 @@
           return;
         }
         if (!res.ok || !d.ok) {
+          pendingCreateReqId = "";
           showToast(d.error || "生成失败");
           return;
         }
+        pendingCreateReqId = "";
         activeCreatedPass = d.pass;
         saveMyPassLocal(d.pass);
         closeHostDrawer();
@@ -4591,23 +4986,39 @@
 
     el("vgCreatePassBtn")?.addEventListener("click", submitHostPassCreate);
 
+    const openQrPassModal = (passObj) => {
+      if (!passObj) return;
+      const shareUrl = buildInviteShareUrl(passObj.invite_token);
+      el("vgQrPassTitle").textContent = `${passObj.unit_name} · ${passObj.pass_kind_label}`;
+      el("vgQrHeroCode").textContent = passObj.pass_code || "----";
+      const qrImg = el("vgQrSvgImg");
+      if (qrImg) {
+        const qUrl = applyWsParam(new URL("/api/public/qr.svg", window.location.origin));
+        qUrl.searchParams.set("text", shareUrl);
+        qUrl.searchParams.set("size", "220");
+        qrImg.src = qUrl.toString();
+      }
+      el("vgQrPassModal")?.classList.remove("hidden");
+    };
+    const closeQrPassModal = () => el("vgQrPassModal")?.classList.add("hidden");
+    el("vgCloseQrPassBtn")?.addEventListener("click", closeQrPassModal);
+    el("vgQrPassBackdrop")?.addEventListener("click", closeQrPassModal);
+    el("vgShowCreatedQrBtn")?.addEventListener("click", () => openQrPassModal(activeCreatedPass));
+    el("vgGuestShowQrBtn")?.addEventListener("click", () => {
+      if (activeGuestPass) openQrPassModal(Object.assign({}, activeGuestPass, { invite_token: activeInviteToken }));
+    });
+
     el("vgCopyInviteWechatBtn")?.addEventListener("click", () => {
       if (!activeCreatedPass) return;
       const shareUrl = buildInviteShareUrl(activeCreatedPass.invite_token);
       const comm = (el("vgTitle")?.textContent || "本小区").split("·")[0].trim();
+      const titleStr = activeCreatedPass.pedestrian_only
+        ? `${comm} · ${activeCreatedPass.unit_name} 骑手寻楼卡`
+        : `${comm} · ${activeCreatedPass.unit_name} 来访通行码 ${activeCreatedPass.pass_code}`;
       const txt = activeCreatedPass.pedestrian_only
-        ? [
-            `【${comm} · 外卖/闪送骑手寻楼卡】`,
-            `🎯 送达单元：${activeCreatedPass.unit_name}（门岗口令 ${activeCreatedPass.pass_code} · ${activeCreatedPass.duration_label}）`,
-            `🗺️ 点开看进门左拐/右拐路线：${shareUrl}`,
-          ].join("\n")
-        : [
-            `【${comm} · 贵宾来访通行证】`,
-            `🏠 受访单元：${activeCreatedPass.unit_name}（${activeCreatedPass.duration_label}）`,
-            `🔢 门岗通行码：${activeCreatedPass.pass_code}（到岗亭报码或拍车牌即可放行）`,
-            `🚗 点开绑车牌、一键导航大门及查看单元门步行路线：${shareUrl}`,
-          ].join("\n");
-      copyToClipboard(txt, "✅ 已复制专属导引卡文案，可直接粘贴发送");
+        ? `【${comm} · 骑手寻楼卡】送达 ${activeCreatedPass.unit_name}（口令 ${activeCreatedPass.pass_code} · ${activeCreatedPass.duration_label}），点开看第一视角路线：`
+        : `【${comm} · 来访通行证】受访 ${activeCreatedPass.unit_name}，门岗通行码 ${activeCreatedPass.pass_code}，点开绑车牌与看院内导引：`;
+      shareOrCopyText(titleStr, txt, shareUrl, "已复制专属导引卡文案，可直接粘贴发送");
     });
 
     el("vgRevokeCreatedBtn")?.addEventListener("click", async () => {
@@ -4724,9 +5135,9 @@
 
     bindSiriVoicePill(
       el("vgHostVoiceFillBtn"),
-      "🎤 说话填单",
+      "说话填单",
       applySpokenHostInvite,
-      "请说出或输入来访信息（如：发个5栋外卖闪送码 / 明天鄂A88990来5栋探亲）："
+      "vgHostSpeechEditInput"
     );
 
     // Apple Maps Heading-Up + Smart Auto-Framing Sanitized Wayfinding Renderer
@@ -5143,22 +5554,43 @@
       if (mUrl) cleanTok = mUrl[1];
       if (!cleanTok) return;
       activeInviteToken = cleanTok;
+      const LS_INV_LKG = `cp_vg_invite_lkg_${cleanTok}`;
       if (isDedicatedShareLink) {
         state.visitToken = cleanTok;
         el("vgPreviewExitBar")?.classList.add("hidden");
       }
       const u = applyWsParam(new URL("/api/visitor/invite", window.location.origin));
       u.searchParams.set("invite_token", cleanTok);
-      const res = await fetch(u.toString());
-      const d = await res.json();
-      if (!res.ok || !d.ok) {
+      let d = null;
+      let resOk = false;
+      try {
+        const res = await fetchWithTimeout(u.toString(), {}, 4800);
+        d = await res.json();
+        resOk = Boolean(res.ok && d.ok);
+        if (resOk) {
+          try {
+            localStorage.setItem(LS_INV_LKG, JSON.stringify({ ts: Date.now(), payload: d }));
+          } catch (_) {}
+        }
+      } catch (_netErr) {
+        // 0-bar gate / underground basement offline fallback!
+        try {
+          const cachedInv = JSON.parse(localStorage.getItem(LS_INV_LKG) || "null");
+          if (cachedInv && cachedInv.payload && cachedInv.payload.pass) {
+            d = cachedInv.payload;
+            resOk = true;
+            showToast("弱网环境 · 已加载本机缓存通行码与寻楼图");
+          }
+        } catch (_) {}
+      }
+      if (!resOk || !d || !d.ok) {
         if (isDedicatedShareLink) {
           try {
             sessionStorage.removeItem(SS_LOCKED_VISIT);
           } catch (_) {}
           state.visitToken = "";
         }
-        showToast(d.error || "来访邀约链接无效或已过期");
+        showToast((d && d.error) || "来访邀约链接无效或已过期");
         return;
       }
       if (isDedicatedShareLink) {
@@ -5178,6 +5610,8 @@
       el("vgGuestPassCard")?.classList.remove("hidden");
 
       const isCourier = Boolean(p.pedestrian_only);
+      // Switch topbar & favicon SVG brand mark to match exact Visitor vs Courier role!
+      setBrandSceneLogo(isCourier ? "express-arrow-pin" : "vip-shield-pass");
       if (isDedicatedShareLink) {
         enforceSharedGuestIsolation(isCourier);
       }
@@ -5747,6 +6181,10 @@
     } catch (_err) {
       el("vgLiveDot")?.classList.add("is-offline");
     }
+    window.addEventListener("online", () => {
+      state.lastBriefEtag = "";
+      refreshBrief(false, true);
+    });
     setInterval(() => {
       if (!document.hidden && el("vgAuthBar").classList.contains("hidden")) {
         refreshBrief(false, true);

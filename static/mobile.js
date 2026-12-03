@@ -1437,9 +1437,9 @@
         halfArc -= seg;
       }
       myLbl -= 1.25 * invScale;
-      const walkText = `🚶 距单元门 ${walkObj.walk_meters}m`;
-      const pillW = Math.max(7.6, walkText.length * 1.15 + 1.8) * invScale;
-      const pillH = 2.0 * invScale;
+      const walkText = `${walkObj.walk_meters}m`;
+      const pillW = Math.max(5.2, walkText.length * 1.12 + 1.6) * invScale;
+      const pillH = 1.9 * invScale;
       html += `
         <g pointer-events="none">
           <polyline points="${wStr}" fill="none" stroke="rgba(13, 148, 136, 0.22)" stroke-width="${(
@@ -1501,9 +1501,18 @@
         dispName.length > 8 ? `${dispName.slice(0, 7)}…` : dispName;
       const isRecGrp = recGroupCode && grp.group_code === recGroupCode;
       const statusTxt = grp.is_bound ? `余${grp.effective_free}` : "待接入";
-      const chipTxt = `${isRecGrp ? "★ " : ""}${shortDisp} · ${statusTxt}`;
-      const bw = Math.max(7.2, chipTxt.length * 1.05 + 1.6) * invScale;
-      const bh = 1.92 * invScale;
+      const useCompactGrpChip =
+        typeof window !== "undefined" &&
+        window.innerWidth <= 767 &&
+        (state.zoom || 1) <= 1.32;
+      const chipTxt = useCompactGrpChip
+        ? `${isRecGrp ? "★ " : ""}${statusTxt}`
+        : `${isRecGrp ? "★ " : ""}${shortDisp} · ${statusTxt}`;
+      const bw = Math.max(
+        useCompactGrpChip ? 4.8 : 7.2,
+        chipTxt.length * 1.05 + 1.5
+      ) * invScale;
+      const bh = 1.88 * invScale;
 
       const candidates = [
         [baseCx, topY],
@@ -1770,27 +1779,27 @@
       els.tagFilterBar.innerHTML = "";
       return;
     }
-    const iconMap = {
-      ev_charging: "⚡",
-      rentable: "🤝",
-      private: "🔒",
-      large_friendly: "🚙",
-      accessible: "♿",
-      visitor: "访",
+    const shortLabelMap = {
+      ev_charging: "充电",
+      rentable: "招租",
+      private: "私享",
+      large_friendly: "宽体",
+      accessible: "无障碍",
+      visitor: "访客",
     };
     const totFree = Number(ov.total_effective_free || 0);
     let html = `<button type="button" class="m-tag-chip ${!state.tagFilter ? "is-active" : ""} ${totFree > 0 ? "has-free" : ""}" data-tag="">
-      <span>全部</span><em>余${totFree}</em>
+      <span>全部</span><em>${totFree}</em>
     </button>`;
     activeItems.forEach((it) => {
       const code = String(it.code || "");
-      const ic = iconMap[code] || it.short_badge || "#";
+      const cleanLbl = shortLabelMap[code] || String(it.label || code).replace(/^新能源/, "");
       const freeN = Number(it.effective_free || 0);
       const totN = Number(it.total_spots || 0);
       const isOn = state.tagFilter === code;
       html += `<button type="button" class="m-tag-chip ${isOn ? "is-active" : ""} ${freeN > 0 ? "has-free" : ""}" data-tag="${escapeHtml(code)}">
-        <span>${escapeHtml(ic)} ${escapeHtml(it.label || code)}</span>
-        <em>余${freeN}/${totN}</em>
+        <span>${escapeHtml(cleanLbl)}</span>
+        <em>${freeN}/${totN}</em>
       </button>`;
     });
     els.tagFilterBar.innerHTML = html;
@@ -1804,11 +1813,11 @@
 
     if (!rec.has_recommendation || !rec.primary) {
       els.guidanceCard.classList.add("is-full");
-      els.recBadgeTag.textContent = tagLbl ? `${tagLbl}暂满` : "车位暂满";
+      els.recBadgeTag.textContent = tagLbl ? `${tagLbl}满` : "暂满";
       els.recZoneName.textContent = tagLbl
-        ? `当前「${tagLbl}」净余 0/${rec.tag_total_spots || 0} 位`
-        : "小区地面公益车位暂满";
-      els.recFreePill.textContent = "净余 0";
+        ? `${tagLbl}空余 0/${rec.tag_total_spots || 0}`
+        : "地面车位暂满";
+      els.recFreePill.textContent = "余 0";
       els.recFreePill.hidden = true;
 
       let nearestWalkM = null;
@@ -1821,17 +1830,15 @@
         }
       }
       els.recWalkPill.textContent =
-        nearestWalkM != null ? `最近 ${nearestWalkM}m` : "周边临停";
+        nearestWalkM != null ? `${nearestWalkM}m` : "临停";
       els.recBackupText.textContent =
-        rec.voice_text || "当前暂无可用空位，请留意周边临停导引";
+        rec.voice_text || "当前暂无空位，请留意周边临停导引";
       if (els.btnRerouteFull) els.btnRerouteFull.hidden = true;
       if (els.inTransitPill) els.inTransitPill.hidden = true;
       if (els.freshnessPill) {
         els.freshnessPill.className = "cp-fresh-pill is-warn";
         els.freshnessPill.textContent =
-          state.excludedGroups.length > 0
-            ? "🟡 已跳过反馈区域 · 点选楼栋可重置"
-            : "🟡 全场实时巡检中";
+          state.excludedGroups.length > 0 ? "已跳过 · 点楼栋重置" : "实时巡检";
       }
       return;
     }
@@ -1846,12 +1853,12 @@
         : primary.walk_distance_m;
     const walkM = walkVal != null ? `${walkVal}m` : "--m";
 
-    els.recBadgeTag.textContent = tagLbl ? tagLbl : "首选推荐";
+    els.recBadgeTag.textContent = tagLbl ? tagLbl : "推荐";
     els.recZoneName.textContent =
       primary.broadcast_zone_name || primary.zone_name || primary.zone_id;
     els.recFreePill.hidden = false;
-    els.recFreePill.textContent = `净余 ${freeCnt} 位`;
-    els.recWalkPill.textContent = `步行 ${walkM}`;
+    els.recFreePill.textContent = `余 ${freeCnt}`;
+    els.recWalkPill.textContent = walkM;
 
     if (els.freshnessPill) {
       let ageSec = primary.freshest_seen_age_sec;
@@ -1863,16 +1870,16 @@
       }
       if (ageSec != null && ageSec <= 60) {
         els.freshnessPill.className = "cp-fresh-pill is-fresh";
-        els.freshnessPill.textContent = "🟢 刚刚视觉确认";
+        els.freshnessPill.textContent = "刚刚核验";
       } else if (ageSec != null && ageSec <= 300) {
         els.freshnessPill.className = "cp-fresh-pill is-fresh";
-        els.freshnessPill.textContent = `🟢 ${Math.max(1, Math.round(ageSec / 60))}分钟内视觉确认`;
+        els.freshnessPill.textContent = `${Math.max(1, Math.round(ageSec / 60))}分钟内`;
       } else if (ageSec != null) {
         els.freshnessPill.className = "cp-fresh-pill is-warn";
-        els.freshnessPill.textContent = `🟡 ${Math.round(ageSec / 60)}分钟前快照`;
+        els.freshnessPill.textContent = `${Math.round(ageSec / 60)}分钟前`;
       } else {
         els.freshnessPill.className = "cp-fresh-pill is-fresh";
-        els.freshnessPill.textContent = "🟢 实时态势在线";
+        els.freshnessPill.textContent = "实时在线";
       }
     }
 
@@ -1880,7 +1887,7 @@
       const aheadCnt = Number(primary.soft_locked || 0);
       els.inTransitPill.hidden = aheadCnt <= 0;
       if (aheadCnt > 0) {
-        els.inTransitPill.textContent = `🚗 前方 ${aheadCnt} 台车正前往`;
+        els.inTransitPill.textContent = `前方 ${aheadCnt} 车`;
       }
     }
 
@@ -1967,7 +1974,8 @@
       }
       const data = await resp.json();
       if (els.liveTagText) {
-        els.liveTagText.textContent = isOfflineSnap ? "⚠️ 离线快照" : "实时";
+        els.liveTagText.hidden = !isOfflineSnap;
+        els.liveTagText.textContent = isOfflineSnap ? "离线快照" : "";
       }
 
       if (data.workspace && data.workspace.preferred_voice_lang != null) {
@@ -2003,8 +2011,13 @@
       const totalEvSpots = Number(data.total_ev_spots || 0);
       const totalEvFree = Number(data.total_ev_free || 0);
       const totalRentable = Number(data.total_rentable_spots || 0);
+      const hasTagBarEv =
+        Array.isArray(data.tag_availability) &&
+        data.tag_availability.some(
+          (t) => t.code === "ev_charging" && Number(t.total_spots || 0) > 0
+        );
       if (els.btnEvModeToggle) {
-        const showEvBtn = totalEvSpots > 0 || state.vehicleType === "ev";
+        const showEvBtn = !hasTagBarEv && (totalEvSpots > 0 || state.vehicleType === "ev");
         els.btnEvModeToggle.hidden = !showEvBtn;
         const evOn = state.vehicleType === "ev";
         els.btnEvModeToggle.classList.toggle("is-active", evOn);
@@ -2482,8 +2495,9 @@
         if (!gc) return;
         state.userInteracted = true;
         els.btnRerouteFull.disabled = true;
-        const prevTxt = els.btnRerouteFull.textContent;
-        els.btnRerouteFull.textContent = "⏳ 正在切换备选…";
+        const lblSpan = els.btnRerouteFull.querySelector("span");
+        const prevTxt = lblSpan ? lblSpan.textContent : "换一处";
+        if (lblSpan) lblSpan.textContent = "切换中…";
         try {
           if (!state.excludedGroups.includes(gc)) {
             state.excludedGroups.push(gc);
@@ -2495,10 +2509,10 @@
             body: JSON.stringify({ group_code: gc, visitor_fp: adState.visitorFp }),
           }).catch(() => {});
           await fetchOverview({ forceSpeak: true });
-          showMapToast("✅ 已为您避开该排并切换备选车位");
+          showMapToast("已避开该排并切换备选车位");
         } finally {
           els.btnRerouteFull.disabled = false;
-          els.btnRerouteFull.textContent = prevTxt;
+          if (lblSpan) lblSpan.textContent = prevTxt;
         }
       });
     }
@@ -2785,10 +2799,15 @@
     adState.observer.observe(slotEl);
   }
 
-  function renderMobileAdSlot(data) {
+  function isMeaningfulOfferValue(val) {
+    const s = String(val == null ? "" : val).trim();
+    return Boolean(s && !/^0+(\.0+)?$/.test(s));
+  }
+
+  function renderMobileAdSlot(ov) {
     const slot = document.getElementById("mobileAdSlot");
     if (!slot) return;
-    const adsObj = data && data.ads;
+    const adsObj = ov && ov.ads;
     const items = adsObj && adsObj.enabled && Array.isArray(adsObj.items) ? adsObj.items : [];
     if (!items.length) {
       slot.hidden = true;
@@ -2800,14 +2819,15 @@
     adState.items = items;
     if (adState.activeIdx >= items.length) adState.activeIdx = 0;
     const cur = items[adState.activeIdx] || items[0];
-    const sig = `${items.map((i) => i.campaign_id).join(",")}|${adState.activeIdx}|${cur.layout}|${cur.title}`;
+    const compactMobile = typeof window !== "undefined" && window.innerWidth <= 767;
+    const sig = `${items.map((i) => i.campaign_id).join(",")}|${adState.activeIdx}|${cur.layout}|${cur.title}|${compactMobile ? "m" : "d"}`;
     slot.hidden = false;
     if (sig === adState.activeSig) return;
     adState.activeSig = sig;
 
     const accent = cur.accent_color || "#0071E3";
     const badgeStyle = `background:${escapeHtml(accent)}1A;color:${escapeHtml(accent)}`;
-    const offerPill = cur.offer_value
+    const offerPill = isMeaningfulOfferValue(cur.offer_value)
       ? `<span class="m-ad-offer-pill">${escapeHtml(cur.offer_value)}</span>`
       : "";
     const dotsHtml =
@@ -2820,16 +2840,19 @@
             .join("")}</span>`
         : "";
 
-    if (cur.layout === "capsule" && items.length === 1) {
+    if (compactMobile || (cur.layout === "capsule" && items.length === 1)) {
       slot.innerHTML = `
-        <button type="button" class="m-ad-capsule" data-open-ad="${escapeHtml(cur.campaign_id)}">
+        <div class="m-ad-capsule" data-open-ad="${escapeHtml(cur.campaign_id)}" role="button" tabindex="0">
           <span class="m-ad-cap-left">
-            <span class="m-ad-badge" style="${badgeStyle}">${escapeHtml(cur.badge_text || "业主礼遇")}</span>
+            <span class="m-ad-badge" style="${badgeStyle}">${escapeHtml(cur.badge_text || "礼遇")}</span>
             ${offerPill}
             <span class="m-ad-cap-title">${escapeHtml(cur.title)}</span>
           </span>
-          <span class="m-ad-cap-cta" style="color:${escapeHtml(accent)}">${escapeHtml(cur.cta_text || "查看")} ›</span>
-        </button>`;
+          <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+            ${dotsHtml}
+            <span class="m-ad-cap-cta" style="color:${escapeHtml(accent)}">${escapeHtml(cur.cta_text || "详情")} ›</span>
+          </span>
+        </div>`;
     } else {
       let mediaHtml = "";
       if (cur.layout === "video" && cur.video_url) {
@@ -2884,8 +2907,9 @@
     document.getElementById("mobAdSheetTitle").textContent = ad.title || "";
     const offerEl = document.getElementById("mobAdSheetOffer");
     if (offerEl) {
-      offerEl.hidden = !ad.offer_value;
-      offerEl.textContent = ad.offer_value || "";
+      const validOffer = isMeaningfulOfferValue(ad.offer_value);
+      offerEl.hidden = !validOffer;
+      offerEl.textContent = validOffer ? ad.offer_value : "";
     }
     document.getElementById("mobAdSheetSub").textContent = ad.subtitle || ad.terms_note || "";
 

@@ -9619,8 +9619,10 @@ class CommunityParkingSystemTests(unittest.TestCase):
 
             self.assertIn("推荐车位已满 · 换下一处", v_html)
             self.assertIn("推荐车位已满 · 换下一处", m_html)
-            self.assertIn("🚘 语音伴航", m_html)
-            self.assertIn("🗺️ 全屏大图", v_html)
+            self.assertIn("mobOpenVoicePortalLink", m_html)
+            self.assertIn("vgOpenMobileMapLink", v_html)
+            self.assertIn("cp-util-capsule", m_html)
+            self.assertIn("cp-util-capsule", v_html)
             self.assertIn("vgAutoInspectBoard", v_html)
             self.assertIn("vgGuardAlbumFileInput", v_html)
             self.assertIn("simScaleBox", i_html)
@@ -9913,6 +9915,211 @@ class CommunityParkingSystemTests(unittest.TestCase):
             for s in (adm_srv, mob_srv, voice_srv):
                 s.shutdown()
                 s.server_close()
+
+    def test_prod_council_round7_smart_wayfinding_framing_field_calibrator_rbac_and_idw_solver(self) -> None:
+        """Round-7 permanent regression gates: Platform Field Calibrator RBAC, IDW GPS solver & Smart Route Framing."""
+        from app.security_shield import auth_shield
+
+        auth_shield.reset_all()
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace("default", {"admin_token": "plat_adm_777", "patrol_token": "guard_only_111"})
+
+        adm_srv = create_http_server("127.0.0.1", 0, ctx)
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        v_port = voice_srv.server_address[1]
+        a_port = adm_srv.server_address[1]
+
+        try:
+            spots_before = len(ctx.db.list_spots())
+            units_before = len(ctx.db.list_units())
+
+            # 1) Guard `patrol_token` CANNOT mint field-survey token or access `/api/field-survey/state` (`401`)
+            req_guard_forbid = urllib.request.Request(
+                f"http://127.0.0.1:{v_port}/api/field-survey/create-token",
+                data=json.dumps({"valid_hours": 24}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Parking-Token": "guard_only_111"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_unauth:
+                urllib.request.urlopen(req_guard_forbid, timeout=5)
+            self.assertEqual(cm_unauth.exception.code, 401)
+
+            # 2) Platform Admin (`admin_token`) mints 24h `survey_token` (`fs_...`), `/field-calibrate` renders 200
+            req_mint = urllib.request.Request(
+                f"http://127.0.0.1:{a_port}/api/field-survey/create-token",
+                data=json.dumps({"label": "万科锦程现场踩点", "valid_hours": 24}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Workspace-Admin-Token": "plat_adm_777"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_mint, timeout=5) as rm:
+                fs_obj = json.loads(rm.read().decode("utf-8"))["survey"]
+            stok = fs_obj["survey_token"]
+            self.assertTrue(stok.startswith("fs_"))
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{v_port}/field-calibrate?survey={stok}", timeout=5) as r_fc:
+                fc_html = r_fc.read().decode("utf-8")
+            self.assertIn("现场大门与单元门校准台", fc_html)
+            self.assertIn("fcSampleGpsBtn", fc_html)
+
+            # 3) Field calibration updates gates + `6-1` door (with non-linear drawing distortion) & preserves all spots/units
+            for cal_payload in (
+                {"node_kind": "gate", "node_id": "south", "lat": 30.580000, "lon": 114.300000},
+                {"node_kind": "gate", "node_id": "east", "lat": 30.580500, "lon": 114.301200},
+                {"node_kind": "unit", "node_id": "6-1", "map_x": 74.0, "map_y": 29.5, "lat": 30.580920, "lon": 114.300150},
+            ):
+                req_c = urllib.request.Request(
+                    f"http://127.0.0.1:{v_port}/api/field-survey/calibrate-node?survey_token={stok}",
+                    data=json.dumps(cal_payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_c, timeout=5) as rc:
+                    self.assertTrue(json.loads(rc.read().decode("utf-8"))["ok"])
+
+            self.assertEqual(len(ctx.db.list_spots()), spots_before)
+            self.assertEqual(len(ctx.db.list_units()), units_before)
+
+            # 4) IDW Local Residual Correction snaps exact `6-1` GPS right onto `6号楼` despite non-linear scale!
+            vp6 = ctx.visitor_passes.create_pass(unit_id="6-1", unit_name="6号楼1单元", pass_kind="courier", duration_key="45m")
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{v_port}/api/visitor/wayfinding?invite_token={vp6['invite_token']}&user_lat=30.580920&user_lon=114.300150&accuracy_m=6",
+                timeout=5,
+            ) as r_wf6:
+                wf6 = json.loads(r_wf6.read().decode("utf-8"))
+            self.assertTrue(wf6["ok"])
+            self.assertEqual(wf6["gps_location"]["landmark_label"], "靠近6号楼")
+            self.assertIn("turn_points", wf6)
+
+            # 5) Revoking `survey_id` blocks any further field writes (`403`)
+            req_rev = urllib.request.Request(
+                f"http://127.0.0.1:{a_port}/api/field-survey/revoke-token",
+                data=json.dumps({"survey_id": fs_obj["survey_id"]}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Workspace-Admin-Token": "plat_adm_777"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_rev, timeout=5) as rrv:
+                self.assertTrue(json.loads(rrv.read().decode("utf-8"))["ok"])
+
+            with self.assertRaises(urllib.error.HTTPError) as cm_rev:
+                urllib.request.urlopen(f"http://127.0.0.1:{v_port}/api/field-survey/state?survey_token={stok}", timeout=5)
+            self.assertEqual(cm_rev.exception.code, 403)
+
+            # 6) Smart Auto-Framing & Apple Maps Wayfinding UI checks
+            root_dir = Path(__file__).resolve().parents[1]
+            v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+            v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+            i_html = (root_dir / "static" / "index.html").read_text(encoding="utf-8")
+            self.assertIn("vgWfOrientBtn", v_html)
+            self.assertIn("vgWfExpandBtn", v_html)
+            self.assertIn("computeSmartWayfindingViewBox", v_js)
+            self.assertIn("btnOpenFieldCalibrator", i_html)
+            self.assertIn("btnGenFieldSurveyLink", i_html)
+        finally:
+            reg.update_workspace("default", {"clear_admin_token": True, "clear_patrol_token": True})
+            auth_shield.reset_all()
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
+    def test_prod_council_round8_public_domain_url_pairing_simulator_and_mobile_minimalism(self) -> None:
+        """Round-8 regression gates: public domain sibling pairing over stale loopback config, simulator URL bar, and Apple HIG mobile minimalism."""
+        from app.config import config_manager
+        from app.voice_gateway import (
+            _infer_paired_mobile_url,
+            _resolve_effective_voice_base_url,
+            create_voice_http_server,
+        )
+        from app.security_shield import auth_shield
+
+        auth_shield.reset_all()
+        ctx = ParkingAppContext(self.db)
+        orig_vg = dict(config_manager.get().get("voice_gateway", {}))
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        v_port = voice_srv.server_address[1]
+        threading.Thread(target=voice_srv.serve_forever, daemon=True).start()
+
+        try:
+            # Simulate exact cloud production drift: stale `http://127.0.0.1:18790` saved in runtime config
+            config_manager.update(
+                {
+                    "voice_gateway": {
+                        **orig_vg,
+                        "public_mobile_url": "http://127.0.0.1:18790",
+                        "public_voice_url": "",
+                        "access_token": "",
+                    }
+                }
+            )
+
+            # 1) Pure helper verification for voice.*, admin.*, and local loopback
+            self.assertEqual(
+                _infer_paired_mobile_url("https://voice.listingworker.com", "http://127.0.0.1:18790"),
+                "https://parking.listingworker.com",
+            )
+            self.assertEqual(
+                _infer_paired_mobile_url("https://admin.listingworker.com", "http://127.0.0.1:18790"),
+                "https://parking.listingworker.com",
+            )
+            self.assertEqual(
+                _resolve_effective_voice_base_url("https://voice.listingworker.com", "http://127.0.0.1:18791"),
+                "https://voice.listingworker.com",
+            )
+            # Localhost requests still honor local loopback ports
+            self.assertEqual(
+                _infer_paired_mobile_url("http://127.0.0.1:18791", "http://127.0.0.1:18790"),
+                "http://127.0.0.1:18790",
+            )
+
+            # 2) Live HTTP simulation with Cloudflare Tunnel headers (`Host: voice.listingworker.com` + `CF-Visitor`)
+            cf_headers = {
+                "Host": "voice.listingworker.com",
+                "CF-Visitor": '{"scheme":"https"}',
+            }
+            req_st = urllib.request.Request(f"http://127.0.0.1:{v_port}/api/voice/status", headers=cf_headers)
+            with urllib.request.urlopen(req_st, timeout=5) as rst:
+                st_body = json.loads(rst.read().decode("utf-8"))
+            self.assertEqual(st_body["public_mobile_url"], "https://parking.listingworker.com")
+            self.assertEqual(st_body["public_voice_url"], "https://voice.listingworker.com")
+
+            req_br = urllib.request.Request(f"http://127.0.0.1:{v_port}/api/voice/brief?unit=8-1", headers=cf_headers)
+            with urllib.request.urlopen(req_br, timeout=5) as rbr:
+                br_body = json.loads(rbr.read().decode("utf-8"))
+            self.assertEqual(br_body["public_mobile_url"], "https://parking.listingworker.com")
+
+            # 3) Static UI / CSS / JS anti-regression assertions across all 3 surfaces
+            root_dir = Path(__file__).resolve().parents[1]
+            tokens_css = (root_dir / "static" / "tokens.css").read_text(encoding="utf-8")
+            m_html = (root_dir / "static" / "mobile.html").read_text(encoding="utf-8")
+            m_js = (root_dir / "static" / "mobile.js").read_text(encoding="utf-8")
+            v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+            v_css = (root_dir / "static" / "voice.css").read_text(encoding="utf-8")
+            v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+            i_html = (root_dir / "static" / "index.html").read_text(encoding="utf-8")
+            a_js = (root_dir / "static" / "app.js").read_text(encoding="utf-8")
+
+            self.assertIn("[hidden] {\n  display: none !important;\n}", tokens_css)
+            self.assertIn("max(16px,", tokens_css)
+            self.assertIn("isMeaningfulOfferValue", m_js)
+            self.assertIn("!hasTagBarEv", m_js)
+            self.assertIn("isMeaningfulVoiceOffer", v_js)
+            self.assertIn("resolveMobileViewerUrl", v_js)
+            self.assertIn("isPrivateOrLoopbackHost", v_js)
+            self.assertIn("resolvePairedServiceOrigin", a_js)
+            self.assertIn("simCurrentUrlCode", i_html)
+            self.assertIn("simOpenExternalLink", i_html)
+            self.assertIn("position: fixed;", v_css)
+            self.assertIn("vgToggleManualSpeechBtn", v_html)
+            self.assertIn("cp-util-capsule", m_html)
+            self.assertIn("cp-util-capsule", v_html)
+        finally:
+            config_manager.update({"voice_gateway": orig_vg})
+            auth_shield.reset_all()
+            voice_srv.shutdown()
+            voice_srv.server_close()
 
 
 if __name__ == "__main__":

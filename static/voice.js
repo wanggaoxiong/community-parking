@@ -231,15 +231,46 @@
     return urlObj;
   }
 
+  function isPrivateOrLoopbackHost(hostname) {
+    const h = String(hostname || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+    if (!h) return true;
+    if (h === "localhost" || h === "0.0.0.0" || h === "::1" || h.endsWith(".local") || h.endsWith(".localhost")) {
+      return true;
+    }
+    if (/^127\.\d+\.\d+\.\d+$/.test(h) || /^10\.\d+\.\d+\.\d+$/.test(h) || /^192\.168\.\d+\.\d+$/.test(h)) {
+      return true;
+    }
+    if (/^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(h) || /^169\.254\.\d+\.\d+$/.test(h)) {
+      return true;
+    }
+    return false;
+  }
+
   function resolveMobileViewerUrl(configuredUrl) {
+    const locHost = window.location.hostname || "127.0.0.1";
+    const locProto = window.location.protocol || "http:";
+    const locPort = window.location.port || "";
+    const curIsPublic = !isPrivateOrLoopbackHost(locHost);
     if (configuredUrl && configuredUrl.trim()) {
-      return configuredUrl.trim();
+      const raw = configuredUrl.trim().replace(/\/+$/, "");
+      try {
+        const u = new URL(raw, window.location.origin);
+        if (!(curIsPublic && isPrivateOrLoopbackHost(u.hostname))) {
+          if (locProto === "https:" && u.protocol === "http:" && !isPrivateOrLoopbackHost(u.hostname)) {
+            u.protocol = "https:";
+          }
+          return u.toString().replace(/\/+$/, "");
+        }
+      } catch (_) {
+        if (!curIsPublic) return raw;
+      }
     }
-    const host = window.location.hostname || "127.0.0.1";
-    if (/^voice\./i.test(host) && host.length > 6) {
-      return `${window.location.protocol}//parking.${host.slice(6)}`;
+    const subMatch = locHost.match(/^(?:voice|admin|console|manage|ops)\.(.+)$/i);
+    if (subMatch && subMatch[1]) {
+      const pSuffix = locPort && !["80", "443"].includes(locPort) ? `:${locPort}` : "";
+      return `${locProto}//parking.${subMatch[1]}${pSuffix}`;
     }
-    return `${window.location.protocol}//${host}:18790`;
+    return `${locProto}//${locHost}:18790`;
   }
 
   function sanitizeShortcutName(raw) {
@@ -836,7 +867,9 @@
     const btn = el("vgSpeakBriefBtn");
     if (!btn) return;
     btn.classList.toggle("is-speaking", state.speaking);
-    btn.textContent = state.speaking ? "⏹ 停止" : "🔊 播报";
+    const lbl = el("vgSpeakBriefLabel") || btn.querySelector("span");
+    if (lbl) lbl.textContent = state.speaking ? "停止" : "播报";
+    else btn.textContent = state.speaking ? "停止" : "播报";
   }
 
   function syncRepeatButtonsUI() {
@@ -901,7 +934,7 @@
     const svg = el("vgMapSvg");
     const stage = el("vgMapStage");
     if (!svg) return;
-    const z = Math.max(1, Math.min(4.5, Number(state.mapZoom || 1)));
+    const z = Math.max(0.55, Math.min(4.5, Number(state.mapZoom || 1)));
     const vw = state.mapWorldW / z;
     const vh = state.mapWorldH / z;
     if (z < 0.999) {
@@ -917,6 +950,7 @@
       "viewBox",
       `${state.mapPanX.toFixed(2)} ${state.mapPanY.toFixed(2)} ${vw.toFixed(2)} ${vh.toFixed(2)}`
     );
+    el("vgZoomResetBtn")?.classList.toggle("hidden", Math.abs(z - 1.0) <= 0.02);
     // At <=1x zoom, let single-finger vertical swipes natively scroll the page (`pan-y pinch-zoom`)!
     const ta = z > 1.01 ? "none" : "pan-y pinch-zoom";
     svg.style.touchAction = ta;
@@ -1257,9 +1291,9 @@
       const wStr = wPts.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(" ");
       let mxLbl = (wPts[0][0] + wPts[wPts.length - 1][0]) / 2;
       let myLbl = (wPts[0][1] + wPts[wPts.length - 1][1]) / 2 - 1.25 * invScale;
-      const walkText = `🚶 距单元门 ${walkObj.walk_meters}m`;
-      const pillW = Math.max(7.6, walkText.length * 1.15 + 1.8) * invScale;
-      const pillH = 2.0 * invScale;
+      const walkText = `${walkObj.walk_meters}m`;
+      const pillW = Math.max(5.2, walkText.length * 1.12 + 1.6) * invScale;
+      const pillH = 1.9 * invScale;
       html += `<g pointer-events="none">
         <polyline points="${wStr}" fill="none" stroke="rgba(13, 148, 136, 0.22)" stroke-width="${(1.45 * invScale).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>
         <polyline points="${wStr}" fill="none" stroke="#0D9488" stroke-width="${(0.52 * invScale).toFixed(2)}" stroke-dasharray="${(0.95 * invScale).toFixed(2)},${(0.65 * invScale).toFixed(2)}" class="active-walk-route" stroke-linecap="round" stroke-linejoin="round"/>
@@ -1288,9 +1322,16 @@
       const dispName = grp.group_name || grp.group_code;
       const shortDisp = dispName.length > 8 ? `${dispName.slice(0, 7)}…` : dispName;
       const isRecGrp = recGroupCode && grp.group_code === recGroupCode;
-      const chipTxt = `${isRecGrp ? "★ " : ""}${shortDisp} · ${grp.is_bound ? `余${grp.effective_free}` : "待接入"}`;
-      const bw = Math.max(7.2, chipTxt.length * 1.05 + 1.6) * invScale;
-      const bh = 1.92 * invScale;
+      const statusTxt = grp.is_bound ? `余${grp.effective_free}` : "待接入";
+      const useCompactGrpChip =
+        typeof window !== "undefined" &&
+        window.innerWidth <= 767 &&
+        (state.mapZoom || 1) <= 1.32;
+      const chipTxt = useCompactGrpChip
+        ? `${isRecGrp ? "★ " : ""}${statusTxt}`
+        : `${isRecGrp ? "★ " : ""}${shortDisp} · ${statusTxt}`;
+      const bw = Math.max(useCompactGrpChip ? 4.8 : 7.2, chipTxt.length * 1.05 + 1.5) * invScale;
+      const bh = 1.88 * invScale;
       let gcx = baseCx;
       let minGY = topY;
       for (const [cxCand, cyCand] of [[baseCx, topY], [baseCx, topY - 2.15 * invScale], [baseCx, botY]]) {
@@ -1362,27 +1403,27 @@
       bar.innerHTML = "";
       return;
     }
-    const iconMap = {
-      ev_charging: "⚡",
-      rentable: "🤝",
-      private: "🔒",
-      large_friendly: "🚙",
-      accessible: "♿",
-      visitor: "访",
+    const shortLabelMap = {
+      ev_charging: "充电",
+      rentable: "招租",
+      private: "私享",
+      large_friendly: "宽体",
+      accessible: "无障碍",
+      visitor: "访客",
     };
     let html = `<button type="button" class="vg-tag-pill ${!state.tagFilter ? "is-active" : ""} ${Number(totalFreeAll || 0) > 0 ? "has-free" : ""}" data-tag="">
-      <span>全部车位</span>
-      <em>余${Number(totalFreeAll || 0)}</em>
+      <span>全部</span>
+      <em>${Number(totalFreeAll || 0)}</em>
     </button>`;
     activeItems.forEach((item) => {
       const code = String(item.code || "");
-      const ic = iconMap[code] || item.short_badge || "#";
+      const cleanLbl = shortLabelMap[code] || String(item.label || code).replace(/^新能源/, "");
       const freeN = Number(item.effective_free || 0);
       const totN = Number(item.total_spots || 0);
       const isOn = state.tagFilter === code;
       html += `<button type="button" class="vg-tag-pill ${isOn ? "is-active" : ""} ${freeN > 0 ? "has-free" : ""}" data-tag="${escapeSvgHtml(code)}">
-        <span>${escapeSvgHtml(ic)} ${escapeSvgHtml(item.label || code)}</span>
-        <em>余${freeN}/${totN}</em>
+        <span>${escapeSvgHtml(cleanLbl)}</span>
+        <em>${freeN}/${totN}</em>
       </button>`;
     });
     bar.innerHTML = html;
@@ -1929,32 +1970,32 @@
         recTag.textContent = data.tag_label ? `${data.tag_label}` : "推荐";
         recTag.classList.remove("is-empty");
         el("vgBriefSummary").textContent =
-          `${data.primary_zone.zone_name}（余 ${data.primary_zone.effective_free} 位）`;
-        el("vgBriefWalk").textContent = `🚶 ${Math.round(data.primary_zone.distance_m)}m`;
+          `${data.primary_zone.zone_name} · 余${data.primary_zone.effective_free}`;
+        el("vgBriefWalk").textContent = `${Math.round(data.primary_zone.distance_m)}m`;
         if (transitEl) {
           transitEl.classList.toggle("hidden", aheadCnt <= 0);
-          if (aheadCnt > 0) transitEl.textContent = `🚗 前方 ${aheadCnt} 台车正前往`;
+          if (aheadCnt > 0) transitEl.textContent = `前方 ${aheadCnt} 车`;
         }
         if (rerouteBtn) {
-          rerouteBtn.style.display = "inline-flex";
+          rerouteBtn.hidden = false;
           rerouteBtn.dataset.groupCode = data.primary_zone.group_code || data.primary_zone.zone_id || "";
         }
         if (freshEl) {
           freshEl.className = "cp-fresh-pill is-fresh";
-          freshEl.textContent = "🟢 实时视觉核验";
+          freshEl.textContent = "实时核验";
         }
       } else {
         if (transitEl) transitEl.classList.add("hidden");
-        recTag.textContent = data.tag_label ? `${data.tag_label}已满` : "已满";
+        recTag.textContent = data.tag_label ? `${data.tag_label}满` : "暂满";
         recTag.classList.add("is-empty");
         el("vgBriefSummary").textContent = data.tag_label
-          ? `当前「${data.tag_label}」车位净余 0/${data.tag_total_spots || 0} 位`
-          : "院内车位已停满，请往周边车场";
+          ? `${data.tag_label}空余 0/${data.tag_total_spots || 0}`
+          : "地面车位暂满";
         el("vgBriefWalk").textContent = data.unit_name || "";
-        if (rerouteBtn) rerouteBtn.style.display = "none";
+        if (rerouteBtn) rerouteBtn.hidden = true;
         if (freshEl) {
           freshEl.className = "cp-fresh-pill is-warn";
-          freshEl.textContent = "🟡 全场巡检中";
+          freshEl.textContent = "实时巡检";
         }
       }
 
@@ -2810,16 +2851,17 @@
         const gc = rerouteBtn.dataset.groupCode || "";
         if (!gc) return;
         rerouteBtn.disabled = true;
-        const orig = rerouteBtn.textContent;
-        rerouteBtn.textContent = "⏳ 切换中…";
+        const lblSpan = rerouteBtn.querySelector("span");
+        const orig = lblSpan ? lblSpan.textContent : rerouteBtn.textContent;
+        if (lblSpan) lblSpan.textContent = "切换中…";
         try {
           if (!Array.isArray(state.excludedGroups)) state.excludedGroups = [];
           if (!state.excludedGroups.includes(gc)) state.excludedGroups.push(gc);
           await refreshBrief(true);
-          showToast("✅ 已为您切换备选推荐车位");
+          showToast("已切换备选推荐车位");
         } finally {
           rerouteBtn.disabled = false;
-          rerouteBtn.textContent = orig;
+          if (lblSpan) lblSpan.textContent = orig;
         }
       });
     }
@@ -3363,6 +3405,11 @@
     }, 1000);
   }
 
+  function isMeaningfulVoiceOffer(val) {
+    const s = String(val == null ? "" : val).trim();
+    return Boolean(s && !/^0+(\.0+)?$/.test(s));
+  }
+
   function renderVoiceAdSurfaces(ads) {
     const capEl = el("vgLiveAdCapsule");
     const showEl = el("vgLifeShowcaseCard");
@@ -3380,8 +3427,8 @@
         const accent = liveCap.accent_color || "#0071e3";
         capEl.innerHTML = `
           <div style="display:flex;align-items:center;gap:6px;min-width:0;">
-            <span class="vg-ad-badge" style="background:${escHtmlAd(accent)}1A;color:${escHtmlAd(accent)}">${escHtmlAd(liveCap.badge_text || "车主礼遇")}</span>
-            ${liveCap.offer_value ? `<span class="vg-ad-offer">${escHtmlAd(liveCap.offer_value)}</span>` : ""}
+            <span class="vg-ad-badge" style="background:${escHtmlAd(accent)}1A;color:${escHtmlAd(accent)}">${escHtmlAd(liveCap.badge_text || "礼遇")}</span>
+            ${isMeaningfulVoiceOffer(liveCap.offer_value) ? `<span class="vg-ad-offer">${escHtmlAd(liveCap.offer_value)}</span>` : ""}
             <span style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtmlAd(liveCap.title)}</span>
           </div>
           <span style="font-size:12px;font-weight:700;color:${escHtmlAd(accent)};flex-shrink:0;">${escHtmlAd(liveCap.cta_text || "详情")} ›</span>`;
@@ -3415,7 +3462,7 @@
               ${mediaHtml}
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <span class="vg-ad-badge" style="background:${escHtmlAd(accent)}1A;color:${escHtmlAd(accent)}">${escHtmlAd(it.badge_text || it.category_label)}</span>
-                ${it.offer_value ? `<span class="vg-ad-offer">${escHtmlAd(it.offer_value)}</span>` : ""}
+                ${isMeaningfulVoiceOffer(it.offer_value) ? `<span class="vg-ad-offer">${escHtmlAd(it.offer_value)}</span>` : ""}
                 ${it.distance_hint ? `<span style="font-size:11px;color:#6e6e73;margin-left:auto;">${escHtmlAd(it.distance_hint)}</span>` : ""}
               </div>
               <strong style="font-size:13.5px;line-height:1.35;">${escHtmlAd(it.title)}</strong>
@@ -3455,7 +3502,7 @@
       <div style="min-width:0;">
         <div style="display:flex;align-items:center;gap:6px;">
           <span class="vg-ad-badge" style="background:${escHtmlAd(accent)}1A;color:${escHtmlAd(accent)}">${escHtmlAd(ad.badge_text || "关联合作服务")}</span>
-          ${ad.offer_value ? `<span class="vg-ad-offer">${escHtmlAd(ad.offer_value)}</span>` : ""}
+          ${isMeaningfulVoiceOffer(ad.offer_value) ? `<span class="vg-ad-offer">${escHtmlAd(ad.offer_value)}</span>` : ""}
         </div>
         <div style="font-size:13px;font-weight:700;margin-top:4px;">${escHtmlAd(ad.title)}</div>
         <div style="font-size:11.5px;color:#6e6e73;">${escHtmlAd(ad.distance_hint || ad.advertiser_name || "")}</div>
@@ -3510,8 +3557,9 @@
       (ad.advertiser_name || "社区合作商户") + (ad.distance_hint ? ` · ${ad.distance_hint}` : "");
     el("vgAdModalTitle").textContent = ad.title || "";
     const offerEl = el("vgAdModalOffer");
-    offerEl.textContent = ad.offer_value || "";
-    offerEl.classList.toggle("hidden", !ad.offer_value);
+    const validOffer = isMeaningfulVoiceOffer(ad.offer_value);
+    offerEl.textContent = validOffer ? ad.offer_value : "";
+    offerEl.classList.toggle("hidden", !validOffer);
     el("vgAdModalSub").textContent = ad.subtitle || ad.terms_note || "";
 
     const body = el("vgAdModalBody");
@@ -4277,9 +4325,17 @@
       inp.focus();
     });
 
+    el("vgToggleManualSpeechBtn")?.addEventListener("click", () => {
+      const editRow = el("vgHostSpeechEditRow");
+      if (!editRow) return;
+      const isHidden = editRow.classList.toggle("hidden");
+      if (!isHidden) el("vgHostSpeechEditInput")?.focus();
+    });
+
     const applySpokenHostInvite = async (rawText) => {
       const clean = String(rawText || "").trim();
       if (!clean) return;
+      el("vgHostSpeechEditRow")?.classList.remove("hidden");
       const editInp = el("vgHostSpeechEditInput");
       if (editInp) editInp.value = clean;
       const u = applyWsParam(new URL("/api/visitor/parse-speech", window.location.origin));
@@ -4344,8 +4400,78 @@
       "请说出或输入来访信息（如：发个5栋外卖闪送码 / 明天鄂A88990来5栋探亲）："
     );
 
-    // Apple Maps Heading-Up Sanitized Wayfinding Renderer + 0ms Tap-to-Relocate
+    // Apple Maps Heading-Up + Smart Auto-Framing Sanitized Wayfinding Renderer
     let lastWfData = null;
+    let wfHeadingUp = true;
+    let wfExpanded = false;
+
+    const computeSmartWayfindingViewBox = (wf, ww, wh, rotDeg, useHeadingUp) => {
+      const px = (v) => (Number(v || 0) / 100) * ww;
+      const py = (v) => (Number(v || 0) / 100) * wh;
+      const cx = ww / 2;
+      const cy = wh / 2;
+      const rad = ((useHeadingUp ? rotDeg : 0) * Math.PI) / 180.0;
+      const cosA = Math.cos(rad);
+      const sinA = Math.sin(rad);
+      const rotPt = (x, y) => [
+        cx + (x - cx) * cosA - (y - cy) * sinA,
+        cy + (x - cx) * sinA + (y - cy) * cosA,
+      ];
+
+      if (!useHeadingUp) {
+        return { vb: `0 0 ${ww.toFixed(2)} ${wh.toFixed(2)}`, invScale: 0.92 };
+      }
+
+      const routeSvg = (wf.path_points || []).map(([x, y]) => [px(x), py(y)]);
+      const focusRaw = [
+        [px(wf.origin.x), py(wf.origin.y)],
+        [px(wf.target.door_x), py(wf.target.door_y)],
+        ...routeSvg,
+      ];
+      // Include neighboring buildings along the route corridor as visual landmarks
+      (wf.buildings || []).forEach((b) => {
+        const bx = px(b.map_x);
+        const by = py(b.map_y);
+        if (b.is_target) {
+          focusRaw.push([bx, by]);
+          return;
+        }
+        const nearRoute = routeSvg.some(([rx, ry]) => Math.hypot(bx - rx, by - ry) <= 30.0);
+        if (nearRoute) focusRaw.push([bx, by]);
+      });
+
+      let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+      focusRaw.forEach(([x, y]) => {
+        const [rx, ry] = rotPt(x, y);
+        if (rx < minX) minX = rx;
+        if (ry < minY) minY = ry;
+        if (rx > maxX) maxX = rx;
+        if (ry > maxY) maxY = ry;
+      });
+
+      // Add extra headroom above target & below origin so callout badges never clip!
+      let spanX = Math.max(44, (maxX - minX) * 1.34 + 14);
+      let spanY = Math.max(36, (maxY - minY) * 1.38 + 16);
+      const stageEl = el("vgWfStageBox");
+      const stageAspect =
+        stageEl && stageEl.clientWidth > 40 && stageEl.clientHeight > 40
+          ? stageEl.clientWidth / stageEl.clientHeight
+          : 1.85;
+      if (spanX / spanY < stageAspect) {
+        spanX = spanY * stageAspect;
+      } else {
+        spanY = spanX / stageAspect;
+      }
+      const midX = (minX + maxX) / 2;
+      const midY = (minY + maxY) / 2;
+      const scaleRatio = Math.max(spanX / ww, spanY / wh);
+      const invScale = Math.max(0.54, Math.min(1.0, scaleRatio * 1.08));
+      return {
+        vb: `${(midX - spanX / 2).toFixed(2)} ${(midY - spanY / 2).toFixed(2)} ${spanX.toFixed(2)} ${spanY.toFixed(2)}`,
+        invScale,
+      };
+    };
+
     const renderWayfindingCard = (wf) => {
       if (!wf || !wf.ok) return;
       lastWfData = wf;
@@ -4360,68 +4486,151 @@
       const wh = Number(wf.world_h || 100);
       const px = (v) => +((Number(v || 0) / 100) * ww).toFixed(2);
       const py = (v) => +((Number(v || 0) / 100) * wh).toFixed(2);
-      svg.setAttribute("viewBox", `0 0 ${ww.toFixed(2)} ${wh.toFixed(2)}`);
 
-      const rot = Number(wf.heading_deg || 0);
+      const rot = wfHeadingUp ? Number(wf.heading_deg || 0) : 0;
+      const { vb, invScale } = computeSmartWayfindingViewBox(wf, ww, wh, Number(wf.heading_deg || 0), wfHeadingUp);
+      svg.setAttribute("viewBox", vb);
+
       const cx = (ww / 2).toFixed(2);
       const cy = (wh / 2).toFixed(2);
       const unrot = (-rot).toFixed(1);
 
       let gBody = "";
+      // 1. Subtle courtyard lawns
+      (wf.greens || []).forEach((gr) => {
+        gBody += `<rect x="${px(gr.x)}" y="${py(gr.y)}" width="${px(gr.w)}" height="${py(gr.h)}" rx="2.0" fill="rgba(52, 199, 89, 0.08)"/>`;
+      });
+
+      // 2. Apple Maps 3-layer cased vehicular roads
       (wf.roads || []).forEach((r) => {
         const pts = (r.points || []).map(([x, y]) => `${px(x)},${py(y)}`).join(" ");
         if (pts) {
-          gBody += `<polyline points="${pts}" fill="none" stroke="#cbd5e1" stroke-width="${(r.width || 4.4).toFixed(1)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+          const rw = Math.max(2.2, Number(r.width || 4.2));
+          gBody += `<polyline points="${pts}" fill="none" stroke="rgba(30, 41, 59, 0.18)" stroke-width="${(rw + 0.55).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+          gBody += `<polyline points="${pts}" fill="none" stroke="#e2e8f0" stroke-width="${rw.toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>`;
         }
       });
+
+      // 3. Delicate contrast-haloed courtyard walkways (no ugly heavy dashes!)
       (wf.walkways || []).forEach((w) => {
         const pts = (w.points || []).map(([x, y]) => `${px(x)},${py(y)}`).join(" ");
         if (pts) {
-          gBody += `<polyline points="${pts}" fill="none" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="1.8,1.8" stroke-linecap="round"/>`;
+          gBody += `<polyline points="${pts}" fill="none" stroke="rgba(255, 255, 255, 0.85)" stroke-width="${(1.3 * invScale).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+          gBody += `<polyline points="${pts}" fill="none" stroke="#0d9488" stroke-width="${(0.75 * invScale).toFixed(2)}" stroke-dasharray="${(0.8 * invScale).toFixed(2)},${(1.4 * invScale).toFixed(2)}" stroke-linecap="round"/>`;
         }
       });
-      (wf.buildings || []).forEach((b) => {
-        const bx = px(b.map_x) - px(b.map_w) / 2;
-        const by = py(b.map_y) - py(b.map_h) / 2;
-        const bw = px(b.map_w);
-        const bh = py(b.map_h);
-        const cxB = px(b.map_x);
-        const cyB = py(b.map_y);
-        const fill = b.is_target ? "rgba(4, 120, 87, 0.16)" : "rgba(148, 163, 184, 0.22)";
-        const stroke = b.is_target ? "#047857" : "#94a3b8";
-        gBody += `<g data-wf-unit="${escHtmlAd(b.unit_id)}" style="cursor:pointer;">
-          <rect x="${bx.toFixed(2)}" y="${by.toFixed(2)}" width="${bw.toFixed(2)}" height="${bh.toFixed(2)}" rx="1.8" fill="${fill}" stroke="${stroke}" stroke-width="${b.is_target ? "0.9" : "0.45"}"/>
-          <g transform="translate(${cxB.toFixed(2)} ${cyB.toFixed(2)}) rotate(${unrot})">
-            <text x="0" y="1.2" text-anchor="middle" font-size="${b.is_target ? "3.8" : "3.2"}" font-weight="800" fill="${b.is_target ? "#065f46" : "#475569"}">${escHtmlAd(b.short_label)}</text>
-          </g>
-        </g>`;
-      });
-      (wf.gates || []).forEach((g) => {
-        const gx = px(g.x);
-        const gy = py(g.y);
-        gBody += `<g data-wf-gate="${escHtmlAd(g.gate_id)}" style="cursor:pointer;" transform="translate(${gx.toFixed(2)} ${gy.toFixed(2)}) rotate(${unrot})">
-          <rect x="-8.5" y="-3.2" width="17" height="6.4" rx="3.2" fill="#0f172a"/>
-          <text x="0" y="1.1" text-anchor="middle" font-size="2.9" font-weight="700" fill="#f8fafc">${escHtmlAd(g.name)}</text>
-        </g>`;
-      });
 
-      const routePts = (wf.path_points || []).map(([x, y]) => `${px(x)},${py(y)}`).join(" ");
+      // 4. Glowing Apple Maps emerald walking route + directional chevrons `➤`
+      const routeArr = (wf.path_points || []).map(([x, y]) => [px(x), py(y)]);
+      const routePts = routeArr.map(([x, y]) => `${x},${y}`).join(" ");
       if (routePts) {
-        gBody += `<polyline points="${routePts}" fill="none" stroke="rgba(4,120,87,0.25)" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>`;
-        gBody += `<polyline points="${routePts}" fill="none" stroke="#059669" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`;
+        gBody += `<polyline points="${routePts}" fill="none" stroke="#ffffff" stroke-width="${(3.8 * invScale).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+        gBody += `<polyline points="${routePts}" fill="none" stroke="#059669" stroke-width="${(2.2 * invScale).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+        // Draw crisp white directional chevrons along the route
+        let accum = 0;
+        let nextAt = 6.5 * invScale;
+        const stepChev = 11.0 * invScale;
+        for (let i = 0; i < routeArr.length - 1; i++) {
+          const [x1, y1] = routeArr[i];
+          const [x2, y2] = routeArr[i + 1];
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          const seg = Math.hypot(dx, dy);
+          if (seg < 0.2) continue;
+          const ang = (Math.atan2(dy, dx) * 180) / Math.PI;
+          while (nextAt <= accum + seg - 2.0 * invScale) {
+            const t = (nextAt - accum) / seg;
+            const mx = x1 + dx * t;
+            const my = y1 + dy * t;
+            const s = 0.85 * invScale;
+            gBody += `<polygon transform="translate(${mx.toFixed(2)} ${my.toFixed(2)}) rotate(${ang.toFixed(1)})" points="${(1.2 * s).toFixed(2)},0 ${(-0.8 * s).toFixed(2)},${(-0.8 * s).toFixed(2)} ${(-0.35 * s).toFixed(2)},0 ${(-0.8 * s).toFixed(2)},${(0.8 * s).toFixed(2)}" fill="#ffffff"/>`;
+            nextAt += stepChev;
+          }
+          accum += seg;
+        }
       }
+
       const ox = px(wf.origin.x);
       const oy = py(wf.origin.y);
       const tx = px(wf.target.door_x);
       const ty = py(wf.target.door_y);
+
+      // 5. Crisp upright Apple Maps Building Pills (zero giant boxy rectangles colliding with roads!)
+      (wf.buildings || []).forEach((b) => {
+        const cxB = px(b.map_x);
+        const cyB = py(b.map_y);
+        if (b.is_target) {
+          // Soft emerald footprint aura on target building; unified callout rendered at door if close!
+          const distToDoor = Math.hypot(cxB - tx, cyB - ty);
+          gBody += `<circle cx="${cxB.toFixed(2)}" cy="${cyB.toFixed(2)}" r="${(4.6 * invScale).toFixed(2)}" fill="rgba(5, 150, 105, 0.14)"/>`;
+          if (distToDoor >= 9.5 * invScale) {
+            const bShort = `${String(b.unit_id || "").split("-")[0]}栋`;
+            const pw = (bShort.length * 2.2 + 3.2) * invScale;
+            const ph = 3.6 * invScale;
+            gBody += `<g data-wf-unit="${escHtmlAd(b.unit_id)}" transform="translate(${cxB.toFixed(2)} ${cyB.toFixed(2)}) rotate(${unrot})" style="cursor:pointer;">
+              <rect x="${(-pw / 2).toFixed(2)}" y="${(-ph / 2).toFixed(2)}" width="${pw.toFixed(2)}" height="${ph.toFixed(2)}" rx="${(1.2 * invScale).toFixed(2)}" fill="#ecfdf5" stroke="#059669" stroke-width="${(0.5 * invScale).toFixed(2)}"/>
+              <text x="0" y="${(0.95 * invScale).toFixed(2)}" text-anchor="middle" font-size="${(2.6 * invScale).toFixed(2)}" font-weight="800" fill="#065f46">${escHtmlAd(bShort)}</text>
+            </g>`;
+          }
+          return;
+        }
+        const lbl = b.short_label || b.unit_id;
+        const pw = Math.max(7.2, lbl.length * 2.15 + 3.0) * invScale;
+        const ph = 3.6 * invScale;
+        gBody += `<g data-wf-unit="${escHtmlAd(b.unit_id)}" transform="translate(${cxB.toFixed(2)} ${cyB.toFixed(2)}) rotate(${unrot})" style="cursor:pointer;">
+          <rect x="${(-pw / 2).toFixed(2)}" y="${(-ph / 2).toFixed(2)}" width="${pw.toFixed(2)}" height="${ph.toFixed(2)}" rx="${(1.2 * invScale).toFixed(2)}" fill="rgba(255, 255, 255, 0.96)" stroke="#64748b" stroke-width="${(0.42 * invScale).toFixed(2)}"/>
+          <text x="0" y="${(0.95 * invScale).toFixed(2)}" text-anchor="middle" font-size="${(2.5 * invScale).toFixed(2)}" font-weight="700" fill="#1e293b">${escHtmlAd(lbl)}</text>
+        </g>`;
+      });
+
+      // 6. Non-origin gates (origin gate gets its own clear blue start badge so they never double-stack!)
+      (wf.gates || []).forEach((g) => {
+        if (wf.origin.gate_id && g.gate_id === wf.origin.gate_id) return;
+        const gx = px(g.x);
+        const gy = py(g.y);
+        const gw = Math.max(11, String(g.name || "").length * 2.3 + 3.4) * invScale;
+        const gh = 3.8 * invScale;
+        gBody += `<g data-wf-gate="${escHtmlAd(g.gate_id)}" style="cursor:pointer;" transform="translate(${gx.toFixed(2)} ${gy.toFixed(2)}) rotate(${unrot})">
+          <rect x="${(-gw / 2).toFixed(2)}" y="${(-gh / 2).toFixed(2)}" width="${gw.toFixed(2)}" height="${gh.toFixed(2)}" rx="${(gh / 2).toFixed(2)}" fill="#334155" stroke="#fff" stroke-width="${(0.4 * invScale).toFixed(2)}"/>
+          <text x="0" y="${(0.95 * invScale).toFixed(2)}" text-anchor="middle" font-size="${(2.4 * invScale).toFixed(2)}" font-weight="700" fill="#f8fafc">${escHtmlAd(g.name)}</text>
+        </g>`;
+      });
+
+      // 7. Key Turn Callout Dot (`↰` / `↱`)
+      if (Array.isArray(wf.turn_points) && wf.turn_points.length > 0) {
+        const tp0 = wf.turn_points[0];
+        const tpx = px(tp0.x);
+        const tpy = py(tp0.y);
+        gBody += `<g transform="translate(${tpx.toFixed(2)} ${tpy.toFixed(2)}) rotate(${unrot})" pointer-events="none">
+          <circle cx="0" cy="0" r="${(2.3 * invScale).toFixed(2)}" fill="#f59e0b" stroke="#ffffff" stroke-width="${(0.55 * invScale).toFixed(2)}"/>
+          <text x="0" y="${(0.95 * invScale).toFixed(2)}" text-anchor="middle" font-size="${(2.5 * invScale).toFixed(2)}" font-weight="900" fill="#ffffff">${escHtmlAd(tp0.icon)}</text>
+        </g>`;
+      }
+
+      // 8. Origin Blue Puck + Non-Occluded Callout (`▲ 起点：南门`)
       if (wf.gps_location && wf.gps_location.accuracy_pct_r) {
         const haloR = Math.max(4, px(wf.gps_location.accuracy_pct_r));
         gBody += `<circle cx="${ox.toFixed(2)}" cy="${oy.toFixed(2)}" r="${haloR.toFixed(2)}" fill="rgba(0, 113, 227, 0.14)" stroke="rgba(0, 113, 227, 0.35)" stroke-width="0.4"/>`;
       }
-      gBody += `<circle cx="${ox.toFixed(2)}" cy="${oy.toFixed(2)}" r="2.8" fill="#0071e3" stroke="#fff" stroke-width="1"/>`;
-      gBody += `<g transform="translate(${tx.toFixed(2)} ${ty.toFixed(2)}) rotate(${unrot})">
-        <circle cx="0" cy="0" r="3.1" fill="#047857" stroke="#fff" stroke-width="1"/>
-        <text x="0" y="-4.5" text-anchor="middle" font-size="3.5" font-weight="900" fill="#047857">🎯 单元门</text>
+      const origTxt = `▲ 起点：${wf.origin.label || "当前位置"}`;
+      const ow = (origTxt.length * 2.15 + 3.8) * invScale;
+      const oh = 4.0 * invScale;
+      gBody += `<g transform="translate(${ox.toFixed(2)} ${oy.toFixed(2)}) rotate(${unrot})" pointer-events="none">
+        <circle cx="0" cy="0" r="${(3.4 * invScale).toFixed(2)}" fill="rgba(0, 113, 227, 0.22)"/>
+        <circle cx="0" cy="0" r="${(2.1 * invScale).toFixed(2)}" fill="#0071e3" stroke="#ffffff" stroke-width="${(0.7 * invScale).toFixed(2)}"/>
+        <rect x="${(-ow / 2).toFixed(2)}" y="${(2.8 * invScale).toFixed(2)}" width="${ow.toFixed(2)}" height="${oh.toFixed(2)}" rx="${(oh / 2).toFixed(2)}" fill="#0071e3" stroke="#ffffff" stroke-width="${(0.45 * invScale).toFixed(2)}"/>
+        <text x="0" y="${(5.65 * invScale).toFixed(2)}" text-anchor="middle" font-size="${(2.45 * invScale).toFixed(2)}" font-weight="800" fill="#ffffff">${escHtmlAd(origTxt)}</text>
+      </g>`;
+
+      // 9. Unified Collision-Free Target Unit-Door Callout (`🎯 6栋1单元门`)
+      const targetShort = `🎯 ${String(wf.target.unit_id || "").replace("-", "栋")}单元门`;
+      const tw = (targetShort.length * 2.25 + 4.2) * invScale;
+      const th = 4.3 * invScale;
+      gBody += `<g transform="translate(${tx.toFixed(2)} ${ty.toFixed(2)}) rotate(${unrot})" pointer-events="none">
+        <circle cx="0" cy="0" r="${(3.8 * invScale).toFixed(2)}" fill="rgba(4, 120, 87, 0.24)"/>
+        <circle cx="0" cy="0" r="${(2.25 * invScale).toFixed(2)}" fill="#047857" stroke="#ffffff" stroke-width="${(0.75 * invScale).toFixed(2)}"/>
+        <rect x="${(-tw / 2).toFixed(2)}" y="${(-3.0 * invScale - th).toFixed(2)}" width="${tw.toFixed(2)}" height="${th.toFixed(2)}" rx="${(th / 2).toFixed(2)}" fill="#047857" stroke="#ffffff" stroke-width="${(0.55 * invScale).toFixed(2)}"/>
+        <text x="0" y="${(-3.0 * invScale - th + 2.95 * invScale).toFixed(2)}" text-anchor="middle" font-size="${(2.65 * invScale).toFixed(2)}" font-weight="900" fill="#ffffff">${escHtmlAd(targetShort)}</text>
       </g>`;
 
       svg.innerHTML = `<g id="vgWfRotGroup" transform="rotate(${rot.toFixed(1)} ${cx} ${cy})">${gBody}</g>`;
@@ -4438,6 +4647,21 @@
           .join("");
       }
     };
+
+    el("vgWfOrientBtn")?.addEventListener("click", () => {
+      wfHeadingUp = !wfHeadingUp;
+      const btn = el("vgWfOrientBtn");
+      if (btn) btn.textContent = wfHeadingUp ? "⬆️ 朝向跟随" : "🧭 正北全览";
+      if (lastWfData) renderWayfindingCard(lastWfData);
+    });
+
+    el("vgWfExpandBtn")?.addEventListener("click", () => {
+      wfExpanded = !wfExpanded;
+      el("vgWfStageBox")?.classList.toggle("is-expanded", wfExpanded);
+      const btn = el("vgWfExpandBtn");
+      if (btn) btn.textContent = wfExpanded ? "🗕 收起" : "⛶ 放大";
+      if (lastWfData) renderWayfindingCard(lastWfData);
+    });
 
     const fetchWayfindingUpdate = async (paramsObj = {}) => {
       const u = applyWsParam(new URL("/api/visitor/wayfinding", window.location.origin));
@@ -4553,8 +4777,12 @@
           const liveTab = topTabs.querySelector('[data-page="live"]');
           const visTab = topTabs.querySelector('[data-page="visitor"]');
           aiTab?.classList.add("hidden");
-          if (liveTab) liveTab.textContent = "📍 院内空车位导引";
-          if (visTab) visTab.textContent = "🎫 我的贵宾通行证";
+          const liveSpan = liveTab?.querySelector("span");
+          const visSpan = visTab?.querySelector("span");
+          if (liveSpan) liveSpan.textContent = "空位导引";
+          else if (liveTab) liveTab.textContent = "空位导引";
+          if (visSpan) visSpan.textContent = "我的通行证";
+          else if (visTab) visTab.textContent = "我的通行证";
         }
         if (activeGuestPass) {
           state.lockedSingleUnit = {

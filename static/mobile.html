@@ -25,15 +25,21 @@
       <div class="m-brand">
         <span class="live-dot" id="liveDot" aria-hidden="true"></span>
         <h1 class="m-title" id="communityName">邻里公益寻位</h1>
-        <span class="m-live-tag" id="liveTagText">实时</span>
+        <span class="m-live-tag" id="liveTagText" hidden>离线快照</span>
       </div>
       <div class="m-top-actions">
-        <button type="button" id="btnMobFontScale" class="m-aa-btn" title="切换适老字号档位（标准 / 大字 / 特大）" aria-label="切换字号大小">Aa</button>
-        <a id="mobOpenVoicePortalLink" class="m-aa-btn m-siri-hop" href="#" title="前往车载免手语音伴航、智能问答与访客通行证">🚘 语音伴航</a>
+        <div class="cp-util-capsule" role="group" aria-label="视图与语音伴航切换">
+          <button type="button" id="btnMobFontScale" class="cp-util-btn" title="切换适老字号档位（标准 / 大字 / 特大）" aria-label="切换字号大小">Aa</button>
+          <a id="mobOpenVoicePortalLink" class="cp-util-btn m-siri-hop" href="#" title="前往车载语音伴航、智能问答与访客通行证" aria-label="前往语音伴航">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.5 8h1.8l1.5-3.8 2.4 7.6 1.8-5.2 1.2 1.4h2.3"/>
+            </svg>
+            <span class="m-hop-label">伴航</span>
+          </a>
+        </div>
         <div class="m-net-pill" id="totalFreePill">
-          <span class="m-net-prefix">净余</span>
+          <span class="m-net-prefix">余</span>
           <strong id="totalFreeNum">--</strong>
-          <span class="m-net-unit">位</span>
         </div>
       </div>
     </header>
@@ -95,7 +101,14 @@
             aria-expanded="false"
             title="展开/收起播报遍数与音色偏好"
             aria-label="播报偏好设置"
-          >⚙️</button>
+          >
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
+              <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>
+              <circle cx="5.5" cy="4.5" r="1.4" fill="var(--cp-surface, #fff)"/>
+              <circle cx="10.5" cy="8" r="1.4" fill="var(--cp-surface, #fff)"/>
+              <circle cx="6.8" cy="11.5" r="1.4" fill="var(--cp-surface, #fff)"/>
+            </svg>
+          </button>
         </div>
 
         <div class="m-broadcast-row is-collapsed" id="mobBroadcastRow">
@@ -140,25 +153,26 @@
       <div class="m-guidance-strip" id="guidanceCard" aria-live="polite">
         <div class="m-guide-main">
           <div class="m-guide-primary">
-            <span class="m-rec-tag" id="recBadgeTag">首选推荐</span>
+            <span class="m-rec-tag" id="recBadgeTag">推荐</span>
             <span class="m-rec-zone" id="recZoneName">正在同步实时车位…</span>
           </div>
           <div class="m-guide-metrics" id="recMetricsWrap">
             <span class="m-metric-free" id="recFreePill">--</span>
             <span class="m-metric-walk" id="recWalkPill">--m</span>
+            <button type="button" id="btnMobRerouteFull" class="cp-reroute-btn cp-reroute-compact" hidden title="推荐车位已满 · 换下一处" aria-label="推荐车位已满 · 换下一处">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M13.2 8a5.2 5.2 0 1 1-1.3-3.4"/><path d="M13.4 2.8v2.8h-2.8"/>
+              </svg>
+              <span>换一处</span>
+            </button>
           </div>
         </div>
         <div class="m-guide-sub">
-          <span class="m-backup-line" id="recBackupText">点选目的地或轻触平面图楼栋即可切换寻位</span>
-          <span class="m-voice-state" id="voiceStatusBadge">自动播报已开启</span>
-        </div>
-        <div class="cp-trust-row">
-          <span class="cp-fresh-pill is-fresh" id="mobFreshnessPill">🟢 实时视觉核验中</span>
+          <span class="m-backup-line" id="recBackupText">点选目的地或轻触楼栋切换寻位</span>
           <span class="cp-fresh-pill is-warn" id="mobInTransitPill" hidden title="近期正前往该排车位的邻里车辆数"></span>
-          <div style="display:inline-flex;align-items:center;gap:6px;margin-left:auto;">
-            <span class="cp-privacy-pill" id="mobPrivacyBadge" title="所有视频帧仅在内存提取车位状态后毫秒级销毁，零原图落盘">🛡️ 零原图落盘</span>
-            <button type="button" id="btnMobRerouteFull" class="cp-reroute-btn" hidden title="现场该处已停满？一键排除并切换推荐下一处空位">🔄 推荐车位已满 · 换下一处</button>
-          </div>
+          <span class="cp-fresh-pill is-fresh" id="mobFreshnessPill">实时核验</span>
+          <span class="m-voice-state" id="voiceStatusBadge" hidden>自动播报</span>
+          <span class="cp-privacy-pill" id="mobPrivacyBadge" title="所有视频帧仅在内存提取车位状态后毫秒级销毁，零原图落盘">零原图落盘</span>
         </div>
       </div>
 
@@ -178,27 +192,25 @@
 
       <!-- 地图右上角 Apple Maps 风格毛玻璃悬浮工具组 -->
       <div class="m-map-tools">
-        <div class="m-zoom-stepper" role="group" aria-label="地图缩放">
-          <button type="button" id="btnZoomIn" class="m-tool-btn" aria-label="放大平面图">
+        <div class="m-zoom-stepper" role="group" aria-label="地图缩放与图层">
+          <button type="button" id="btnZoomIn" class="m-tool-btn" aria-label="放大平面图" title="放大平面图">
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>
           </button>
-          <button type="button" id="btnZoomOut" class="m-tool-btn" aria-label="缩小平面图">
+          <button type="button" id="btnZoomOut" class="m-tool-btn" aria-label="缩小平面图" title="缩小平面图">
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3.5 8h9"/></svg>
           </button>
+          <button type="button" id="btnBackdropToggle" class="m-tool-btn" hidden aria-label="切换实景底图叠显" title="切换实景底图叠显">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="8 2.2 14 5.4 8 8.6 2 5.4 8 2.2"/>
+              <path d="m2 8.6 6 3.2 6-3.2"/>
+              <path d="m2 11.6 6 3.2 6-3.2"/>
+            </svg>
+          </button>
         </div>
-        <button type="button" id="btnZoomReset" class="m-tool-btn m-tool-pill" hidden aria-label="重置地图视野">
-          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <button type="button" id="btnZoomReset" class="m-tool-btn" hidden aria-label="重置地图视野" title="重置地图视野">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3.2 8a4.8 4.8 0 1 1 1.2 3.2"/><path d="M3 4.6v3.2h3.2"/>
           </svg>
-          <span>归位</span>
-        </button>
-        <button type="button" id="btnBackdropToggle" class="m-tool-btn m-tool-pill" hidden aria-label="切换底图叠显">
-          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
-            <polygon points="8 2.2 14 5.4 8 8.6 2 5.4 8 2.2"/>
-            <path d="m2 8.6 6 3.2 6-3.2"/>
-            <path d="m2 11.6 6 3.2 6-3.2"/>
-          </svg>
-          <span>底图</span>
         </button>
       </div>
 

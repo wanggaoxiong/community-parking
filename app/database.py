@@ -1011,6 +1011,19 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_td_ws_token ON tenant_delegations(workspace_id, tenant_token);
                 CREATE INDEX IF NOT EXISTS idx_td_ws_unit ON tenant_delegations(workspace_id, unit_id);
 
+                CREATE TABLE IF NOT EXISTS field_survey_tokens (
+                    survey_id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    survey_token TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '现场门位踩点专链',
+                    status TEXT NOT NULL DEFAULT 'ACTIVE',
+                    updates_count INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL,
+                    valid_until REAL NOT NULL,
+                    revoked_at REAL
+                );
+                CREATE INDEX IF NOT EXISTS idx_fs_ws_token ON field_survey_tokens(workspace_id, survey_token);
+
                 CREATE TABLE IF NOT EXISTS ad_settings (
                     setting_key TEXT PRIMARY KEY,
                     value_json TEXT NOT NULL DEFAULT '{}',

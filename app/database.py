@@ -459,14 +459,71 @@ def resolve_unit_door_xy(
     )
 
 
+def _segment_hits_building_core(
+    ax: float,
+    ay: float,
+    bx: float,
+    by: float,
+    buildings: Optional[List[Dict[str, Any]]],
+) -> bool:
+    """Return True if segment `(ax, ay) -> (bx, by)` slices through the interior core of any building."""
+    if not buildings:
+        return False
+    for b in buildings:
+        cx = float(b.get("map_x") if b.get("map_x") is not None else -999.0)
+        cy = float(b.get("map_y") if b.get("map_y") is not None else -999.0)
+        if cx < -100.0:
+            continue
+        # Shrink footprint to 56% interior structural core so facade unit doors on the perimeter are never self-blocked
+        hw = max(1.8, float(b.get("map_w") or 10.0) * 0.28)
+        hh = max(1.4, float(b.get("map_h") or 6.5) * 0.28)
+        x_min, x_max = cx - hw, cx + hw
+        y_min, y_max = cy - hh, cy + hh
+        # Skip if endpoint `(ax, ay)` starts inside this core UNLESS `(bx, by)` crosses to the opposite side of the building spine!
+        if x_min <= ax <= x_max and y_min <= ay <= y_max:
+            opp_y = (ay - cy) * (by - cy) < -0.5 and abs(bx - cx) <= max(2.5, float(b.get("map_w") or 10.0) * 0.50)
+            opp_x = (ax - cx) * (bx - cx) < -0.5 and abs(by - cy) <= max(2.0, float(b.get("map_h") or 6.5) * 0.50)
+            if opp_y or opp_x:
+                return True
+            continue
+        # Liang-Barsky / parametric slab intersection on `t in (0.06, 0.94)`
+        dx, dy = bx - ax, by - ay
+        t0, t1 = 0.06, 0.94
+        hit = True
+        for p_val, q_val in ((-dx, ax - x_min), (dx, x_max - ax), (-dy, ay - y_min), (dy, y_max - ay)):
+            if abs(p_val) <= 1e-9:
+                if q_val < 0:
+                    hit = False
+                    break
+            else:
+                r = q_val / p_val
+                if p_val < 0:
+                    if r > t1:
+                        hit = False
+                        break
+                    if r > t0:
+                        t0 = r
+                else:
+                    if r < t0:
+                        hit = False
+                        break
+                    if r < t1:
+                        t1 = r
+        if hit and t0 <= t1:
+            return True
+    return False
+
+
 def build_road_walk_graph(
     smap: Optional[Dict[str, Any]] = None,
     span_meters: Optional[float] = None,
+    buildings: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     smap = smap or {}
     if span_meters is None:
         span_meters = float(
-            (smap.get("meta") or {}).get("estimated_span_meters")
+            (smap.get("meta") or {}).get("span_meters")
+            or (smap.get("meta") or {}).get("estimated_span_meters")
             or smap.get("estimated_span_meters")
             or 185.0
         )
@@ -481,13 +538,26 @@ def build_road_walk_graph(
 
     nodes_map: List[Tuple[float, float]] = []
     nodes_m: List[Tuple[float, float]] = []
-    adj: List[List[Tuple[int, float, str]]] = []
+    node_kinds: List[set[str]] = []
+    endpoint_nodes: set[int] = set()
+    adj: List[List[Tuple[int, float, str, float]]] = []
     edges: List[Tuple[int, int, str]] = []
 
-    walkables = _extract_walkable_polylines(smap.get("topology"))
+    topo = smap.get("topology") or {}
+    gates_m = [
+        to_m(float(g.get("x", 50.0)), float(g.get("y", 95.0)))
+        for g in (topo.get("gates") or [])
+        if isinstance(g, dict)
+    ]
+
+    walkables = _extract_walkable_polylines(topo)
     if walkables:
         raw_segs: List[Tuple[float, float, float, float, str]] = []
+        poly_endpoints: List[Tuple[float, float]] = []
         for kind, poly in walkables:
+            if poly:
+                poly_endpoints.append(poly[0])
+                poly_endpoints.append(poly[-1])
             for i in range(len(poly) - 1):
                 ax, ay = poly[i]
                 bx, by = poly[i + 1]
@@ -506,7 +576,7 @@ def build_road_walk_graph(
                 if cross is not None:
                     split_params[i].append(cross[0])
                     split_params[j].append(cross[1])
-            # Also project every polyline vertex onto nearby interior segments (2F T-junctions)
+            # Project polyline vertices onto nearby interior segments (<= 9.5m bridges 2-lane curb & gate-plaza gaps)
             vx_m, vy_m = bmx - amx, bmy - amy
             l2_m = vx_m * vx_m + vy_m * vy_m
             if l2_m > 1e-6:
@@ -520,26 +590,30 @@ def build_road_walk_graph(
                         if 0.02 < t_proj < 0.98:
                             pmx = amx + t_proj * vx_m
                             pmy = amy + t_proj * vy_m
-                            if math.hypot(qmx - pmx, qmy - pmy) <= 4.2:
+                            if math.hypot(qmx - pmx, qmy - pmy) <= 9.5:
                                 split_params[i].append(t_proj)
 
-        def add_node(px: float, py: float) -> int:
+        def add_node(px: float, py: float, kind_tag: str) -> int:
             pmx, pmy = to_m(px, py)
             for idx_n, (emx, emy) in enumerate(nodes_m):
                 if abs(pmx - emx) <= 1.35 and abs(pmy - emy) <= 1.35:
                     if math.hypot(pmx - emx, pmy - emy) <= 1.35:
+                        node_kinds[idx_n].add(kind_tag)
                         return idx_n
             idx_new = len(nodes_map)
             nodes_map.append((px, py))
             nodes_m.append((pmx, pmy))
+            node_kinds.append({kind_tag})
             adj.append([])
             return idx_new
 
         def add_edge(u_i: int, v_i: int, w_m: float, kind: str) -> None:
             if u_i == v_i:
                 return
-            adj[u_i].append((v_i, w_m, kind))
-            adj[v_i].append((u_i, w_m, kind))
+            # Slight natural preference for quiet courtyard walkways when distances are comparable
+            cost_w = w_m * (0.95 if kind == "walkway" else 1.0)
+            adj[u_i].append((v_i, w_m, kind, cost_w))
+            adj[v_i].append((u_i, w_m, kind, cost_w))
             edges.append((u_i, v_i, kind))
 
         for seg_idx, (ax, ay, bx, by, kind) in enumerate(raw_segs):
@@ -554,12 +628,12 @@ def build_road_walk_graph(
                 sm1 = to_m(sx1, sy1)
                 sub_m = math.hypot(sm1[0] - sm0[0], sm1[1] - sm0[1])
                 steps = max(1, min(20, int(math.ceil(sub_m / 3.2))))
-                prev_idx = add_node(sx0, sy0)
+                prev_idx = add_node(sx0, sy0, kind)
                 for s in range(1, steps + 1):
                     ts = s / float(steps)
                     nx = sx0 + (sx1 - sx0) * ts
                     ny = sy0 + (sy1 - sy0) * ts
-                    cur_idx = add_node(nx, ny)
+                    cur_idx = add_node(nx, ny, kind)
                     w_step = math.hypot(
                         nodes_m[cur_idx][0] - nodes_m[prev_idx][0],
                         nodes_m[cur_idx][1] - nodes_m[prev_idx][1],
@@ -567,16 +641,62 @@ def build_road_walk_graph(
                     add_edge(prev_idx, cur_idx, w_step, kind)
                     prev_idx = cur_idx
 
+        for epx, epy in poly_endpoints:
+            epmx, epmy = to_m(epx, epy)
+            for idx_n, (nmx, nmy) in enumerate(nodes_m):
+                if math.hypot(epmx - nmx, epmy - nmy) <= 1.6:
+                    endpoint_nodes.add(idx_n)
+
+        def _already_locally_connected(src_n: int, dst_n: int, max_walk_m: float) -> bool:
+            # Quick bounded Dijkstra (`<= max_walk_m`, typically <25m = <8 nodes) prevents cutting 90-degree corners!
+            seen_d = {src_n: 0.0}
+            loc_pq = [(0.0, src_n)]
+            while loc_pq:
+                d_cur, u_cur = heapq.heappop(loc_pq)
+                if u_cur == dst_n:
+                    return True
+                if d_cur > seen_d.get(u_cur, 1e9) + 1e-6:
+                    continue
+                for nb_tup in adj[u_cur]:
+                    nb_i, nb_w = nb_tup[0], nb_tup[1]
+                    nd_loc = d_cur + nb_w
+                    if nd_loc <= max_walk_m and nd_loc + 1e-6 < seen_d.get(nb_i, 1e9):
+                        seen_d[nb_i] = nd_loc
+                        heapq.heappush(loc_pq, (nd_loc, nb_i))
+            return False
+
         n_total = len(nodes_m)
         for i in range(n_total):
             ix, iy = nodes_m[i]
+            near_gate_i = any(math.hypot(ix - gx, iy - gy) <= 18.0 for gx, gy in gates_m)
             for j in range(i + 1, n_total):
                 jx, jy = nodes_m[j]
-                if abs(ix - jx) <= 4.2 and abs(iy - jy) <= 4.2:
-                    dj = math.hypot(ix - jx, iy - jy)
-                    if dj <= 4.2:
-                        adj[i].append((j, dj * 1.03, "junction"))
-                        adj[j].append((i, dj * 1.03, "junction"))
+                if abs(ix - jx) > 12.5 or abs(iy - jy) > 12.5:
+                    continue
+                dj = math.hypot(ix - jx, iy - jy)
+                can_bridge = False
+                if dj <= 4.2:
+                    if not _already_locally_connected(i, j, dj * 1.65):
+                        can_bridge = True
+                elif dj <= 9.5 and (
+                    i in endpoint_nodes
+                    or j in endpoint_nodes
+                    or (node_kinds[i] != node_kinds[j])
+                    or near_gate_i
+                ):
+                    if not _already_locally_connected(i, j, max(16.0, dj * 2.4)):
+                        can_bridge = not _segment_hits_building_core(
+                            nodes_map[i][0], nodes_map[i][1], nodes_map[j][0], nodes_map[j][1], buildings
+                        )
+                elif dj <= 12.5 and near_gate_i and any(math.hypot(jx - gx, jy - gy) <= 18.0 for gx, gy in gates_m):
+                    if not _already_locally_connected(i, j, max(20.0, dj * 2.4)):
+                        can_bridge = not _segment_hits_building_core(
+                            nodes_map[i][0], nodes_map[i][1], nodes_map[j][0], nodes_map[j][1], buildings
+                        )
+                if can_bridge:
+                    c_junc = dj * (1.03 if dj <= 4.2 else 1.08)
+                    adj[i].append((j, dj, "junction", c_junc))
+                    adj[j].append((i, dj, "junction", c_junc))
 
     return {
         "vw": vw,
@@ -586,6 +706,7 @@ def build_road_walk_graph(
         "nodes_m": nodes_m,
         "adj": adj,
         "edges": edges,
+        "buildings": list(buildings or smap.get("buildings") or []),
     }
 
 
@@ -597,8 +718,10 @@ def compute_walk_between_map_points(
     smap: Optional[Dict[str, Any]] = None,
     span_meters: Optional[float] = None,
     road_graph: Optional[Dict[str, Any]] = None,
+    buildings: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    g = road_graph if road_graph is not None else build_road_walk_graph(smap=smap, span_meters=span_meters)
+    g = road_graph if road_graph is not None else build_road_walk_graph(smap=smap, span_meters=span_meters, buildings=buildings)
+    bldg_list = buildings if buildings is not None else g.get("buildings")
     vw = float(g["vw"])
     vh = float(g["vh"])
     m_per_iso = float(g["m_per_iso"])
@@ -609,7 +732,7 @@ def compute_walk_between_map_points(
     d_direct = math.hypot(mx1 - mx0, my1 - my0)
     d_manhattan = abs(mx1 - mx0) + abs(my1 - my0)
 
-    if d_direct <= 8.5:
+    if d_direct <= 8.5 and not _segment_hits_building_core(x0, y0, x1, y1, bldg_list):
         walk_short = round(max(3.0, d_direct * 1.06), 1)
         return {
             "walk_meters": walk_short,
@@ -624,9 +747,10 @@ def compute_walk_between_map_points(
     edges = g.get("edges") or []
     n_total = len(nodes_m)
     if n_total >= 2 and edges:
-        def project_to_edges(qx: float, qy: float, qmx: float, qmy: float) -> Tuple[int, int, str, float, float, float, float, float, float, float]:
-            best_e = None
-            best_d = 1e12
+        def project_candidates(
+            qx: float, qy: float, qmx: float, qmy: float
+        ) -> List[Tuple[float, int, int, int, str, float, float, float, float, float, float, float]]:
+            raw_cands = []
             for e_idx, (u_i, v_i, kind) in enumerate(edges):
                 umx, umy = nodes_m[u_i]
                 vmx, vmy = nodes_m[v_i]
@@ -634,113 +758,144 @@ def compute_walk_between_map_points(
                 l2 = vx * vx + vy * vy
                 t = 0.0 if l2 <= 1e-9 else max(0.0, min(1.0, ((qmx - umx) * vx + (qmy - umy) * vy) / l2))
                 pmx, pmy = umx + t * vx, umy + t * vy
-                d = math.hypot(qmx - pmx, qmy - pmy)
-                if d < best_d:
-                    best_d = d
-                    ux_map, uy_map = nodes_map[u_i]
-                    vx_map, vy_map = nodes_map[v_i]
-                    px_map = ux_map + t * (vx_map - ux_map)
-                    py_map = uy_map + t * (vy_map - uy_map)
-                    du = math.hypot(pmx - umx, pmy - umy)
-                    dv = math.hypot(pmx - vmx, pmy - vmy)
-                    best_e = (e_idx, u_i, v_i, kind, best_d, px_map, py_map, pmx, pmy, du, dv)
-            assert best_e is not None
-            return best_e  # type: ignore[return-value]
+                d_m = math.hypot(qmx - pmx, qmy - pmy)
+                ux_map, uy_map = nodes_map[u_i]
+                vx_map, vy_map = nodes_map[v_i]
+                px_map = ux_map + t * (vx_map - ux_map)
+                py_map = uy_map + t * (vy_map - uy_map)
+                blocked = _segment_hits_building_core(qx, qy, px_map, py_map, bldg_list)
+                eff_cost_d = d_m * (0.97 if kind == "walkway" else 1.02) + (95.0 if blocked else 0.0)
+                du = math.hypot(pmx - umx, pmy - umy)
+                dv = math.hypot(pmx - vmx, pmy - vmy)
+                raw_cands.append((eff_cost_d, e_idx, u_i, v_i, kind, d_m, px_map, py_map, pmx, pmy, du, dv))
+            raw_cands.sort(key=lambda item: item[0])
+            min_eff = raw_cands[0][0]
+            # Keep up to 16 candidate edges within +18m of best unobstructed edge so gates & unit doors consider all adjacent walkways/roads
+            selected = [c for c in raw_cands[:20] if c[0] <= max(26.0, min_eff + 18.0)]
+            return selected or [raw_cands[0]]
 
-        se_idx, su, sv, skind, d_acc_s, sx_map, sy_map, smx, smy, s_du, s_dv = project_to_edges(x0, y0, mx0, my0)
-        ee_idx, eu, ev, ekind, d_acc_e, ex_map, ey_map, emx, emy, e_du, e_dv = project_to_edges(x1, y1, mx1, my1)
+        start_cands = project_candidates(x0, y0, mx0, my0)
+        end_cands = project_candidates(x1, y1, mx1, my1)
 
-        if se_idx == ee_idx:
-            d_same_seg = math.hypot(emx - smx, emy - smy)
-            total_same = d_acc_s + d_same_seg + d_acc_e
-            if (d_acc_s + d_acc_e) <= max(42.0, d_direct * 1.05):
-                pts_same: List[List[float]] = [[round(x0, 2), round(y0, 2)]]
-                for px_c, py_c in ((sx_map, sy_map), (ex_map, ey_map), (x1, y1)):
-                    rpt = [round(px_c, 2), round(py_c, 2)]
-                    if math.hypot(rpt[0] - pts_same[-1][0], rpt[1] - pts_same[-1][1]) >= 0.45:
-                        pts_same.append(rpt)
-                pts_same[-1] = [round(x1, 2), round(y1, 2)]
-                return {
-                    "walk_meters": round(max(4.0, total_same), 1),
-                    "direct_meters": round(d_direct, 1),
-                    "mode": "walkway_network" if skind == "walkway" else "road_network",
-                    "path_points": pts_same,
-                }
+        # Check direct same-edge match across candidate pairs
+        best_same = None
+        best_same_cost = 1e12
+        end_by_edge = {ec[1]: ec for ec in end_cands}
+        for sc in start_cands:
+            ec = end_by_edge.get(sc[1])
+            if ec is not None:
+                d_seg = math.hypot(ec[8] - sc[8], ec[9] - sc[9])
+                tot_m_s = sc[5] + d_seg + ec[5]
+                cost_s = sc[0] + d_seg * (0.95 if sc[4] == "walkway" else 1.0) + ec[0]
+                if (sc[5] + ec[5]) <= max(42.0, d_direct * 1.05) and cost_s < best_same_cost:
+                    best_same_cost = cost_s
+                    best_same = (tot_m_s, sc, ec)
 
-        dist_arr = [1e12] * n_total
+        # Multi-source Dijkstra over `(cost, true_meters, node_idx, start_cand_idx)`
+        cost_arr = [1e12] * n_total
+        true_m_arr = [1e12] * n_total
         prev_arr = [-1] * n_total
         prev_kind = [""] * n_total
+        origin_sc_idx = [0] * n_total
         pq: List[Tuple[float, int]] = []
-        for start_n, d_extra in ((su, s_du), (sv, s_dv)):
-            init_d = d_acc_s + d_extra
-            if init_d < dist_arr[start_n]:
-                dist_arr[start_n] = init_d
-                prev_kind[start_n] = skind
-                heapq.heappush(pq, (init_d, start_n))
+
+        for sc_i, sc in enumerate(start_cands):
+            eff_d_s, _, su, sv, skind, d_acc_s, _, _, _, _, s_du, s_dv = sc
+            k_mul = 0.95 if skind == "walkway" else 1.0
+            for start_n, d_extra in ((su, s_du), (sv, s_dv)):
+                init_cost = eff_d_s + d_extra * k_mul
+                init_m = d_acc_s + d_extra
+                if init_cost + 1e-6 < cost_arr[start_n]:
+                    cost_arr[start_n] = init_cost
+                    true_m_arr[start_n] = init_m
+                    prev_arr[start_n] = -1
+                    prev_kind[start_n] = skind
+                    origin_sc_idx[start_n] = sc_i
+                    heapq.heappush(pq, (init_cost, start_n))
 
         while pq:
-            d_u, u_i = heapq.heappop(pq)
-            if d_u > dist_arr[u_i] + 1e-6:
+            c_u, u_i = heapq.heappop(pq)
+            if c_u > cost_arr[u_i] + 1e-6:
                 continue
-            if d_u > dist_arr[eu] + e_du + d_acc_e and d_u > dist_arr[ev] + e_dv + d_acc_e:
-                break
             for v_tuple in adj[u_i]:
                 v_i, w_uv = v_tuple[0], v_tuple[1]
                 e_kind = v_tuple[2] if len(v_tuple) > 2 else "road"
-                nd = d_u + w_uv
-                if nd + 1e-6 < dist_arr[v_i]:
-                    dist_arr[v_i] = nd
+                c_uv = v_tuple[3] if len(v_tuple) > 3 else w_uv
+                nc = c_u + c_uv
+                if nc + 1e-6 < cost_arr[v_i]:
+                    cost_arr[v_i] = nc
+                    true_m_arr[v_i] = true_m_arr[u_i] + w_uv
                     prev_arr[v_i] = u_i
                     prev_kind[v_i] = e_kind
-                    heapq.heappush(pq, (nd, v_i))
+                    origin_sc_idx[v_i] = origin_sc_idx[u_i]
+                    heapq.heappush(pq, (nc, v_i))
 
-        cand_u = dist_arr[eu] + e_du + d_acc_e
-        cand_v = dist_arr[ev] + e_dv + d_acc_e
-        if cand_u <= cand_v:
-            best_end_n = eu
-            total_road_walk = cand_u
-        else:
-            best_end_n = ev
-            total_road_walk = cand_v
+        best_net_cost = best_same_cost
+        best_choice = None  # (total_true_m, best_end_node, sc_tuple, ec_tuple)
+        for ec in end_cands:
+            eff_d_e, _, eu, ev, ekind, d_acc_e, _, _, _, _, e_du, e_dv = ec
+            k_mul_e = 0.95 if ekind == "walkway" else 1.0
+            for end_n, e_extra in ((eu, e_du), (ev, e_dv)):
+                if cost_arr[end_n] >= 1e11:
+                    continue
+                tot_cost = cost_arr[end_n] + e_extra * k_mul_e + eff_d_e
+                tot_true_m = true_m_arr[end_n] + e_extra + d_acc_e
+                sc_win = start_cands[origin_sc_idx[end_n]]
+                if (sc_win[5] + d_acc_e) <= max(44.0, d_direct * 1.08) and tot_cost < best_net_cost:
+                    best_net_cost = tot_cost
+                    best_choice = (tot_true_m, end_n, sc_win, ec)
 
-        if (
-            total_road_walk < 1e11
-            and (d_acc_s + d_acc_e) <= max(42.0, d_direct * 1.05)
-            and total_road_walk <= max(d_direct * 4.8, d_direct + 95.0)
-        ):
-            chain: List[int] = []
-            used_walkway = skind == "walkway" or ekind == "walkway"
-            cur = best_end_n
-            while cur != -1:
-                chain.append(cur)
-                if prev_kind[cur] == "walkway":
-                    used_walkway = True
-                cur = prev_arr[cur]
-            chain.reverse()
-            pts_out: List[List[float]] = [[round(x0, 2), round(y0, 2)]]
-            if d_acc_s >= 0.45:
-                s_proj_pt = [round(sx_map, 2), round(sy_map, 2)]
-                if math.hypot(s_proj_pt[0] - pts_out[-1][0], s_proj_pt[1] - pts_out[-1][1]) >= 0.45:
-                    pts_out.append(s_proj_pt)
-            for nid in chain:
-                rx, ry = round(nodes_map[nid][0], 2), round(nodes_map[nid][1], 2)
-                if math.hypot(rx - pts_out[-1][0], ry - pts_out[-1][1]) >= 0.55:
-                    pts_out.append([rx, ry])
-            if d_acc_e >= 0.45:
-                e_proj_pt = [round(ex_map, 2), round(ey_map, 2)]
-                if math.hypot(e_proj_pt[0] - pts_out[-1][0], e_proj_pt[1] - pts_out[-1][1]) >= 0.45:
-                    pts_out.append(e_proj_pt)
-            end_pt = [round(x1, 2), round(y1, 2)]
-            if math.hypot(end_pt[0] - pts_out[-1][0], end_pt[1] - pts_out[-1][1]) >= 0.45:
-                pts_out.append(end_pt)
-            else:
-                pts_out[-1] = end_pt
+        if best_choice is None and best_same is not None:
+            tot_m_s, sc_s, ec_s = best_same
+            pts_same: List[List[float]] = [[round(x0, 2), round(y0, 2)]]
+            for px_c, py_c in ((sc_s[6], sc_s[7]), (ec_s[6], ec_s[7]), (x1, y1)):
+                rpt = [round(px_c, 2), round(py_c, 2)]
+                if math.hypot(rpt[0] - pts_same[-1][0], rpt[1] - pts_same[-1][1]) >= 0.45:
+                    pts_same.append(rpt)
+            pts_same[-1] = [round(x1, 2), round(y1, 2)]
             return {
-                "walk_meters": round(max(4.0, total_road_walk), 1),
+                "walk_meters": round(max(4.0, tot_m_s), 1),
                 "direct_meters": round(d_direct, 1),
-                "mode": "walkway_network" if used_walkway else "road_network",
-                "path_points": pts_out,
+                "mode": "walkway_network" if sc_s[4] == "walkway" else "road_network",
+                "path_points": pts_same,
             }
+
+        if best_choice is not None:
+            total_road_walk, best_end_n, sc_win, ec_win = best_choice
+            if total_road_walk <= max(d_direct * 4.8, d_direct + 95.0):
+                chain: List[int] = []
+                used_walkway = sc_win[4] == "walkway" or ec_win[4] == "walkway"
+                cur = best_end_n
+                while cur != -1:
+                    chain.append(cur)
+                    if prev_kind[cur] == "walkway":
+                        used_walkway = True
+                    cur = prev_arr[cur]
+                chain.reverse()
+                pts_out: List[List[float]] = [[round(x0, 2), round(y0, 2)]]
+                if sc_win[5] >= 0.45:
+                    s_proj_pt = [round(sc_win[6], 2), round(sc_win[7], 2)]
+                    if math.hypot(s_proj_pt[0] - pts_out[-1][0], s_proj_pt[1] - pts_out[-1][1]) >= 0.45:
+                        pts_out.append(s_proj_pt)
+                for nid in chain:
+                    rx, ry = round(nodes_map[nid][0], 2), round(nodes_map[nid][1], 2)
+                    if math.hypot(rx - pts_out[-1][0], ry - pts_out[-1][1]) >= 0.55:
+                        pts_out.append([rx, ry])
+                if ec_win[5] >= 0.45:
+                    e_proj_pt = [round(ec_win[6], 2), round(ec_win[7], 2)]
+                    if math.hypot(e_proj_pt[0] - pts_out[-1][0], e_proj_pt[1] - pts_out[-1][1]) >= 0.45:
+                        pts_out.append(e_proj_pt)
+                end_pt = [round(x1, 2), round(y1, 2)]
+                if math.hypot(end_pt[0] - pts_out[-1][0], end_pt[1] - pts_out[-1][1]) >= 0.45:
+                    pts_out.append(end_pt)
+                else:
+                    pts_out[-1] = end_pt
+                return {
+                    "walk_meters": round(max(4.0, total_road_walk), 1),
+                    "direct_meters": round(d_direct, 1),
+                    "mode": "walkway_network" if used_walkway else "road_network",
+                    "path_points": pts_out,
+                }
 
     blended_m = (0.68 * d_direct + 0.32 * d_manhattan) * 1.12
     return {

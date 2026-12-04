@@ -730,20 +730,23 @@ def build_sanitized_wayfinding_payload(
     origin_unit: str = "",
     origin_xy: Optional[Tuple[float, float]] = None,
     pedestrian_only: bool = False,
+    origin_parking: bool = False,
 ) -> Dict[str, Any]:
     """
-    Deterministic `0ms` `¥0` Sanitized Wayfinding & Heading-Up Turn-by-Turn Engine:
-    - Computes shortest walking polyline on `roads + walkways` to `target_unit`'s exact `(door_x, door_y)`.
-    - Uses 2D cross-product to derive `⬆️ 直行 / ↰ 左转 / ↱ 右转` steps and `heading_deg` (Heading-Up orientation).
-    - Physically strips ALL parking stall polygons when `pedestrian_only=True` (couriers) and strips all
-      camera/owner/commercial metadata for visitors.
+    Deterministic `0ms` `¥0` Pure Pedestrian Wayfinding & Heading-Up Turn-by-Turn Engine:
+    - Strictly computes how a PERSON walks (`人行最短路线`) to `target_unit`'s `(door_x, door_y)`.
+    - Driving routes (`开车寻位`) belong exclusively on the Live Parking page (`看空位并播报`).
+    - Auto-selects the shortest-walk entrance gate by default (instead of vehicular `default_gate`),
+      annotates every gate pill with its exact walking distance (`m`), and provides a 1-tap
+      `parking_origin` (`🅿️ 从停车点走`) for car visitors after parking.
     """
     from app.database import build_road_walk_graph, compute_walk_between_map_points, resolve_unit_door_xy
 
     smap = ctx.db.get_site_map(include_backdrop=False)
     topo = smap.get("topology") or {}
     aspect = max(0.45, min(2.6, float(smap.get("aspect_ratio") or 1.45)))
-    span_m = max(60.0, min(600.0, float((smap.get("meta") or {}).get("span_meters") or 185.0)))
+    meta_s = smap.get("meta") or {}
+    span_m = max(60.0, min(600.0, float(meta_s.get("span_meters") or meta_s.get("estimated_span_meters") or smap.get("estimated_span_meters") or 185.0)))
     world_w = round(100.0 * aspect, 3) if aspect >= 1.0 else 100.0
     world_h = 100.0 if aspect >= 1.0 else round(100.0 / aspect, 3)
     m_per_pct_x = span_m / 100.0
@@ -754,41 +757,92 @@ def build_sanitized_wayfinding_payload(
     door_x, door_y = resolve_unit_door_xy(target_u, topo)
 
     gates = topo.get("gates") or [{"gate_id": "south", "name": "南门入口", "x": 47.0, "y": 96.5}]
-    # Resolve origin (1: explicit tapped xy, 2: tapped reference building, 3: gate or unit's default_gate)
+    road_graph = build_road_walk_graph(smap, span_meters=span_m, buildings=units)
+
+    # Precompute true pedestrian walk distance from EVERY gate so gate pills show exact meters & auto-pick shortest!
+    gates_enriched: List[Dict[str, Any]] = []
+    best_g = gates[0]
+    best_gate_m = 1e9
+    for g_cand in gates:
+        gx_c = float(g_cand.get("x", 47.0))
+        gy_c = float(g_cand.get("y", 96.5))
+        w_cand = compute_walk_between_map_points(gx_c, gy_c, door_x, door_y, road_graph=road_graph, buildings=units)
+        gm = max(3, int(round(float(w_cand.get("walk_meters") or 9999))))
+        gid_c = str(g_cand.get("gate_id") or "")
+        gates_enriched.append(
+            {
+                "gate_id": gid_c,
+                "name": str(g_cand.get("name") or "入口"),
+                "x": gx_c,
+                "y": gy_c,
+                "walk_meters": gm,
+            }
+        )
+        if gm < best_gate_m:
+            best_gate_m = gm
+            best_g = g_cand
+    for ge in gates_enriched:
+        ge["is_nearest"] = ge["gate_id"] == str(best_g.get("gate_id") or "")
+
+    # For car visitors (`not pedestrian_only`), resolve the recommended / nearest parking drop-off point for post-park walking!
+    parking_origin_info: Optional[Dict[str, Any]] = None
+    if not pedestrian_only:
+        pk_x, pk_y, pk_lbl = None, None, ""
+        try:
+            rec_pk = ctx.recommender.recommend(unit_id=target_u["unit_id"], vehicle_type="sedan", acquire_lock=False)
+            dw = rec_pk.get("door_walk_path")
+            prim = rec_pk.get("primary")
+            if dw and dw.get("target_x") is not None and dw.get("target_y") is not None:
+                pk_x, pk_y = float(dw["target_x"]), float(dw["target_y"])
+                pk_lbl = str((prim or {}).get("zone_name") or "推荐停车点")
+        except Exception:
+            pass
+        if pk_x is None:
+            placed_spots = [sp for sp in ctx.db.list_spots() if sp.get("map_x") is not None and sp.get("spot_type") != "no_parking_zone"]
+            if placed_spots:
+                near_sp = min(placed_spots, key=lambda s: math.hypot(float(s["map_x"]) - door_x, float(s["map_y"]) - door_y))
+                pk_x, pk_y = float(near_sp["map_x"]), float(near_sp["map_y"])
+                pk_lbl = "就近停车点"
+        if pk_x is not None and pk_y is not None:
+            w_pk = compute_walk_between_map_points(pk_x, pk_y, door_x, door_y, road_graph=road_graph, buildings=units)
+            parking_origin_info = {
+                "label": pk_lbl[:10],
+                "x": round(pk_x, 2),
+                "y": round(pk_y, 2),
+                "walk_meters": max(3, int(round(float(w_pk.get("walk_meters") or 15.0)))),
+            }
+
+    # Resolve origin (1: explicit parking spot, 2: explicit xy, 3: reference building, 4: explicit or shortest-walk gate)
     origin_label = "当前位置"
     active_gate_id = ""
-    road_graph = build_road_walk_graph(smap)
-    if origin_xy is not None:
+    active_origin_kind = "gate"
+    if origin_parking and parking_origin_info is not None:
+        ox, oy = parking_origin_info["x"], parking_origin_info["y"]
+        origin_label = parking_origin_info["label"]
+        active_origin_kind = "parking"
+    elif origin_xy is not None:
         ox, oy = max(1.0, min(99.0, float(origin_xy[0]))), max(1.0, min(99.0, float(origin_xy[1])))
         origin_label = "您点选的位置"
+        active_origin_kind = "custom"
     elif origin_unit:
         ref_u = next((u for u in units if u["unit_id"] == origin_unit), None)
         if ref_u:
             ox, oy = resolve_unit_door_xy(ref_u, topo)
             origin_label = f"{ref_u['unit_id'].split('-')[0]}号楼旁"
+            active_origin_kind = "unit"
         else:
-            ox, oy = float(gates[0].get("x", 47.0)), float(gates[0].get("y", 96.5))
-            active_gate_id = str(gates[0].get("gate_id") or "south")
-            origin_label = str(gates[0].get("name") or "小区大门")
+            ox, oy = float(best_g.get("x", 47.0)), float(best_g.get("y", 96.5))
+            active_gate_id = str(best_g.get("gate_id") or "south")
+            origin_label = str(best_g.get("name") or "小区大门")
     else:
-        pref_gid = origin_gate or str(target_u.get("default_gate") or "").split(",")[0].strip()
-        chosen_g = next((g for g in gates if str(g.get("gate_id") or "") == pref_gid), None)
+        chosen_g = next((g for g in gates if str(g.get("gate_id") or "") == origin_gate), None) if origin_gate else None
         if not chosen_g:
-            best_g = gates[0]
-            best_m = 1e9
-            for g_cand in gates:
-                w_cand = compute_walk_between_map_points(
-                    float(g_cand.get("x", 47.0)), float(g_cand.get("y", 96.5)), door_x, door_y, road_graph=road_graph
-                )
-                if float(w_cand.get("walk_meters") or 9999) < best_m:
-                    best_m = float(w_cand["walk_meters"])
-                    best_g = g_cand
             chosen_g = best_g
         ox, oy = float(chosen_g.get("x", 47.0)), float(chosen_g.get("y", 96.5))
         active_gate_id = str(chosen_g.get("gate_id") or "south")
         origin_label = str(chosen_g.get("name") or "小区入口")
 
-    walk_res = compute_walk_between_map_points(ox, oy, door_x, door_y, road_graph=road_graph)
+    walk_res = compute_walk_between_map_points(ox, oy, door_x, door_y, road_graph=road_graph, buildings=units)
     raw_pts = walk_res.get("path_points") or [[ox, oy], [door_x, door_y]]
     total_m = max(3, int(round(float(walk_res.get("walk_meters") or 30.0))))
 
@@ -844,14 +898,14 @@ def build_sanitized_wayfinding_payload(
                 turn_points.append({"x": round(p0[0], 2), "y": round(p0[1], 2), "icon": "↱", "action": "right", "label": "右转"})
 
     if first_turn_Action == "left":
-        headline = f"↰ 前方左转 · 全程 {total_m}m"
-        sub_line = f"从{origin_label}直行 {first_turn_after_m}m 后左转，即达 {target_u.get('name') or target_unit_id}"
+        headline = f"🚶 步行左转 · 最短 {total_m}m"
+        sub_line = f"人行路线：从{origin_label}直行 {first_turn_after_m}m 后左转，即达 {target_u.get('name') or target_unit_id}"
     elif first_turn_Action == "right":
-        headline = f"↱ 前方右转 · 全程 {total_m}m"
-        sub_line = f"从{origin_label}直行 {first_turn_after_m}m 后右转，即达 {target_u.get('name') or target_unit_id}"
+        headline = f"🚶 步行右转 · 最短 {total_m}m"
+        sub_line = f"人行路线：从{origin_label}直行 {first_turn_after_m}m 后右转，即达 {target_u.get('name') or target_unit_id}"
     else:
-        headline = f"⬆️ 沿路直达 · 约 {total_m}m"
-        sub_line = f"从{origin_label}顺路直行约 {total_m}m 即达 {target_u.get('name') or target_unit_id}"
+        headline = f"🚶 步行直达 · 约 {total_m}m"
+        sub_line = f"人行路线：从{origin_label}顺路直行约 {total_m}m 即达 {target_u.get('name') or target_unit_id}"
 
     # Heading-Up rotation angle: orient initial travel vector `(dx_svg, dy_svg)` straight UP (`-90°` in SVG coords)
     dx_svg = (simp_pts[1][0] - simp_pts[0][0]) * (world_w / 100.0)
@@ -887,23 +941,8 @@ def build_sanitized_wayfinding_payload(
             }
         )
 
-    # Strictly zero stall polygons when `pedestrian_only=True` (courier mode!)
+    # Pure pedestrian wayfinding surface: strip parking stall polygons to avoid mixing driving vs walking!
     sanitized_spots: List[Dict[str, Any]] = []
-    if not pedestrian_only:
-        for sp in ctx.db.list_spots():
-            if sp.get("spot_type") == "no_parking_zone" or sp.get("map_x") is None:
-                continue
-            sanitized_spots.append(
-                {
-                    "spot_id": sp["spot_id"],
-                    "status": "FREE" if str(sp.get("status") or "").upper() == "FREE" else "OCCUPIED",
-                    "map_x": sp["map_x"],
-                    "map_y": sp["map_y"],
-                    "map_w": sp.get("map_w") or 2.6,
-                    "map_h": sp.get("map_h") or 4.8,
-                    "map_angle": sp.get("map_angle") or 0.0,
-                }
-            )
 
     return {
         "ok": True,
@@ -916,7 +955,14 @@ def build_sanitized_wayfinding_payload(
         "summary_instruction": sub_line,
         "walk_meters": total_m,
         "eta_minutes": max(1, int(math.ceil(total_m / 68.0))),
-        "origin": {"label": origin_label, "gate_id": active_gate_id, "x": round(ox, 2), "y": round(oy, 2)},
+        "origin": {
+            "label": origin_label,
+            "kind": active_origin_kind,
+            "gate_id": active_gate_id,
+            "x": round(ox, 2),
+            "y": round(oy, 2),
+        },
+        "parking_origin": parking_origin_info,
         "target": {
             "unit_id": target_u["unit_id"],
             "unit_name": target_u.get("name") or target_u["unit_id"],
@@ -927,7 +973,7 @@ def build_sanitized_wayfinding_payload(
         "turn_steps": steps,
         "turn_points": turn_points,
         "greens": [{"x": float(gr.get("x", 0)), "y": float(gr.get("y", 0)), "w": float(gr.get("w", 0)), "h": float(gr.get("h", 0))} for gr in (topo.get("greens") or [])],
-        "gates": [{"gate_id": str(g.get("gate_id") or ""), "name": str(g.get("name") or "入口"), "x": float(g.get("x", 47.0)), "y": float(g.get("y", 96.5))} for g in gates],
+        "gates": gates_enriched,
         "roads": [{"points": r.get("points") or [], "width": float(r.get("width") or 4.4)} for r in (topo.get("roads") or []) if r.get("points")],
         "walkways": [{"points": w.get("points") or []} for w in (topo.get("walkways") or []) if w.get("points")],
         "buildings": sanitized_buildings,
@@ -2914,6 +2960,7 @@ def try_handle_visitor_and_inspection_http(
                 origin_unit=str((qs.get("origin_unit") or [""])[0]).strip(),
                 origin_xy=orig_xy,
                 pedestrian_only=ped_only,
+                origin_parking=str((qs.get("origin_parking") or ["0"])[0]).strip() == "1",
             )
             if gps_meta:
                 wf["origin"]["label"] = gps_meta["landmark_label"]

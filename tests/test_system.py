@@ -10721,7 +10721,7 @@ class CommunityParkingSystemTests(unittest.TestCase):
                     if isinstance(node, _ast.JoinedStr):
                         for v_node in node.values:
                             if isinstance(v_node, _ast.FormattedValue):
-                                seg_py = _ast.get_source_segment(src_py, v_node) or ""
+                                seg_py = _ast.get_source_segment(src_py, v_node.value) or ""
                                 self.assertNotIn("\\", seg_py, f"Python 3.11 f-string backslash in {py_f.name}:{v_node.lineno}")
         finally:
             reg.update_workspace("default", {"clear_admin_token": True, "clear_patrol_token": True, "clear_access_token": True})

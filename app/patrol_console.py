@@ -24,29 +24,40 @@ def render_patrol_guard_html(community_name: str, workspace_id: str = "default")
 <link rel="icon" type="image/svg+xml" href="/brand/steward-patrol-shield.svg"/>
 <title>{esc(community_name)} · 物业巡逻管家工作台</title>
 <style>
-:root{{color-scheme:light dark;--bg:#f2f4f7;--card:#ffffff;--sub:#f5f7fa;--text:#1d1d1f;--muted:#6e6e73;--line:rgba(15,23,42,0.09);--green:#059669;--amber:#d97706;--accent:#0071e3}}
-@media (prefers-color-scheme: dark){{:root{{--bg:#0b0f17;--card:#161b26;--sub:#1e293b;--text:#f8fafc;--muted:#94a3b8;--line:rgba(148,163,184,0.18);--green:#10b981;--amber:#f59e0b;--accent:#38bdf8}}}}
+:root{{color-scheme:light dark;--cp-font-scale:1;--bg:#f2f4f7;--card:#ffffff;--sub:#f5f7fa;--text:#1d1d1f;--muted:#6e6e73;--line:rgba(15,23,42,0.09);--green:#059669;--amber:#d97706;--accent:#0071e3;--active-tint:rgba(0,113,227,0.065);--active-border:rgba(0,113,227,0.28)}}
+@media (prefers-color-scheme: dark){{:root{{--bg:#0b0f17;--card:#161b26;--sub:#1e293b;--text:#f8fafc;--muted:#94a3b8;--line:rgba(148,163,184,0.18);--green:#10b981;--amber:#f59e0b;--accent:#38bdf8;--active-tint:rgba(56,189,248,0.095);--active-border:rgba(56,189,248,0.34)}}}}
+html.font-scale-lg{{--cp-font-scale:1.14}}
+html.font-scale-xl{{--cp-font-scale:1.26}}
+@supports (zoom: 1.14){{html.font-scale-lg .shell,html.font-scale-xl .shell,html.font-scale-lg .act-sheet,html.font-scale-xl .act-sheet{{zoom:var(--cp-font-scale)}}}}
+@supports not (zoom: 1.14){{html.font-scale-lg{{font-size:114%}}html.font-scale-xl{{font-size:126%}}}}
 [hidden]{{display:none !important}}
 *{{box-sizing:border-box;-webkit-tap-highlight-color:transparent}}
-body{{margin:0;padding:12px 12px 40px;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif}}
+body{{margin:0;padding:12px 12px 44px;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif}}
 .shell{{max-width:720px;margin:0 auto;display:flex;flex-direction:column;gap:10px}}
-.card{{background:var(--card);border:0.5px solid var(--line);border-radius:18px;padding:13px 14px;box-shadow:0 2px 14px rgba(15,23,42,0.04)}}
+.card{{background:var(--card);border:0.5px solid var(--line);border-radius:18px;padding:13px 14px;box-shadow:0 2px 14px rgba(15,23,42,0.04);transition:background 0.2s ease,border-color 0.2s ease,box-shadow 0.2s ease}}
 h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
 .muted{{font-size:12px;color:var(--muted);margin:0}}
 .btn{{min-height:42px;padding:0 13px;border-radius:11px;border:none;background:var(--accent);color:#fff;font-size:13px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;text-decoration:none;flex-shrink:0;white-space:nowrap;transition:transform 0.1s ease,opacity 0.15s ease}}
 .btn:active{{transform:scale(0.97)}}
 .btn:disabled{{opacity:0.55;cursor:not-allowed}}
 .btn-green{{background:var(--green)}}
-.btn-ghost{{background:var(--sub);color:var(--text);border:0.5px solid var(--line);min-height:38px;font-size:12.5px;font-weight:650}}
-.btn-icon{{min-width:38px;padding:0 10px}}
+.btn-ghost{{background:var(--sub);color:var(--text);border:0.5px solid var(--line);min-height:36px;font-size:12.5px;font-weight:650;padding:0 10px}}
+.btn-icon{{min-width:36px;padding:0 9px}}
+.hdr-bar{{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap}}
+.hdr-brand{{display:flex;align-items:center;gap:7px;flex:1 1 132px;min-width:0}}
+.hdr-sub{{font-size:10.5px;font-weight:700;color:var(--green);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.hdr-tools{{display:inline-flex;align-items:center;gap:4px;flex-wrap:nowrap;margin-left:auto;max-width:100%}}
+.btn-hdr{{min-height:32px;height:32px;padding:0 7.5px;font-size:12px;border-radius:9px}}
 .inp{{min-height:42px;width:100%;padding:0 12px;border-radius:11px;border:1px solid var(--line);background:var(--sub);color:var(--text);font-size:16px}}
 .row > .inp{{flex:1;min-width:0}}
-/* Independent Collapsible Bento Section Cards */
+/* Exclusive Accordion Cards with Subtle Active Workspace Tint */
+.fold-card:not(.is-folded){{background:linear-gradient(180deg,var(--active-tint) 0%,var(--card) 56px);border-color:var(--active-border);box-shadow:0 6px 20px rgba(0,113,227,0.07)}}
+.fold-card:not(.is-folded) .fold-ic{{background:var(--active-tint);color:var(--accent);border-color:var(--active-border)}}
 .fold-head{{display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;user-select:none}}
 .fold-title-wrap{{display:flex;align-items:center;gap:8px;min-width:0}}
-.fold-ic{{width:28px;height:28px;border-radius:8px;background:var(--sub);color:var(--text);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;border:0.5px solid var(--line)}}
+.fold-ic{{width:28px;height:28px;border-radius:8px;background:var(--sub);color:var(--text);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;border:0.5px solid var(--line);transition:background 0.18s ease,color 0.18s ease}}
 .fold-head h2{{margin:0;font-size:14.5px;font-weight:750;letter-spacing:-0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
-.fold-right{{display:inline-flex;align-items:center;gap:7px;flex-shrink:0}}
+.fold-right{{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}}
 .fold-pill{{padding:2.5px 8px;border-radius:999px;background:var(--sub);border:0.5px solid var(--line);font-size:11px;font-weight:650;color:var(--muted);white-space:nowrap}}
 .fold-pill.is-ok{{background:rgba(5,150,105,0.1);color:var(--green);border-color:rgba(5,150,105,0.22)}}
 .fold-pill.is-warn{{background:rgba(217,119,6,0.12);color:var(--amber);border-color:rgba(217,119,6,0.26)}}
@@ -57,6 +68,18 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
 .sub-fold{{margin-top:8px;padding:7px 10px;border-radius:11px;background:var(--sub);border:0.5px solid var(--line);font-size:12px}}
 .sub-fold summary{{cursor:pointer;color:var(--muted);font-weight:600;list-style:none;display:flex;align-items:center;justify-content:space-between}}
 .sub-fold summary::-webkit-details-marker{{display:none}}
+/* Editable Global Preset Combobox (`常用 ▾` + `✕` delete + `＋存常用`) */
+.combo-wrap{{position:relative;flex:1 1 220px;min-width:0;display:flex;gap:6px;align-items:center}}
+.combo-box{{position:relative;flex:1;min-width:0;display:flex;align-items:center}}
+.combo-box .inp{{padding-right:64px}}
+.combo-trig{{position:absolute;right:5px;top:50%;transform:translateY(-50%);height:30px;padding:0 8px;border-radius:8px;border:0.5px solid var(--line);background:var(--card);color:var(--text);font-size:11.5px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:3px}}
+@media (max-width:520px){{.combo-wrap{{flex-basis:100%}}}}
+.combo-menu{{position:absolute;left:0;right:0;top:calc(100% + 5px);z-index:80;background:var(--card);border:1px solid var(--line);border-radius:13px;box-shadow:0 12px 28px rgba(15,23,42,0.16);max-height:210px;overflow-y:auto;padding:5px}}
+.combo-opt{{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 9px;border-radius:9px;font-size:13px;cursor:pointer}}
+.combo-opt:hover,.combo-opt:active{{background:var(--sub)}}
+.combo-opt-txt{{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+.combo-del{{width:24px;height:24px;border-radius:6px;border:none;background:transparent;color:var(--muted);font-size:13px;cursor:pointer;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center}}
+.combo-del:hover{{background:rgba(220,38,38,0.12);color:#dc2626}}
 /* 4-Wheel Mechanical Combination Lock Drum */
 .lock-bar{{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 12px;border-radius:14px;background:var(--sub);border:0.5px solid var(--line);margin-bottom:8px}}
 .lock-lbl{{font-size:11.5px;font-weight:700;color:var(--muted);line-height:1.3}}
@@ -68,18 +91,21 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
 .drum-item{{height:28px;scroll-snap-align:center;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:800;color:var(--muted);font-variant-numeric:tabular-nums;user-select:none;cursor:pointer;transition:color 0.12s ease,transform 0.12s ease}}
 .drum-item.is-selected{{color:var(--accent);font-size:20px;transform:scale(1.06)}}
 .row{{display:flex;gap:8px;align-items:center;flex-wrap:wrap}}
-.lights{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:8px 0}}
-.lbox{{padding:9px 10px;border-radius:12px;background:var(--sub);border:0.5px solid var(--line);display:flex;align-items:center;gap:8px}}
-.ldot{{width:10px;height:10px;border-radius:50%;flex-shrink:0}}
+/* Horizontal 3-Lights on ALL screens including 360px-390px mobile */
+.lights{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:8px 0}}
+.lbox{{padding:8px 8px;border-radius:12px;background:var(--sub);border:0.5px solid var(--line);display:flex;align-items:center;gap:6px;min-width:0}}
+.lbox > div{{min-width:0;flex:1}}
+@media (max-width:390px){{.lbox{{padding:7px 6px;gap:5px}}.lbox strong{{font-size:15.5px}}}}
+.ldot{{width:9px;height:9px;border-radius:50%;flex-shrink:0}}
 .l-red .ldot{{background:#ef4444;box-shadow:0 0 0 3px rgba(239,68,68,0.16)}}
 .l-yel .ldot{{background:#eab308;box-shadow:0 0 0 3px rgba(234,179,8,0.18)}}
 .l-org .ldot{{background:#f97316;box-shadow:0 0 0 3px rgba(249,115,22,0.18)}}
-.lbox strong{{font-size:18px;font-weight:800;display:block;line-height:1.1;font-variant-numeric:tabular-nums}}
-.lbox span{{font-size:11.5px;color:var(--muted)}}
+.lbox strong{{font-size:17px;font-weight:800;display:block;line-height:1.1;font-variant-numeric:tabular-nums}}
+.lbox span{{font-size:11px;color:var(--muted);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
 .ticket{{padding:10px 12px;border-radius:12px;background:var(--sub);border:1px solid rgba(217,119,6,0.32);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}}
-.preset-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:7px;margin-bottom:8px}}
-.zone-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:7px;margin-top:8px}}
+.zone-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:7px;margin-top:8px}}
 .zone-box{{padding:8px 10px;border-radius:10px;background:var(--sub);border:0.5px solid var(--line);display:flex;justify-content:space-between;align-items:center;font-size:12px}}
+.p-toast{{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:960;padding:10px 16px;border-radius:999px;background:rgba(15,23,42,0.92);color:#fff;font-size:13px;font-weight:650;box-shadow:0 8px 24px rgba(0,0,0,0.22);white-space:nowrap;max-width:92vw;overflow:hidden;text-overflow:ellipsis}}
 /* Apple iOS Action Sheet & Live Camera Viewfinder */
 .act-overlay{{position:fixed;inset:0;z-index:900;background:rgba(15,23,42,0.42);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);display:flex;align-items:flex-end;justify-content:center;padding:12px 12px max(14px,env(safe-area-inset-bottom))}}
 .act-sheet{{width:100%;max-width:420px;display:flex;flex-direction:column;gap:8px}}
@@ -92,24 +118,24 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
 .cam-sheet{{width:100%;max-width:460px;background:var(--card);border-radius:20px;padding:14px;border:0.5px solid var(--line);display:flex;flex-direction:column;gap:10px}}
 .cam-box{{position:relative;width:100%;aspect-ratio:16/10;background:#000;border-radius:14px;overflow:hidden}}
 .cam-box video{{width:100%;height:100%;object-fit:cover;display:block}}
-@media (max-width:520px){{.lights{{grid-template-columns:1fr}}}}
 </style>
 </head>
 <body>
 <div class="shell">
-  <header class="card" style="padding:11px 13px;">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-      <div style="display:flex;align-items:center;gap:9px;min-width:0;">
-        <img src="/brand/steward-patrol-shield.svg" alt="" width="34" height="34" style="border-radius:9px;flex-shrink:0;"/>
-        <div style="min-width:0;">
-          <div style="font-size:10.5px;font-weight:700;color:var(--green);">物业巡逻管家工作台 · 零原图智巡</div>
+  <header class="card" style="padding:10px 12px;">
+    <div class="hdr-bar">
+      <div class="hdr-brand">
+        <img src="/brand/steward-patrol-shield.svg" alt="" width="30" height="30" style="border-radius:8px;flex-shrink:0;"/>
+        <div style="min-width:0;flex:1;">
+          <div class="hdr-sub">物业巡逻管家 · 零原图智巡</div>
           <h1 id="pCommTitle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{esc(community_name)}</h1>
         </div>
       </div>
-      <div class="row" style="gap:6px;">
-        <button id="pSoundToggleBtn" type="button" class="btn btn-ghost btn-icon" aria-pressed="true" title="开关拨轮齿轮咔嗒音效">音效</button>
-        <button id="pSharePortalBtn" type="button" class="btn btn-ghost">分享</button>
-        <a href="/{f'w/{ws_js}/' if ws_js != 'default' else ''}" class="btn btn-ghost">大图</a>
+      <div class="hdr-tools">
+        <button id="pFontScaleBtn" type="button" class="btn btn-ghost btn-hdr" title="切换全局字号大小（标准 / 大字 / 特大）" aria-label="切换字号大小">Aa</button>
+        <button id="pSoundToggleBtn" type="button" class="btn btn-ghost btn-hdr" aria-pressed="true" title="开关拨轮齿轮咔嗒音效">音效</button>
+        <button id="pSharePortalBtn" type="button" class="btn btn-ghost btn-hdr">分享</button>
+        <a href="/{f'w/{ws_js}/' if ws_js != 'default' else ''}" class="btn btn-ghost btn-hdr">大图</a>
       </div>
     </div>
   </header>
@@ -123,34 +149,7 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
     <p id="pAuthErr" style="color:#dc2626;font-size:12.5px;margin:8px 0 0;"></p>
   </section>
 
-  <!-- 独立折叠区 1：全区车位自动巡检三色看板 -->
-  <section class="card fold-card" data-fold-id="kanban">
-    <div class="fold-head" data-fold-toggle="kanban" role="button" tabindex="0" aria-expanded="true">
-      <div class="fold-title-wrap">
-        <span class="fold-ic" aria-hidden="true">
-          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 12.5V8M8 12.5V3.5M13 12.5V6"/></svg>
-        </span>
-        <h2>全区车位自动巡检看板</h2>
-      </div>
-      <div class="fold-right">
-        <span id="pKanbanFoldPill" class="fold-pill">同步中…</span>
-        <button id="pRefreshBtn" type="button" class="btn btn-ghost btn-icon" style="min-height:30px;padding:0 8px;" title="立即刷新">↻</button>
-        <span class="fold-chev" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 4.2 6 7.8l3.5-3.6"/></svg></span>
-      </div>
-    </div>
-    <div class="fold-body">
-      <p class="muted" id="pBoardSummary" style="margin-bottom:6px;">正在同步全院总余位与自动巡检状态…</p>
-      <div class="lights">
-        <div class="lbox l-red"><span class="ldot"></span><div><strong id="pRedCnt">0</strong><span>禁停区违停</span></div></div>
-        <div class="lbox l-yel"><span class="ldot"></span><div><strong id="pYelCnt">0</strong><span>一车占多位</span></div></div>
-        <div class="lbox l-org"><span class="ldot"></span><div><strong id="pOrgCnt">0</strong><span>电瓶车/杂物霸位</span></div></div>
-      </div>
-      <div id="pTicketsBox" style="display:flex;flex-direction:column;gap:7px;"></div>
-      <div id="pZonesBox" class="zone-grid"></div>
-    </div>
-  </section>
-
-  <!-- 独立折叠区 2：门岗访客极速核验 & 车牌补绑 -->
+  <!-- 高频第 1 区（默认展开）：门岗访客极速核验 & 识牌放行 -->
   <section class="card fold-card" data-fold-id="gate">
     <div class="fold-head" data-fold-toggle="gate" role="button" tabindex="0" aria-expanded="true">
       <div class="fold-title-wrap">
@@ -160,7 +159,7 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
         <h2>门岗访客核验与识牌放行</h2>
       </div>
       <div class="fold-right">
-        <span class="fold-pill is-ok">内存识牌即焚</span>
+        <span class="fold-pill is-ok">高频 · 识牌即焚</span>
         <span class="fold-chev" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 4.2 6 7.8l3.5-3.6"/></svg></span>
       </div>
     </div>
@@ -200,9 +199,9 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
     </div>
   </section>
 
-  <!-- 独立折叠区 3：巡逻异常随手拍 & 查访客挪车 -->
-  <section class="card fold-card" data-fold-id="vio">
-    <div class="fold-head" data-fold-toggle="vio" role="button" tabindex="0" aria-expanded="true">
+  <!-- 第 2 区（点开即互斥收起其他区）：巡逻违停上报与查挪车 -->
+  <section class="card fold-card is-folded" data-fold-id="vio">
+    <div class="fold-head" data-fold-toggle="vio" role="button" tabindex="0" aria-expanded="false">
       <div class="fold-title-wrap">
         <span class="fold-ic" aria-hidden="true">
           <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 14.2 13H1.8L8 2.2Z"/><path d="M8 6.4v3.2M8 11.4h.01"/></svg>
@@ -216,12 +215,19 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
     </div>
     <div class="fold-body">
       <div class="row" style="margin-bottom:8px;">
-        <select id="pVioTypeSel" class="inp" style="flex:1;min-width:170px;">
+        <select id="pVioTypeSel" class="inp" style="flex:1;min-width:165px;">
           <option value="no_parking_violation">禁停区 / 消防道违停</option>
           <option value="multi_stall_straddle">停车不规范（一车占多位）</option>
           <option value="ebike_occupying_stall">电瓶车 / 杂物占机动车位</option>
         </select>
-        <input id="pVioLocInp" type="text" class="inp" style="flex:1;min-width:130px;" placeholder="位置（如 3栋南侧）"/>
+        <div class="combo-wrap">
+          <div class="combo-box">
+            <input id="pVioLocInp" type="text" class="inp" maxlength="48" placeholder="违停位置（可点常用或手输）"/>
+            <button id="pLocDropBtn" type="button" class="combo-trig" title="选择或删除全区常用位置">常用 ▾</button>
+            <div id="pLocDropMenu" class="combo-menu" hidden></div>
+          </div>
+          <button id="pLocSavePresetBtn" type="button" class="btn btn-ghost" title="将当前输入位置存为全区物业共享常用项">＋存</button>
+        </div>
       </div>
       <div class="row" style="flex-wrap:nowrap;">
         <button id="pVioImgBtn" type="button" class="btn btn-ghost" title="拍照或从相册选图识别车牌">
@@ -237,7 +243,34 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
     </div>
   </section>
 
-  <!-- 独立折叠区 4：院内便民急事置顶广播（低频默认可收折） -->
+  <!-- 第 3 区：全区车位自动巡检看板（标题胶囊常驻显示全绿/余位，点开三色灯一排横展） -->
+  <section class="card fold-card is-folded" data-fold-id="kanban">
+    <div class="fold-head" data-fold-toggle="kanban" role="button" tabindex="0" aria-expanded="false">
+      <div class="fold-title-wrap">
+        <span class="fold-ic" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 12.5V8M8 12.5V3.5M13 12.5V6"/></svg>
+        </span>
+        <h2>全区车位自动巡检看板</h2>
+      </div>
+      <div class="fold-right">
+        <span id="pKanbanFoldPill" class="fold-pill">同步中…</span>
+        <button id="pRefreshBtn" type="button" class="btn btn-ghost btn-icon" style="min-height:28px;padding:0 7px;" title="立即刷新">↻</button>
+        <span class="fold-chev" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 4.2 6 7.8l3.5-3.6"/></svg></span>
+      </div>
+    </div>
+    <div class="fold-body">
+      <p class="muted" id="pBoardSummary" style="margin-bottom:6px;">正在同步全院总余位与自动巡检状态…</p>
+      <div class="lights">
+        <div class="lbox l-red"><span class="ldot"></span><div style="min-width:0;"><strong id="pRedCnt">0</strong><span>禁停违停</span></div></div>
+        <div class="lbox l-yel"><span class="ldot"></span><div style="min-width:0;"><strong id="pYelCnt">0</strong><span>占多位</span></div></div>
+        <div class="lbox l-org"><span class="ldot"></span><div style="min-width:0;"><strong id="pOrgCnt">0</strong><span>电瓶/霸位</span></div></div>
+      </div>
+      <div id="pTicketsBox" style="display:flex;flex-direction:column;gap:7px;"></div>
+      <div id="pZonesBox" class="zone-grid"></div>
+    </div>
+  </section>
+
+  <!-- 第 4 区：院内便民急事置顶广播（全局可增删常用语下拉） -->
   <section class="card fold-card is-folded" data-fold-id="notice">
     <div class="fold-head" data-fold-toggle="notice" role="button" tabindex="0" aria-expanded="false">
       <div class="fold-title-wrap">
@@ -252,19 +285,61 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
       </div>
     </div>
     <div class="fold-body">
-      <div class="preset-grid">
-        <button type="button" class="btn btn-ghost js-preset" data-ttl="台风强降雨防砸车提醒：请勿停高大乔木下">台风预警</button>
-        <button type="button" class="btn btn-ghost js-preset" data-ttl="今日园林修剪树枝：请留意现场安全锥引导">树木修剪</button>
-        <button type="button" class="btn btn-ghost js-preset" data-ttl="消防通道清障提醒：请保持主环路畅通">消防畅通</button>
-      </div>
       <div class="row" style="flex-wrap:nowrap;">
-        <input id="pNoticeInp" type="text" class="inp" maxlength="60" placeholder="输入物业温馨提示（60字内）"/>
+        <div class="combo-wrap" style="min-width:0;">
+          <div class="combo-box">
+            <input id="pNoticeInp" type="text" class="inp" maxlength="60" placeholder="点选常用语或手输通知（60字内）"/>
+            <button id="pNoticeDropBtn" type="button" class="combo-trig" title="选择或删除全区常用通知">常用 ▾</button>
+            <div id="pNoticeDropMenu" class="combo-menu" hidden></div>
+          </div>
+          <button id="pNoticeSavePresetBtn" type="button" class="btn btn-ghost" title="存为全区物业共享常用通知">＋存</button>
+        </div>
         <button id="pPubNoticeBtn" type="button" class="btn">发布</button>
       </div>
       <p id="pNoticeMsg" class="muted" style="margin-top:6px;"></p>
     </div>
   </section>
+
+  <!-- 第 5 区：住户名册快捷维护（现场给同房号加配偶/家人、新户登记或过户重置） -->
+  <section class="card fold-card is-folded" data-fold-id="roster">
+    <div class="fold-head" data-fold-toggle="roster" role="button" tabindex="0" aria-expanded="false">
+      <div class="fold-title-wrap">
+        <span class="fold-ic" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.2" cy="5.5" r="2.3"/><path d="M2.2 13c.5-2.2 2-3.4 4-3.4s3.5 1.2 4 3.4M12.2 5.2v4M10.2 7.2h4"/></svg>
+        </span>
+        <h2>住户名册维护（加家人/新户）</h2>
+      </div>
+      <div class="fold-right">
+        <span id="pRosterFoldPill" class="fold-pill">零明文脱敏</span>
+        <span class="fold-chev" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 4.2 6 7.8l3.5-3.6"/></svg></span>
+      </div>
+    </div>
+    <div class="fold-body">
+      <p class="muted" style="margin-bottom:8px;">支持同房号并列追加配偶/家人姓名（多业主共享邀客权限）；姓名与手机尾号仅存不可逆哈希。</p>
+      <div class="row" style="margin-bottom:8px;">
+        <select id="pRosterUnitSel" class="inp" style="flex:1;min-width:130px;"></select>
+        <input id="pRosterRoomInp" type="text" class="inp" style="flex:0.8;min-width:95px;" maxlength="12" placeholder="房号(如302)"/>
+      </div>
+      <div class="row" style="flex-wrap:nowrap;">
+        <input id="pRosterNameInp" type="text" class="inp" maxlength="16" placeholder="新增业主/家属姓名"/>
+        <input id="pRosterPhoneInp" type="tel" class="inp" style="max-width:112px;" maxlength="4" placeholder="尾号4位(选)"/>
+        <button id="pRosterAddBtn" type="button" class="btn btn-green">＋添加</button>
+      </div>
+      <div id="pRosterRoomList" class="muted" style="margin-top:8px;"></div>
+      <details class="sub-fold" style="margin-top:8px;">
+        <summary><span>批量粘贴 / AI 智能整理台账或过户重置</span><span>▾</span></summary>
+        <textarea id="pRosterBatchTxt" class="inp" rows="3" style="height:auto;padding:8px 10px;margin-top:7px;font-size:14px;" placeholder="支持粘贴任意格式（如：8幢1单元302 王建国/陈敏 13800136688），点 AI 整理自动识别多业主"></textarea>
+        <div class="row" style="margin-top:7px;justify-content:space-between;">
+          <div class="row" style="gap:6px;">
+            <button id="pRosterAiParseBtn" type="button" class="btn btn-ghost">AI整理导入</button>
+            <button id="pRosterResetUnitBtn" type="button" class="btn btn-ghost" style="color:#dc2626;">本单元过户重置</button>
+          </div>
+        </div>
+      </details>
+    </div>
+  </section>
 </div>
+<div id="pToast" class="p-toast" hidden></div>
 
 <!-- iOS 风格拍照 / 相册二选一抽屉（单按钮入口，明确分流现场拍摄与相册选图） -->
 <div id="pPhotoActionSheet" class="act-overlay" hidden role="dialog" aria-modal="true" aria-label="选择图片来源">
@@ -302,13 +377,58 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
   const WS = "{ws_js}";
   const LS_K = "cp_patrol_tok_" + WS;
   const LS_SND = "cp_patrol_snd_" + WS;
-  const LS_FOLDS = "cp_patrol_folds_" + WS;
+  const LS_FONT = "cp_font_scale";
   let tok = localStorage.getItem(LS_K) || new URLSearchParams(location.search).get("token") || "";
   if (tok) localStorage.setItem(LS_K, tok);
   let soundOn = localStorage.getItem(LS_SND) !== "0";
   const qsWs = WS !== "default" ? "?ws=" + encodeURIComponent(WS) : "";
   const hdrs = () => ({{ "Content-Type": "application/json", "X-Workspace-Admin-Token": tok, "X-Parking-Token": tok }});
   const esc = (s) => String(s || "").replace(/[&<>"']/g, (c) => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}}[c]));
+
+  let toastTimer = null;
+  const showToast = (msg) => {{
+    const t = document.getElementById("pToast");
+    if (!t) return;
+    t.textContent = msg;
+    t.hidden = false;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {{ t.hidden = true; }}, 2600);
+  }};
+
+  const copyTextSyncSafe = (txt) => {{
+    let ok = false;
+    try {{
+      const ta = document.createElement("textarea");
+      ta.value = txt;
+      ta.setAttribute("readonly", "readonly");
+      ta.style.cssText = "position:fixed;top:-999px;left:-999px;opacity:0;";
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, txt.length);
+      ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+    }} catch (_) {{}}
+    if (!ok && navigator.clipboard && navigator.clipboard.writeText) {{
+      navigator.clipboard.writeText(txt).catch(() => {{}});
+    }}
+    return ok;
+  }};
+
+  // Proportional [Aa] Font Scale (`std` 100% / `lg` 112% / `xl` 124%)
+  const applyFontScale = (sc) => {{
+    document.documentElement.classList.remove("font-scale-lg", "font-scale-xl");
+    if (sc === "lg" || sc === "xl") document.documentElement.classList.add("font-scale-" + sc);
+    const fb = document.getElementById("pFontScaleBtn");
+    if (fb) fb.textContent = sc === "xl" ? "Aa+" : sc === "lg" ? "Aa·大" : "Aa";
+  }};
+  applyFontScale(localStorage.getItem(LS_FONT) || "std");
+  document.getElementById("pFontScaleBtn")?.addEventListener("click", () => {{
+    const cur = localStorage.getItem(LS_FONT) || "std";
+    const next = cur === "std" ? "lg" : cur === "lg" ? "xl" : "std";
+    localStorage.setItem(LS_FONT, next);
+    applyFontScale(next);
+    showToast(next === "xl" ? "已切换：特大字号（全页等比放大）" : next === "lg" ? "已切换：大字模式" : "已恢复：标准字号");
+  }});
 
   // Zero-dependency WebAudio Mechanical Gear Detent Click (`咔嗒` sound)
   let gearAudioCtx = null;
@@ -375,31 +495,31 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
     if (soundOn) playGearClick(true);
   }});
 
-  // Independent Collapsible Bento Sections (persisted per guard browser)
-  let foldState = {{}};
-  try {{ foldState = JSON.parse(localStorage.getItem(LS_FOLDS) || "{{}}") || {{}}; }} catch (_) {{}}
-  document.querySelectorAll(".fold-card[data-fold-id]").forEach((secEl) => {{
-    const fid = secEl.getAttribute("data-fold-id");
-    if (Object.prototype.hasOwnProperty.call(foldState, fid)) {{
-      secEl.classList.toggle("is-folded", Boolean(foldState[fid]));
-    }}
+  // Exclusive Accordion: Gate (#1) open by default; clicking a folded card opens it & folds others
+  const allFoldCards = Array.from(document.querySelectorAll(".fold-card[data-fold-id]"));
+  allFoldCards.forEach((secEl) => {{
     const headEl = secEl.querySelector("[data-fold-toggle]");
     headEl?.setAttribute("aria-expanded", secEl.classList.contains("is-folded") ? "false" : "true");
     headEl?.addEventListener("click", (ev) => {{
       if (ev.target.closest("button")) return;
-      const nowFolded = secEl.classList.toggle("is-folded");
-      headEl.setAttribute("aria-expanded", nowFolded ? "false" : "true");
-      foldState[fid] = nowFolded;
-      try {{ localStorage.setItem(LS_FOLDS, JSON.stringify(foldState)); }} catch (_) {{}}
+      const wasFolded = secEl.classList.contains("is-folded");
+      allFoldCards.forEach((other) => {{
+        const shouldFold = other === secEl ? !wasFolded : true;
+        other.classList.toggle("is-folded", shouldFold);
+        other.querySelector("[data-fold-toggle]")?.setAttribute("aria-expanded", shouldFold ? "false" : "true");
+      }});
+      if (wasFolded && secEl.getAttribute("data-fold-id") === "roster") {{
+        loadPatrolRosterUnitsAndList();
+      }}
     }});
   }});
 
-  document.getElementById("pSharePortalBtn").addEventListener("click", async () => {{
+  document.getElementById("pSharePortalBtn").addEventListener("click", () => {{
     const comm = document.getElementById("pCommTitle").textContent || "本小区";
     const u = new URL(WS !== "default" ? `/w/${{WS}}/` : "/", location.origin);
-    const txt = `【${{comm}} · 实时空位伴航与访客通行】\\n打开即播离单元门最近空车位，支持车载免唤醒播报与业主生成访客码：${{u.toString()}}`;
-    if (navigator.clipboard) await navigator.clipboard.writeText(txt).catch(() => {{}});
-    alert("✅ 已复制小区寻位推广卡片，可直接粘贴到业主微信群！");
+    const txt = `【${{comm}} · 实时空位伴航与访客通行】\n打开即播离单元门最近空车位，支持车载免唤醒播报与业主生成访客码：${{u.toString()}}`;
+    copyTextSyncSafe(txt);
+    showToast("已复制小区寻位卡片，可直接粘贴发至微信群");
   }});
 
   async function loadPatrol() {{
@@ -781,14 +901,88 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
       await loadPatrol();
     }} finally {{ btn.disabled = false; }}
   }});
-  document.querySelectorAll(".js-preset").forEach((b) => b.addEventListener("click", () => {{
-    document.getElementById("pNoticeInp").value = b.dataset.ttl || "";
-  }}));
+  // Workspace-Global Editable Dropdowns (`location` & `notice`)
+  let globalPresets = {{ locations: [], notices: [] }};
+  const renderComboMenu = (kind, menuEl, inpEl) => {{
+    const items = kind === "location" ? (globalPresets.locations || []) : (globalPresets.notices || []);
+    if (!items.length) {{
+      menuEl.innerHTML = '<div class="muted" style="padding:8px 10px;">暂无常用项，输入内容点右侧「＋存」即可全区共享</div>';
+      return;
+    }}
+    menuEl.innerHTML = items.map((v) => `<div class="combo-opt" data-pick-val="${{esc(v)}}">
+      <span class="combo-opt-txt">${{esc(v)}}</span>
+      <button type="button" class="combo-del" data-del-val="${{esc(v)}}" title="从全区常用列表中删除">✕</button>
+    </div>`).join("");
+    menuEl.onclick = async (ev) => {{
+      const delBtn = ev.target.closest("[data-del-val]");
+      if (delBtn) {{
+        ev.stopPropagation();
+        const val = delBtn.getAttribute("data-del-val");
+        const r = await fetch("/api/patrol/global-presets" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ kind, action: "delete", value: val }}) }});
+        if (r.ok) {{
+          globalPresets = await r.json();
+          renderComboMenu(kind, menuEl, inpEl);
+          showToast("已从全区常用项移除");
+        }}
+        return;
+      }}
+      const opt = ev.target.closest("[data-pick-val]");
+      if (opt) {{
+        inpEl.value = opt.getAttribute("data-pick-val") || "";
+        menuEl.hidden = true;
+      }}
+    }};
+  }};
+
+  const loadGlobalPresets = async () => {{
+    try {{
+      const r = await fetch("/api/patrol/global-presets" + qsWs);
+      if (r.ok) globalPresets = await r.json();
+    }} catch (_) {{}}
+  }};
+  loadGlobalPresets();
+
+  const bindEditableCombo = (kind, btnId, menuId, inpId, saveBtnId) => {{
+    const trig = document.getElementById(btnId);
+    const menu = document.getElementById(menuId);
+    const inp = document.getElementById(inpId);
+    const saveB = document.getElementById(saveBtnId);
+    trig?.addEventListener("click", (ev) => {{
+      ev.stopPropagation();
+      const openNow = menu.hidden;
+      document.querySelectorAll(".combo-menu").forEach((m) => {{ m.hidden = true; }});
+      if (openNow) {{
+        renderComboMenu(kind, menu, inp);
+        menu.hidden = false;
+      }}
+    }});
+    saveB?.addEventListener("click", async () => {{
+      const v = inp.value.trim();
+      if (!v) {{ showToast("请先输入内容再点「＋存」"); inp.focus(); return; }}
+      const r = await fetch("/api/patrol/global-presets" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ kind, action: "add", value: v }}) }});
+      const d = await r.json().catch(() => ({{}}));
+      if (r.ok) {{
+        globalPresets = d;
+        renderComboMenu(kind, menu, inp);
+        showToast("已存入全区共享常用下拉");
+      }} else {{
+        showToast(d.error || "保存需先解锁物业口令");
+      }}
+    }});
+  }};
+  bindEditableCombo("location", "pLocDropBtn", "pLocDropMenu", "pVioLocInp", "pLocSavePresetBtn");
+  bindEditableCombo("notice", "pNoticeDropBtn", "pNoticeDropMenu", "pNoticeInp", "pNoticeSavePresetBtn");
+  document.addEventListener("click", (ev) => {{
+    if (!ev.target.closest(".combo-wrap")) {{
+      document.querySelectorAll(".combo-menu").forEach((m) => {{ m.hidden = true; }});
+    }}
+  }});
+
   document.getElementById("pPubNoticeBtn").addEventListener("click", async (e) => {{
     const btn = e.currentTarget;
     const title = document.getElementById("pNoticeInp").value.trim();
     const msg = document.getElementById("pNoticeMsg");
-    if (!title) {{ msg.textContent = "⚠️ 请先点选预设或输入提示内容"; return; }}
+    if (!title) {{ msg.textContent = "⚠️ 请先点选常用语或输入提示内容"; return; }}
     btn.disabled = true;
     try {{
       const r = await fetch("/api/patrol/emergency-notice" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ title }}) }});
@@ -798,6 +992,94 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
       if (r.ok) document.getElementById("pNoticeInp").value = "";
     }} finally {{ btn.disabled = false; }}
   }});
+
+  // Mobile Household Co-Owner Roster Management (`#5` folded card)
+  async function refreshPatrolRosterEntries() {{
+    const uid = document.getElementById("pRosterUnitSel")?.value || "";
+    const rmFilter = (document.getElementById("pRosterRoomInp")?.value || "").trim();
+    const box = document.getElementById("pRosterRoomList");
+    const pill = document.getElementById("pRosterFoldPill");
+    if (!box) return;
+    try {{
+      const u = "/api/admin/owner-roster" + (qsWs ? qsWs + "&" : "?") + "unit_id=" + encodeURIComponent(uid);
+      const r = await fetch(u, {{ headers: hdrs() }});
+      if (!r.ok) return;
+      const d = await r.json();
+      if (pill) pill.textContent = d.total > 0 ? `在册 ${{d.total}} 人` : "零明文脱敏";
+      let list = d.entries || [];
+      if (rmFilter) list = list.filter((x) => !x.room_no || x.room_no === rmFilter);
+      box.innerHTML = list.length
+        ? list.slice(0, 24).map((it) => `<span style="display:inline-flex;align-items:center;gap:4px;margin:2px 4px 2px 0;padding:3px 8px;border-radius:999px;background:var(--sub);border:0.5px solid var(--line);font-size:12px;">
+            <strong>${{esc(it.unit_id)}}${{it.room_no ? "·" + esc(it.room_no) + "室" : ""}}</strong> ${{esc(it.owner_name_masked)}}${{it.has_phone_last4 ? "·尾号" : ""}}
+            <button type="button" data-del-rid="${{esc(it.roster_id)}}" style="border:none;background:none;color:var(--muted);cursor:pointer;padding:0 2px;">✕</button>
+          </span>`).join("")
+        : "当前单元/房号暂无在册记录，输入上方姓名点「＋添加」即可登记配偶或新业主";
+    }} catch (_) {{}}
+  }}
+
+  async function loadPatrolRosterUnitsAndList() {{
+    const sel = document.getElementById("pRosterUnitSel");
+    if (sel && !sel.options.length) {{
+      try {{
+        const r = await fetch("/api/visitor/presets" + qsWs);
+        const d = await r.json();
+        sel.innerHTML = (d.units || []).map((u) => `<option value="${{esc(u.unit_id)}}">${{esc(u.name || u.unit_id)}}</option>`).join("");
+      }} catch (_) {{}}
+    }}
+    await refreshPatrolRosterEntries();
+  }}
+  document.getElementById("pRosterUnitSel")?.addEventListener("change", refreshPatrolRosterEntries);
+  document.getElementById("pRosterRoomInp")?.addEventListener("input", refreshPatrolRosterEntries);
+  document.getElementById("pRosterRoomList")?.addEventListener("click", async (ev) => {{
+    const b = ev.target.closest("[data-del-rid]");
+    if (!b) return;
+    await fetch("/api/admin/owner-roster/delete" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ roster_id: b.getAttribute("data-del-rid") }}) }});
+    refreshPatrolRosterEntries();
+  }});
+  document.getElementById("pRosterAddBtn")?.addEventListener("click", async () => {{
+    const uid = document.getElementById("pRosterUnitSel")?.value || "";
+    const rm = document.getElementById("pRosterRoomInp")?.value.trim() || "";
+    const nm = document.getElementById("pRosterNameInp")?.value.trim() || "";
+    const ph = document.getElementById("pRosterPhoneInp")?.value.trim() || "";
+    if (!uid || nm.length < 2) {{ showToast("请选择单元并输入至少2字姓名"); return; }}
+    const r = await fetch("/api/admin/owner-roster/import" + qsWs, {{
+      method: "POST", headers: hdrs(),
+      body: JSON.stringify({{ items: [{{ unit_id: uid, room_no: rm, owner_name: nm, phone_last4: ph }}], replace_all: false }})
+    }});
+    const d = await r.json().catch(() => ({{}}));
+    if (r.ok && d.ok) {{
+      document.getElementById("pRosterNameInp").value = "";
+      document.getElementById("pRosterPhoneInp").value = "";
+      showToast(`已登记同户住户（当前共 ${{d.total_roster}} 人在册）`);
+      refreshPatrolRosterEntries();
+    }} else {{
+      showToast(d.error || "添加失败，请先验证物业口令");
+    }}
+  }});
+  document.getElementById("pRosterAiParseBtn")?.addEventListener("click", async (ev) => {{
+    const raw = document.getElementById("pRosterBatchTxt")?.value.trim() || "";
+    if (!raw) {{ showToast("请先粘贴需要整理的住户名单文本"); return; }}
+    const btn = ev.currentTarget; btn.disabled = true; btn.textContent = "整理中…";
+    try {{
+      const rp = await fetch("/api/admin/owner-roster/parse-preview" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ raw_text: raw, use_ai: true }}) }});
+      const dp = await rp.json();
+      if (!rp.ok || !dp.items?.length) {{ showToast(dp.error || "未识别出有效楼栋单元与姓名"); return; }}
+      const ri = await fetch("/api/admin/owner-roster/import" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ items: dp.items, replace_all: false }}) }});
+      const di = await ri.json();
+      if (ri.ok && di.ok) {{
+        document.getElementById("pRosterBatchTxt").value = "";
+        showToast(`已智能整理并导入 ${{di.imported}} 位业主`);
+        refreshPatrolRosterEntries();
+      }}
+    }} finally {{ btn.disabled = false; btn.textContent = "AI整理导入"; }}
+  }});
+  document.getElementById("pRosterResetUnitBtn")?.addEventListener("click", async () => {{
+    const uid = document.getElementById("pRosterUnitSel")?.value || "";
+    if (!uid) return;
+    const r = await fetch("/api/admin/owner-roster/reset-unit" + qsWs, {{ method: "POST", headers: hdrs(), body: JSON.stringify({{ unit_id: uid, revoke_tenants: true }}) }});
+    if (r.ok) showToast(`已重置 ${{uid}} 单元旧业主与租客设备授权`);
+  }});
+
   loadPatrol();
 }})();
 </script>

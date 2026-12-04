@@ -2416,7 +2416,7 @@ function updateGovernanceSummaryAndNav(data) {
 }
 
 function syncGovernanceViewVisibility() {
-  const mode = ["building", "cameras", "zones"].includes(state.govViewMode)
+  const mode = ["building", "cameras", "zones", "roster"].includes(state.govViewMode)
     ? state.govViewMode
     : "building";
   state.govViewMode = mode;
@@ -2430,7 +2430,11 @@ function syncGovernanceViewVisibility() {
   document.getElementById("govPaneBuildings")?.classList.toggle("hidden", mode !== "building");
   document.getElementById("govPaneCameras")?.classList.toggle("hidden", mode !== "cameras");
   document.getElementById("govPaneZones")?.classList.toggle("hidden", mode !== "zones");
+  document.getElementById("govPaneRoster")?.classList.toggle("hidden", mode !== "roster");
   document.getElementById("btnGovQuickCreateZone")?.classList.toggle("hidden", mode !== "zones");
+  if (mode === "roster" && typeof refreshAdminOwnerRosterPreview === "function") {
+    refreshAdminOwnerRosterPreview();
+  }
 }
 
 function matchesGovSearch(...fields) {
@@ -19897,27 +19901,43 @@ document.addEventListener("DOMContentLoaded", () => {
 async function refreshAdminOwnerRosterPreview() {
   const badge = document.getElementById("wsRosterCountBadge");
   const listEl = document.getElementById("wsRosterListPreview");
-  if (!badge || !listEl) return;
+  const govBadge = document.getElementById("govRosterTotalBadge");
+  const govGrid = document.getElementById("govRosterEntriesGrid");
+  const govUnitSel = document.getElementById("govRosterAddUnitSel");
+  if (govUnitSel && !govUnitSel.options.length && Array.isArray(state.overview?.units)) {
+    govUnitSel.innerHTML = state.overview.units
+      .map((u) => `<option value="${escapeHtml(u.unit_id)}">${escapeHtml(u.name || u.unit_id)}</option>`)
+      .join("");
+  }
   try {
     const res = await apiGet("/api/admin/owner-roster");
     const tot = Number(res.total || 0);
-    badge.textContent = tot > 0 ? `已保护 · ${tot} 户在册` : "未启用 · 公益免核";
+    const labelTxt = tot > 0 ? `已保护 · ${tot} 人在册` : "未启用 · 公益免核";
+    if (badge) badge.textContent = labelTxt;
+    if (govBadge) govBadge.textContent = labelTxt;
     const items = Array.isArray(res.entries) ? res.entries : [];
-    listEl.innerHTML = items.length
-      ? items
-          .slice(0, 40)
-          .map(
-            (r) =>
-              `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:var(--surface-subtle);border:1px solid var(--hairline);">${escapeHtml(
-                r.unit_id
-              )} ${escapeHtml(r.owner_name_masked)}${r.has_phone_last4 ? "·尾号" : ""} <button type="button" data-del-roster="${escapeHtml(
-                r.roster_id
-              )}" style="border:none;background:none;color:var(--text-tertiary);cursor:pointer;padding:0 2px;">✕</button></span>`
-          )
-          .join("")
-      : "<span>尚未导入名册（当前发车码为自填姓名留痕模式）</span>";
+    const renderChip = (r) =>
+      `<span style="display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;background:var(--surface-subtle);border:1px solid var(--hairline);font-size:12px;"><strong>${escapeHtml(
+        r.unit_id
+      )}${r.room_no ? "·" + escapeHtml(r.room_no) + "室" : ""}</strong> ${escapeHtml(
+        r.owner_name_masked
+      )}${r.has_phone_last4 ? "·尾号" : ""} <button type="button" data-del-roster="${escapeHtml(
+        r.roster_id
+      )}" style="border:none;background:none;color:var(--text-tertiary);cursor:pointer;padding:0 2px;">✕</button></span>`;
+    if (listEl) {
+      listEl.innerHTML = items.length
+        ? items.slice(0, 40).map(renderChip).join("")
+        : "<span>尚未导入名册（当前发车码为自填姓名留痕模式）</span>";
+    }
+    if (govGrid) {
+      const filtered = items.filter((r) => matchesGovSearch(r.unit_id, r.room_no, r.owner_name_masked));
+      govGrid.innerHTML = filtered.length
+        ? filtered.slice(0, 160).map(renderChip).join("")
+        : `<span style="font-size:12.5px;color:var(--text-tertiary);">暂无匹配在册住户，可在上方添加同户家人或导入 Excel/CSV 名单</span>`;
+    }
   } catch (_) {
-    badge.textContent = "需管理口令查看";
+    if (badge) badge.textContent = "需管理口令查看";
+    if (govBadge) govBadge.textContent = "需管理口令查看";
   }
 }
 
@@ -20013,6 +20033,142 @@ function initOwnerRosterAdminControls() {
     try {
       await apiPost("/api/admin/owner-roster/reset-unit", { unit_id: uid, revoke_tenants: true });
       showAppleToast(`已重置 ${uid} 单元凭据，旧设备与租客授权已即时失效`);
+    } catch (err) {
+      showAppleToast(err.message, "error");
+    }
+  });
+
+  // Tab-Governance (`#govPaneRoster`) Excel/CSV/TXT + AI Normalization & Co-Owner Controls
+  let stagedFileB64 = "";
+  let stagedFileName = "";
+  let parsedRosterPreviewItems = [];
+
+  document.getElementById("btnGovPickRosterFile")?.addEventListener("click", () => {
+    document.getElementById("govRosterFileInput")?.click();
+  });
+  document.getElementById("govRosterFileInput")?.addEventListener("change", (ev) => {
+    const f = ev.target.files?.[0];
+    if (!f) return;
+    stagedFileName = f.name;
+    const lbl = document.getElementById("govRosterFileNameLbl");
+    if (lbl) lbl.textContent = `已选：${f.name}（点下方 AI 智能整理或规则解析预览）`;
+    const reader = new FileReader();
+    reader.onload = () => {
+      stagedFileB64 = String(reader.result || "");
+    };
+    reader.readAsDataURL(f);
+  });
+
+  const runGovParsePreview = async (useAi) => {
+    const rawTxt = (document.getElementById("govRosterRawTextarea")?.value || "").trim();
+    if (!stagedFileB64 && !rawTxt) {
+      showAppleToast("请先选择 Excel/CSV/TXT 文件或在文本框粘贴名单", "error");
+      return;
+    }
+    try {
+      const d = await apiPost("/api/admin/owner-roster/parse-preview", {
+        raw_text: rawTxt,
+        file_base64: stagedFileB64,
+        filename: stagedFileName,
+        use_ai: Boolean(useAi),
+      });
+      parsedRosterPreviewItems = Array.isArray(d.items) ? d.items : [];
+      const box = document.getElementById("govRosterPreviewContainer");
+      const sum = document.getElementById("govRosterPreviewSummary");
+      const tbl = document.getElementById("govRosterPreviewTable");
+      if (!parsedRosterPreviewItems.length) {
+        showAppleToast("未识别到有效楼栋单元与业主姓名，请检查内容或点 AI 智能整理", "error");
+        return;
+      }
+      box?.classList.remove("hidden");
+      if (sum) {
+        sum.textContent = `${d.engine === "ai_normalized" ? "AI 智能整理完成" : "规则解析完成"}：共识别 ${d.household_count} 户 / ${d.person_count} 位业主（请核对后点右侧确认导入）`;
+      }
+      if (tbl) {
+        tbl.innerHTML = parsedRosterPreviewItems
+          .slice(0, 80)
+          .map(
+            (it) =>
+              `<span style="padding:3px 9px;border-radius:8px;background:var(--surface-subtle);border:1px solid var(--hairline);"><strong>${escapeHtml(
+                it.unit_id
+              )}${it.room_no ? "·" + escapeHtml(it.room_no) + "室" : ""}</strong> ${escapeHtml(
+                it.owner_name_masked
+              )}${it.phone_last4 ? "·尾" + escapeHtml(it.phone_last4) : ""}</span>`
+          )
+          .join("");
+      }
+    } catch (err) {
+      showAppleToast(`解析失败：${err.message}`, "error");
+    }
+  };
+  document.getElementById("btnGovParseAiPreview")?.addEventListener("click", () => runGovParsePreview(true));
+  document.getElementById("btnGovParseFastPreview")?.addEventListener("click", () => runGovParsePreview(false));
+
+  const commitParsedRoster = async (replaceAll) => {
+    if (!parsedRosterPreviewItems.length) return;
+    try {
+      const d = await apiPost("/api/admin/owner-roster/import", {
+        items: parsedRosterPreviewItems,
+        replace_all: Boolean(replaceAll),
+      });
+      parsedRosterPreviewItems = [];
+      stagedFileB64 = "";
+      stagedFileName = "";
+      if (document.getElementById("govRosterRawTextarea")) document.getElementById("govRosterRawTextarea").value = "";
+      if (document.getElementById("govRosterFileNameLbl")) document.getElementById("govRosterFileNameLbl").textContent = "已导入完成";
+      document.getElementById("govRosterPreviewContainer")?.classList.add("hidden");
+      await refreshAdminOwnerRosterPreview();
+      showAppleToast(`成功导入 ${d.imported} 位住户，当前共 ${d.total_roster} 人在册`);
+    } catch (err) {
+      showAppleToast(`导入失败：${err.message}`, "error");
+    }
+  };
+  document.getElementById("btnGovConfirmAppendImport")?.addEventListener("click", () => commitParsedRoster(false));
+  document.getElementById("btnGovConfirmReplaceImport")?.addEventListener("click", () => commitParsedRoster(true));
+
+  document.getElementById("btnGovRosterQuickAdd")?.addEventListener("click", async () => {
+    const uid = document.getElementById("govRosterAddUnitSel")?.value || "";
+    const rm = (document.getElementById("govRosterAddRoomInp")?.value || "").trim();
+    const nm = (document.getElementById("govRosterAddNameInp")?.value || "").trim();
+    const ph = (document.getElementById("govRosterAddPhoneInp")?.value || "").trim();
+    if (!uid || nm.length < 2) {
+      showAppleToast("请选择楼栋单元并输入至少 2 个字的业主或家属姓名", "error");
+      return;
+    }
+    try {
+      const d = await apiPost("/api/admin/owner-roster/import", {
+        items: [{ unit_id: uid, room_no: rm, owner_name: nm, phone_last4: ph }],
+        replace_all: false,
+      });
+      if (document.getElementById("govRosterAddNameInp")) document.getElementById("govRosterAddNameInp").value = "";
+      if (document.getElementById("govRosterAddPhoneInp")) document.getElementById("govRosterAddPhoneInp").value = "";
+      await refreshAdminOwnerRosterPreview();
+      showAppleToast(`已添入 ${uid}${rm ? "·" + rm + "室" : ""} 住户名册（共 ${d.total_roster} 人在册）`);
+    } catch (err) {
+      showAppleToast(err.message, "error");
+    }
+  });
+
+  document.getElementById("govRosterEntriesGrid")?.addEventListener("click", async (ev) => {
+    const b = ev.target.closest("[data-del-roster]");
+    if (!b) return;
+    try {
+      await apiPost("/api/admin/owner-roster/delete", { roster_id: b.getAttribute("data-del-roster") });
+      await refreshAdminOwnerRosterPreview();
+    } catch (err) {
+      showAppleToast(err.message, "error");
+    }
+  });
+
+  document.getElementById("btnGovResetUnitEpoch")?.addEventListener("click", async () => {
+    const uid = (document.getElementById("govResetUnitInput")?.value || "").trim();
+    if (!uid) {
+      showAppleToast("请输入过户单元号（如 8-1）", "error");
+      return;
+    }
+    try {
+      await apiPost("/api/admin/owner-roster/reset-unit", { unit_id: uid, revoke_tenants: true });
+      showAppleToast(`已重置 ${uid} 单元全部旧业主手机与租客授权`);
     } catch (err) {
       showAppleToast(err.message, "error");
     }

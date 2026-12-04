@@ -13,9 +13,11 @@ Covers:
 from __future__ import annotations
 
 import base64
+import csv
 import datetime
 import hashlib
 import hmac
+import io
 import ipaddress
 import json
 import math
@@ -24,6 +26,8 @@ import re
 import secrets
 import threading
 import time
+import xml.etree.ElementTree as ET
+import zipfile
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -252,10 +256,107 @@ def mask_owner_name(raw: str) -> str:
     if not clean:
         return ""
     if len(clean) >= 3 and clean[:2] in _COMPOUND_SURNAMES:
-        return clean[:2] + "*" * max(1, min(2, len(clean) - 2))
+        return clean[:2] + "*" * max(1, min(3, len(clean) - 2))
     if len(clean) == 1:
         return f"{clean}*"
-    return clean[0] + "*" * max(1, min(2, len(clean) - 1))
+    return clean[0] + "*" * max(1, min(3, len(clean) - 1))
+
+
+def split_masked_surname(masked_str: str) -> Tuple[str, int]:
+    s = str(masked_str or "").strip()
+    if not s:
+        return "", 1
+    prefix = s.rstrip("*")
+    stars = len(s) - len(prefix)
+    return prefix, max(1, stars)
+
+
+def _redact_full_phones_for_ai(raw_text: str) -> str:
+    """Privacy redline: strip first 7 digits of any 11-digit mainland mobile number BEFORE sending text to external AI!"""
+    return re.sub(r"(?<!\d)1[3-9]\d{5}(\d{4})(?!\d)", r"***\1", str(raw_text or ""))
+
+
+def _extract_rows_from_xlsx_bytes(xlsx_bytes: bytes) -> List[List[str]]:
+    """Zero-dependency pure-stdlib `.xlsx` worksheet reader (`zipfile` + `ElementTree`, RAM-only)."""
+    rows_out: List[List[str]] = []
+    with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as zf:
+        shared: List[str] = []
+        if "xl/sharedStrings.xml" in zf.namelist():
+            root_ss = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            for si in root_ss.iter():
+                if si.tag.endswith("}si") or si.tag == "si":
+                    txt_parts = [t.text or "" for t in si.iter() if (t.tag.endswith("}t") or t.tag == "t")]
+                    shared.append("".join(txt_parts))
+        sheet_names = sorted(
+            n for n in zf.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")
+        )
+        for sname in sheet_names[:3]:
+            root_ws = ET.fromstring(zf.read(sname))
+            for row_el in root_ws.iter():
+                if not (row_el.tag.endswith("}row") or row_el.tag == "row"):
+                    continue
+                vals_by_col: Dict[int, str] = {}
+                next_col = 0
+                for c_el in row_el:
+                    if not (c_el.tag.endswith("}c") or c_el.tag == "c"):
+                        continue
+                    ref = c_el.attrib.get("r", "")
+                    m_col = re.match(r"^([A-Z]+)", ref)
+                    if m_col:
+                        col_idx = 0
+                        for ch in m_col.group(1):
+                            col_idx = col_idx * 26 + (ord(ch) - ord("A") + 1)
+                        col_idx -= 1
+                    else:
+                        col_idx = next_col
+                    next_col = col_idx + 1
+                    ctype = c_el.attrib.get("t", "")
+                    val_str = ""
+                    if ctype == "inlineStr":
+                        val_str = "".join(t.text or "" for t in c_el.iter() if (t.tag.endswith("}t") or t.tag == "t"))
+                    else:
+                        v_el = next((x for x in c_el if x.tag.endswith("}v") or x.tag == "v"), None)
+                        if v_el is not None and v_el.text is not None:
+                            if ctype == "s":
+                                idx_s = int(v_el.text)
+                                val_str = shared[idx_s] if 0 <= idx_s < len(shared) else ""
+                            else:
+                                val_str = v_el.text
+                    vals_by_col[col_idx] = val_str.strip()
+                if vals_by_col:
+                    max_c = min(24, max(vals_by_col.keys()))
+                    row_arr = [vals_by_col.get(i, "") for i in range(max_c + 1)]
+                    if any(row_arr):
+                        rows_out.append(row_arr)
+    return rows_out
+
+
+def _parse_building_unit_room_smart(raw_addr: str, known_unit_map: Dict[str, str]) -> Tuple[str, str]:
+    """Parse messy Chinese address tokens like `'万科锦程8幢1单元1203室'` / `'8-1-302'` / `'5栋302'` -> `(unit_id, room_no)`."""
+    s = str(raw_addr or "").strip()
+    if not s:
+        return "", ""
+    if s in known_unit_map:
+        return known_unit_map[s], ""
+    # Pattern 1: `8-1-1203` or `8#1#302`
+    m_dash3 = re.search(r"([A-Za-z0-9]+)[-#_](\d+)[-#_](\d{3,4}[A-Za-z]?)$", s)
+    if m_dash3:
+        cand_u = f"{m_dash3.group(1)}-{m_dash3.group(2)}"
+        return known_unit_map.get(cand_u, cand_u), m_dash3.group(3)
+    # Pattern 2: `...8栋/幢/号楼 (1单元)? (1203室)?`
+    m_cn = re.search(r"(\d+|[A-Za-z]\d*)\s*(?:号楼|栋|幢|座)\s*(?:(\d+)\s*(?:单元|门))?\s*[-#·]?\s*(\d{3,4}[A-Za-z]?)?\s*(?:室|房|户)?", s)
+    if m_cn:
+        bldg = m_cn.group(1)
+        uno = m_cn.group(2) or "1"
+        rm = m_cn.group(3) or ""
+        cand_u = f"{bldg}-{uno}"
+        return known_unit_map.get(cand_u, cand_u), rm
+    # Pattern 3: `8-1`
+    m_dash2 = re.match(r"^([A-Za-z0-9]+)[-#](\d+)$", s)
+    if m_dash2:
+        cand_u = f"{m_dash2.group(1)}-{m_dash2.group(2)}"
+        return known_unit_map.get(cand_u, cand_u), ""
+    return "", ""
 
 
 def extract_code_or_plate_from_speech(raw_query: str) -> Tuple[str, str]:
@@ -1097,6 +1198,303 @@ class VisitorPassManager:
             )
             return True
 
+    def _build_known_unit_alias_map(self) -> Dict[str, str]:
+        known_units = self.db.list_units()
+        known_ids: Dict[str, str] = {u["unit_id"]: u["unit_id"] for u in known_units}
+        for u in known_units:
+            uid_u = u["unit_id"]
+            m_bu = re.match(r"^(\d+)-(\d+)$", uid_u)
+            if m_bu:
+                known_ids[f"{m_bu.group(1)}栋{m_bu.group(2)}单元"] = uid_u
+                known_ids[f"{m_bu.group(1)}幢{m_bu.group(2)}单元"] = uid_u
+                known_ids[f"{m_bu.group(1)}号楼{m_bu.group(2)}单元"] = uid_u
+                if m_bu.group(2) == "1":
+                    known_ids[f"{m_bu.group(1)}栋"] = uid_u
+                    known_ids[f"{m_bu.group(1)}幢"] = uid_u
+                    known_ids[f"{m_bu.group(1)}号楼"] = uid_u
+        return known_ids
+
+    def parse_roster_upload_preview(
+        self,
+        raw_text: str = "",
+        file_base64: str = "",
+        filename: str = "",
+        use_ai: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Parse heterogeneous `.xlsx` / `.csv` (UTF-8 & GB18030) / `.txt` / pasted property tables:
+        - Splits multi-owner cells (`王建国/陈敏` -> 2 co-owner entries on the same room);
+        - Extracts `unit_id` + `room_no` from combined strings like `'万科锦程8幢1单元1203室'`;
+        - Optionally calls LLM (`use_ai=True` or low deterministic hit rate) AFTER stripping 11-digit phone prefixes (`***6688`).
+        """
+        known_ids = self._build_known_unit_alias_map()
+        fname_low = str(filename or "").strip().lower()
+        table_rows: List[List[str]] = []
+        raw_lines_for_ai: List[str] = []
+
+        if file_base64:
+            b64_s = str(file_base64).strip()
+            if "," in b64_s:
+                b64_s = b64_s.split(",", 1)[1]
+            f_bytes = base64.b64decode(b64_s)
+            if len(f_bytes) > 6 * 1024 * 1024:
+                raise ValueError("上传文件不能超过 6MB")
+            if fname_low.endswith(".xlsx") or f_bytes[:4] == b"PK\x03\x04":
+                table_rows = _extract_rows_from_xlsx_bytes(f_bytes)
+                raw_lines_for_ai = [" | ".join(r) for r in table_rows[:250]]
+            else:
+                try:
+                    decoded = f_bytes.decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    decoded = f_bytes.decode("gb18030", errors="ignore")
+                raw_text = (raw_text + "\n" + decoded).strip() if raw_text else decoded
+
+        if raw_text and not table_rows:
+            raw_lines_for_ai = [ln.strip() for ln in str(raw_text).splitlines() if ln.strip()][:250]
+            try:
+                rdr = csv.reader(io.StringIO(raw_text))
+                for r in rdr:
+                    cells = [c.strip() for c in r]
+                    if len([c for c in cells if c]) >= 2:
+                        table_rows.append(cells)
+                    elif len([c for c in cells if c]) == 1:
+                        table_rows.append([p.strip() for p in re.split(r"[\t;|，]+|\s+", cells[0]) if p.strip()])
+            except Exception:
+                table_rows = [[p.strip() for p in re.split(r"[,，\t;|]+|\s+", ln) if p.strip()] for ln in raw_lines_for_ai]
+
+        # Deterministic smart column & token parser
+        det_items: List[Dict[str, str]] = []
+        header_map: Dict[str, int] = {}
+        for r_idx, row in enumerate(table_rows):
+            if not any(row):
+                continue
+            joined_hdr = "".join(row[:8])
+            if r_idx == 0 and any(k in joined_hdr for k in ("姓名", "业主", "产权人", "房号", "室号", "楼栋", "联系电话", "手机号")):
+                for ci, col_txt in enumerate(row):
+                    ct = col_txt.strip()
+                    if any(k in ct for k in ("姓名", "业主", "产权", "户主", "住户")) and "name" not in header_map:
+                        header_map["name"] = ci
+                    elif any(k in ct for k in ("手机", "电话", "联系", "尾号")) and "phone" not in header_map:
+                        header_map["phone"] = ci
+                    elif "车牌" in ct and "plate" not in header_map:
+                        header_map["plate"] = ci
+                    elif any(k in ct for k in ("房号", "室号", "门牌", "房间")) and "room" not in header_map:
+                        header_map["room"] = ci
+                    elif any(k in ct for k in ("单元",)) and "unit_only" not in header_map and "栋" not in ct and "楼" not in ct:
+                        header_map["unit_only"] = ci
+                    elif any(k in ct for k in ("楼栋", "幢", "号楼", "房屋", "地址", "单元")) and "addr" not in header_map:
+                        header_map["addr"] = ci
+                continue
+
+            u_val, rm_val, nm_raw, ph_val, pl_val = "", "", "", "", ""
+            if header_map and "name" in header_map:
+                get_c = lambda k: row[header_map[k]].strip() if k in header_map and header_map[k] < len(row) else ""
+                nm_raw = get_c("name")
+                ph_raw = re.sub(r"\D+", "", get_c("phone"))
+                ph_val = ph_raw[-4:] if len(ph_raw) >= 4 else ""
+                pl_val = normalize_cn_plate(get_c("plate"))
+                addr_c = get_c("addr")
+                uno_c = re.sub(r"\D+", "", get_c("unit_only"))
+                rm_c = get_c("room")
+                addr_digits = re.sub(r"\D+", "", addr_c)
+                if addr_c and uno_c and re.match(r"^\d+$", addr_digits):
+                    cand_bu = f"{addr_digits}-{uno_c}"
+                    u_val = known_ids.get(cand_bu, cand_bu)
+                else:
+                    u_val, rm_val = _parse_building_unit_room_smart(addr_c or rm_c, known_ids)
+                if rm_c:
+                    _, rm_from_c = _parse_building_unit_room_smart(rm_c, known_ids)
+                    rm_val = rm_from_c or re.sub(r"(?:室|房|户)$", "", rm_c.strip())
+            else:
+                for cell in row:
+                    if not cell:
+                        continue
+                    pl_c = normalize_cn_plate(cell)
+                    if pl_c and not pl_val:
+                        pl_val = pl_c
+                        continue
+                    dg = re.sub(r"\D+", "", cell)
+                    if (len(dg) == 11 or (len(dg) == 4 and nm_raw and not ph_val)) and not cell.endswith(("室", "房")):
+                        ph_val = dg[-4:]
+                        continue
+                    if not u_val:
+                        cand_u, cand_rm = _parse_building_unit_room_smart(cell, known_ids)
+                        if cand_u:
+                            u_val = cand_u
+                            if cand_rm and not rm_val:
+                                rm_val = cand_rm
+                            continue
+                    if re.match(r"^\d{3,4}[A-Za-z]?(?:室|房)?$", cell) and not rm_val:
+                        rm_val = re.sub(r"(?:室|房)$", "", cell)
+                        continue
+                    if not nm_raw:
+                        nm_raw = cell
+
+            if u_val and nm_raw:
+                # Split co-owners in one cell: e.g. `"王建国/陈敏"` or `"王建国、陈敏"`
+                co_names = [normalize_owner_name(x) for x in re.split(r"[/、&,，;；+＋]+", nm_raw) if len(normalize_owner_name(x)) >= 2]
+                for single_nm in co_names:
+                    det_items.append(
+                        {
+                            "unit_id": u_val,
+                            "room_no": rm_val,
+                            "owner_name": single_nm,
+                            "owner_name_masked": mask_owner_name(single_nm),
+                            "phone_last4": ph_val,
+                            "plate": pl_val,
+                        }
+                    )
+
+        engine_used = "deterministic"
+        # Tier-2 AI Format Normalizer (with mandatory pre-redaction of 11-digit phones!)
+        if (use_ai or (not det_items and raw_lines_for_ai)) and raw_lines_for_ai:
+            redacted_sample = _redact_full_phones_for_ai("\n".join(raw_lines_for_ai[:120]))
+            known_u_list = ", ".join(list({v for v in known_ids.values()})[:30])
+            vlm_cfg = config_manager.get().get("vlm", {})
+            nodes = ai_mesh.resolve_vlm_nodes(vlm_cfg)
+            if nodes:
+                node = nodes[0]
+                prompt_ai = (
+                    "请将下方杂乱的物业住户台账整理为严格的 JSON 数组（不要输出任何 Markdown 代码块或解释）。\n"
+                    f"本小区标准单元号参考：[{known_u_list}]（格式如 8-1 表示8栋1单元，无单元默认 -1）。\n"
+                    "若同一房号有夫妻/多位业主姓名，请拆成多条同房号记录；手机号只保留后4位数字。\n"
+                    '每项格式：{"unit_id":"8-1","room_no":"302","owner_name":"王建国","phone_last4":"6688","plate":""}'
+                )
+                try:
+                    resp_ai = requests.post(
+                        f"{str(node['api_base']).rstrip('/')}/chat/completions",
+                        headers={"Authorization": f"Bearer {node['api_key']}", "Content-Type": "application/json"},
+                        json={
+                            "model": node["model"],
+                            "temperature": 0.0,
+                            "max_tokens": 1800,
+                            "messages": [
+                                {"role": "system", "content": prompt_ai},
+                                {"role": "user", "content": redacted_sample[:6000]},
+                            ],
+                        },
+                        timeout=(3.0, 14.0),
+                    )
+                    if resp_ai.status_code == 200:
+                        txt_out = resp_ai.json()["choices"][0]["message"]["content"].strip()
+                        txt_out = re.sub(r"^```(?:json)?|```$", "", txt_out, flags=re.MULTILINE).strip()
+                        arr_ai = json.loads(txt_out)
+                        if isinstance(arr_ai, list) and arr_ai:
+                            ai_clean: List[Dict[str, str]] = []
+                            for x in arr_ai:
+                                if not isinstance(x, dict):
+                                    continue
+                                nm_a = normalize_owner_name(x.get("owner_name") or "")
+                                u_a_raw = str(x.get("unit_id") or "").strip()
+                                u_a, rm_a = _parse_building_unit_room_smart(u_a_raw, known_ids)
+                                u_a = u_a or known_ids.get(u_a_raw, u_a_raw)
+                                rm_final = str(x.get("room_no") or rm_a or "").strip()
+                                dg_a = re.sub(r"\D+", "", str(x.get("phone_last4") or ""))
+                                if u_a and len(nm_a) >= 2:
+                                    ai_clean.append(
+                                        {
+                                            "unit_id": u_a,
+                                            "room_no": rm_final,
+                                            "owner_name": nm_a,
+                                            "owner_name_masked": mask_owner_name(nm_a),
+                                            "phone_last4": dg_a[-4:] if len(dg_a) >= 4 else "",
+                                            "plate": normalize_cn_plate(x.get("plate") or ""),
+                                        }
+                                    )
+                            if ai_clean:
+                                det_items = ai_clean
+                                engine_used = "ai_normalized"
+                except Exception:
+                    pass
+
+        unique_rooms = {(it["unit_id"], it["room_no"] or it["owner_name_masked"]) for it in det_items}
+        return {
+            "ok": True,
+            "engine": engine_used,
+            "household_count": len(unique_rooms),
+            "person_count": len(det_items),
+            "items": det_items[:500],
+        }
+
+    def get_room_owner_hints(self, unit_id: str, room_no: str) -> List[Dict[str, Any]]:
+        """Return masked surname slots (`王**`, `陈*`) ONLY when a specific `(unit_id, room_no)` is queried."""
+        ws_id = self._ws_id()
+        clean_uid = str(unit_id or "").strip()[:24]
+        clean_rm = re.sub(r"(?:室|房|户|\s)+", "", str(room_no or "").strip())[:12]
+        if not clean_uid or not clean_rm:
+            return []
+        with self.db._connect() as conn:
+            rows = conn.execute(
+                "SELECT roster_id, owner_name_masked, has_phone_last4 FROM owner_roster WHERE workspace_id = ? AND unit_id = ? AND room_no = ? ORDER BY created_at ASC",
+                (ws_id, clean_uid, clean_rm),
+            ).fetchall()
+        out = []
+        for r in rows:
+            masked = str(r["owner_name_masked"] or "")
+            surn, glen = split_masked_surname(masked)
+            if surn:
+                out.append(
+                    {
+                        "roster_id": r["roster_id"],
+                        "masked": masked,
+                        "surname": surn,
+                        "given_len": glen,
+                        "has_phone_last4": bool(r["has_phone_last4"]),
+                    }
+                )
+        return out
+
+    def get_patrol_global_presets(self) -> Dict[str, List[str]]:
+        ws_id = self._ws_id()
+        key = f"_patrol_presets_v1:{ws_id}"
+        with self.db._connect() as conn:
+            row = conn.execute("SELECT value_json FROM ad_settings WHERE setting_key = ?", (key,)).fetchone()
+        if row and row["value_json"]:
+            try:
+                saved = json.loads(row["value_json"])
+                if isinstance(saved, dict):
+                    return {
+                        "locations": [str(x) for x in (saved.get("locations") or []) if str(x).strip()][:30],
+                        "notices": [str(x) for x in (saved.get("notices") or []) if str(x).strip()][:30],
+                    }
+            except Exception:
+                pass
+        # Seed defaults dynamically from actual community zones/units!
+        z_names = [str(z.get("name") or "").strip() for z in self.db.list_zones()[:5] if str(z.get("name") or "").strip()]
+        locs = z_names + ["南门主环道消防通道", "单元门无障碍坡道口", "地库坡道出入口"]
+        notices = [
+            "台风强降雨防砸车提醒：请勿停高大乔木下",
+            "今日园林修剪树枝：请留意现场安全锥引导",
+            "消防通道清障提醒：请保持主环路畅通",
+        ]
+        return {"locations": list(dict.fromkeys(locs))[:12], "notices": notices}
+
+    def update_patrol_global_presets(self, kind: str, action: str, value: str) -> Dict[str, Any]:
+        if kind not in ("location", "notice"):
+            raise ValueError("kind 必须为 location 或 notice")
+        clean_v = "".join(ch for ch in str(value or "").strip() if ch.isprintable())[:60]
+        if not clean_v:
+            raise ValueError("内容不能为空")
+        cur = self.get_patrol_global_presets()
+        field = "locations" if kind == "location" else "notices"
+        arr = list(cur.get(field) or [])
+        if action == "delete":
+            arr = [x for x in arr if x != clean_v]
+        else:
+            if clean_v in arr:
+                arr.remove(clean_v)
+            arr.insert(0, clean_v)
+            arr = arr[:30]
+        cur[field] = arr
+        ws_id = self._ws_id()
+        key = f"_patrol_presets_v1:{ws_id}"
+        with self._lock, self.db._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO ad_settings (setting_key, value_json, updated_at) VALUES (?, ?, ?)",
+                (key, json.dumps(cur, ensure_ascii=False), time.time()),
+            )
+        return {"ok": True, **cur}
+
     def import_owner_roster(
         self,
         lines_text: str = "",
@@ -1273,19 +1671,32 @@ class VisitorPassManager:
             "unit_epoch": int(payload.get("ep") or 1),
         }
 
-    def verify_owner_identity(self, unit_id: str, owner_name: str, phone_last4: str = "") -> Dict[str, Any]:
+    def verify_owner_identity(
+        self,
+        unit_id: str,
+        owner_name: str,
+        phone_last4: str = "",
+        room_no: str = "",
+        surname_hint: str = "",
+    ) -> Dict[str, Any]:
         """
         Lightweight Owner Verification (Unlimited family devices, zero SMS cost):
-        - When `owner_roster` has >0 entries: verifies `unit_id + owner_name` (+ `phone_last4` when homonym or phone on file).
-        - When `owner_roster` is empty (`0` entries): cold-start self-declared attribution mode.
+        - Supports Alipay-style surname completion (`surname_hint="王"`, `owner_name="建国"` -> `"王建国"`) or full name;
+        - Supports multi-owner households (husband/wife co-registered on the same room).
         """
         ws_id = self._ws_id()
         clean_uid = str(unit_id or "").strip()[:24]
-        norm_nm = normalize_owner_name(owner_name)
+        clean_rm = re.sub(r"(?:室|房|户|\s)+", "", str(room_no or "").strip())[:12]
+        clean_surn = normalize_owner_name(surname_hint)
+        raw_nm_in = normalize_owner_name(owner_name)
+        if clean_surn and raw_nm_in and not raw_nm_in.startswith(clean_surn):
+            norm_nm = (clean_surn + raw_nm_in)[:24]
+        else:
+            norm_nm = raw_nm_in
         if not clean_uid:
             return {"ok": False, "code": "BAD_INPUT", "error": "请选择您所在的楼栋单元"}
         if len(norm_nm) < 2:
-            return {"ok": False, "code": "BAD_INPUT", "error": "请输入真实的业主姓名（至少 2 个字）"}
+            return {"ok": False, "code": "BAD_INPUT", "error": "请补全业主姓名"}
 
         roster_total = self.count_owner_roster()
         if roster_total == 0:
@@ -1302,10 +1713,16 @@ class VisitorPassManager:
 
         nm_hash = self._hash_roster_field(ws_id, clean_uid, "name", norm_nm)
         with self.db._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM owner_roster WHERE workspace_id = ? AND unit_id = ? AND owner_name_hash = ?",
-                (ws_id, clean_uid, nm_hash),
-            ).fetchall()
+            if clean_rm:
+                rows = conn.execute(
+                    "SELECT * FROM owner_roster WHERE workspace_id = ? AND unit_id = ? AND owner_name_hash = ? AND (room_no = ? OR room_no = '') ORDER BY CASE WHEN room_no = ? THEN 0 ELSE 1 END",
+                    (ws_id, clean_uid, nm_hash, clean_rm, clean_rm),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM owner_roster WHERE workspace_id = ? AND unit_id = ? AND owner_name_hash = ?",
+                    (ws_id, clean_uid, nm_hash),
+                ).fetchall()
         if not rows:
             return {
                 "ok": False,
@@ -2361,6 +2778,21 @@ def try_handle_visitor_and_inspection_http(
             )
             return True
 
+        if path == "/api/owner/room-hint":
+            locked_rh, retry_rh = auth_shield.check_locked("owner_verify", ws_id, client_ip)
+            if locked_rh:
+                handler._send_json({"ok": False, "error": f"查询过于频繁，请 {retry_rh} 秒后再试"}, 429)
+                return True
+            u_rh = str((qs.get("unit_id") or [""])[0]).strip()
+            rm_rh = str((qs.get("room_no") or [""])[0]).strip()
+            hints = vp_mgr.get_room_owner_hints(u_rh, rm_rh)
+            handler._send_json({"ok": True, "unit_id": u_rh, "room_no": rm_rh, "owners": hints})
+            return True
+
+        if path == "/api/patrol/global-presets":
+            handler._send_json({"ok": True, **vp_mgr.get_patrol_global_presets()})
+            return True
+
         if path == "/api/admin/owner-roster":
             adm_t_r = _extract_any_token(qs, handler.headers)
             if not (ctx.verify_admin_token(adm_t_r) or ctx.verify_patrol_token(adm_t_r)):
@@ -2615,9 +3047,11 @@ def try_handle_visitor_and_inspection_http(
 
     if path not in (
         "/api/owner/verify",
+        "/api/admin/owner-roster/parse-preview",
         "/api/admin/owner-roster/import",
         "/api/admin/owner-roster/delete",
         "/api/admin/owner-roster/reset-unit",
+        "/api/patrol/global-presets",
         "/api/visitor/create",
         "/api/visitor/parse-speech",
         "/api/visitor/bind-plate",
@@ -2656,6 +3090,8 @@ def try_handle_visitor_and_inspection_http(
             unit_id=str(body.get("unit_id") or ""),
             owner_name=str(body.get("owner_name") or body.get("name") or ""),
             phone_last4=str(body.get("phone_last4") or body.get("phone") or ""),
+            room_no=str(body.get("room_no") or ""),
+            surname_hint=str(body.get("surname_hint") or ""),
         )
         if not res_ov.get("ok"):
             if res_ov.get("strike"):
@@ -2671,9 +3107,36 @@ def try_handle_visitor_and_inspection_http(
             handler._send_json(res_ov, 200)
         return True
 
-    if path in ("/api/admin/owner-roster/import", "/api/admin/owner-roster/delete", "/api/admin/owner-roster/reset-unit"):
+    if path == "/api/patrol/global-presets":
+        if not (ctx.verify_patrol_token(tok) or ctx.verify_admin_token(tok)):
+            handler._send_json({"ok": False, "error": "需要物业门岗或管理口令"}, 401)
+            return True
+        try:
+            upd_pr = vp_mgr.update_patrol_global_presets(
+                kind=str(body.get("kind") or "location"),
+                action=str(body.get("action") or "add"),
+                value=str(body.get("value") or ""),
+            )
+            handler._send_json(upd_pr)
+        except ValueError as ve:
+            handler._send_json({"ok": False, "error": str(ve)}, 400)
+        return True
+
+    if path in ("/api/admin/owner-roster/parse-preview", "/api/admin/owner-roster/import", "/api/admin/owner-roster/delete", "/api/admin/owner-roster/reset-unit"):
         if not (ctx.verify_admin_token(tok) or ctx.verify_patrol_token(tok)):
             handler._send_json({"ok": False, "error": "需要平台管理或物业管家口令"}, 401)
+            return True
+        if path == "/api/admin/owner-roster/parse-preview":
+            try:
+                prev_res = vp_mgr.parse_roster_upload_preview(
+                    raw_text=str(body.get("raw_text") or body.get("lines_text") or ""),
+                    file_base64=str(body.get("file_base64") or ""),
+                    filename=str(body.get("filename") or ""),
+                    use_ai=bool(body.get("use_ai", False)),
+                )
+                handler._send_json(prev_res)
+            except ValueError as ve:
+                handler._send_json({"ok": False, "error": str(ve)}, 400)
             return True
         if path == "/api/admin/owner-roster/import":
             imp_res = vp_mgr.import_owner_roster(

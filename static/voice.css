@@ -41,10 +41,10 @@
 }
 
 html.font-scale-lg {
-  font-size: 114%;
+  --cp-font-scale: 1.14;
 }
 html.font-scale-xl {
-  font-size: 126%;
+  --cp-font-scale: 1.26;
 }
 
 .vg-top-actions {
@@ -1957,6 +1957,122 @@ body {
   background: linear-gradient(135deg, rgba(0, 113, 227, 0.08), rgba(16, 185, 129, 0.06));
   border: 1px solid rgba(0, 113, 227, 0.22);
 }
+
+/* Alipay-Style Masked Surname Completion & PWA Home-Screen App Preview */
+@media (max-width: 560px) {
+  .vg-topbar {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .vg-brand {
+    flex: 1 1 146px;
+    min-width: 146px;
+    gap: 6px;
+  }
+  .vg-brand .live-dot {
+    display: none;
+  }
+  .vg-title {
+    font-size: 14px;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .vg-top-actions {
+    gap: 5px;
+    margin-left: auto;
+  }
+  .vg-top-actions .vg-util-lbl {
+    display: none;
+  }
+  .vg-top-actions .cp-util-capsule {
+    height: 32px;
+  }
+  .vg-top-actions .cp-util-btn {
+    min-width: 32px;
+    padding: 0 7px;
+    font-size: 12px;
+  }
+}
+
+.vg-surname-hints {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.vg-surname-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong, var(--cp-line-strong));
+  background: var(--surface-sub, var(--cp-surface-sub));
+  color: var(--text, var(--cp-text));
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  letter-spacing: 0.02em;
+}
+
+.vg-surname-chip.is-selected {
+  background: var(--accent-soft, var(--cp-accent-soft));
+  border-color: var(--accent, var(--cp-accent));
+  color: var(--accent, var(--cp-accent));
+}
+
+.vg-surname-input-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.vg-surname-prefix {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 38px;
+  padding: 0 10px;
+  border-radius: 10px;
+  background: var(--accent-soft, var(--cp-accent-soft));
+  border: 1px solid var(--accent, var(--cp-accent));
+  color: var(--accent, var(--cp-accent));
+  font-size: 15px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.vg-pwa-preview-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 13px;
+  border-radius: 14px;
+  background: var(--surface-sub, var(--cp-surface-sub));
+  border: 0.5px solid var(--line-strong, var(--cp-line-strong));
+}
+
+.vg-pwa-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text, var(--cp-text));
+}
+
+.vg-pwa-step {
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: var(--surface-sub, var(--cp-surface-sub));
+  border: 0.5px solid var(--line, var(--cp-line));
+}
+
 
 .vg-voice-fill-main {
   display: flex;

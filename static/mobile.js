@@ -2017,7 +2017,7 @@
         }
         if (els.liveTagText) {
           els.liveTagText.hidden = !isOfflineSnap;
-          els.liveTagText.textContent = isOfflineSnap ? "弱网快照" : "";
+          els.liveTagText.textContent = isOfflineSnap ? "弱网暂存" : "";
         }
       }
 

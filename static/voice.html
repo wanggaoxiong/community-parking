@@ -37,11 +37,18 @@
             </svg>
             <span class="vg-util-lbl">分享</span>
           </button>
+          <button type="button" id="vgAddHomeAppBtn" class="cp-util-btn" title="添加到手机桌面，像独立 App 一样全屏秒开并解锁完整本地语音" aria-label="加到手机桌面App">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3.2" y="1.8" width="9.6" height="12.4" rx="2"/>
+              <path d="M8 5.5v4M6 7.5h4"/>
+            </svg>
+            <span class="vg-util-lbl">装桌面</span>
+          </button>
           <a id="vgOpenMobileMapLink" class="cp-util-btn vg-map-hop" href="#" title="切换到全屏手势平面图端（双指缩放查全院细节）" aria-label="切换到全屏大图">
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M9.8 2.5h3.7v3.7M13.3 2.7 9.2 6.8M6.2 13.5H2.5V9.8M2.7 13.3l4.1-4.1"/>
             </svg>
-            <span class="vg-util-lbl">全屏大图</span>
+            <span class="vg-util-lbl">大图</span>
           </a>
         </div>
         <div class="vg-net-pill" id="vgFreeBadge">
@@ -871,14 +878,24 @@
         <button type="button" id="vgCloseOwnerVerifyBtn" class="vg-ad-close" aria-label="关闭">✕</button>
       </div>
       <div class="vg-ad-body">
-        <div class="vg-compact-form-grid" style="margin-top:0;">
+        <div class="vg-compact-form-grid" style="margin-top:0;align-items:end;">
           <div class="vg-field-box">
             <label for="vgOvUnitSelect">所在楼栋单元</label>
             <select id="vgOvUnitSelect" class="vg-sub-select"></select>
           </div>
           <div class="vg-field-box">
-            <label for="vgOvNameInput">业主姓名</label>
-            <input id="vgOvNameInput" type="text" class="vg-input vg-input-sm" maxlength="24" placeholder="输入物业登记的户主姓名" autocomplete="name" />
+            <label for="vgOvRoomInput">室号 / 房号（输后带出姓氏）</label>
+            <input id="vgOvRoomInput" type="text" class="vg-input vg-input-sm" maxlength="12" placeholder="如 302（选填）" autocomplete="off" />
+          </div>
+          <div class="vg-field-box" style="grid-column:1 / -1;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+              <label for="vgOvNameInput">核验业主姓名（支持夫妻/多业主）</label>
+              <div id="vgOvSurnameHints" class="vg-surname-hints hidden" role="group" aria-label="选择本房号登记姓氏"></div>
+            </div>
+            <div class="vg-surname-input-row">
+              <span id="vgOvLockedSurnameBadge" class="vg-surname-prefix hidden"></span>
+              <input id="vgOvNameInput" type="text" class="vg-input vg-input-sm" maxlength="24" placeholder="输入物业登记的业主姓名" autocomplete="name" />
+            </div>
           </div>
           <div class="vg-field-box hidden" id="vgOvLast4Wrap" style="grid-column:1 / -1;">
             <label for="vgOvLast4Input" id="vgOvLast4Label">物业预留手机号后 4 位（用于同名业主消歧）</label>
@@ -887,6 +904,34 @@
         </div>
         <p id="vgOvFeedback" class="vg-rule-micro" style="margin:4px 0 0;">看车位播报永久免登；仅签发外来车辆放行码需核验一次，本机激活后长期免填。</p>
         <button type="button" id="vgOvSubmitBtn" class="vg-btn vg-btn-primary vg-btn-cta">确认核验并继续</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 添加到手机桌面（PWA 独立图标缩略图预览 + 微信/iOS/安卓分步指引） -->
+  <div id="vgAddHomeModal" class="vg-ad-modal hidden" role="dialog" aria-modal="true" aria-labelledby="vgAddHomeTitle">
+    <div id="vgAddHomeBackdrop" class="vg-ad-backdrop"></div>
+    <div class="vg-ad-sheet">
+      <div class="vg-ad-sheet-head">
+        <div>
+          <span class="vg-ad-adv">突破微信内置限制 · 独立桌面图标 · 解锁完整语音与分享</span>
+          <strong id="vgAddHomeTitle" style="display:block;font-size:15px;margin-top:2px;">把本小区装到手机桌面（像原生 App）</strong>
+        </div>
+        <button type="button" id="vgCloseAddHomeBtn" class="vg-ad-close" aria-label="关闭">✕</button>
+      </div>
+      <div class="vg-ad-body">
+        <div class="vg-pwa-preview-card">
+          <img id="vgPwaIconPreview" src="/icon-192.png" alt="" width="56" height="56" style="border-radius:14px;box-shadow:0 6px 18px rgba(10,132,255,0.28);flex-shrink:0;" />
+          <div style="min-width:0;">
+            <strong id="vgPwaAppNamePreview" style="display:block;font-size:14.5px;">邻里寻位</strong>
+            <span style="font-size:12px;color:var(--muted,var(--cp-muted));line-height:1.45;display:block;">生成圆角桌面图标，全屏无地址栏秒开，畅享车载本地语音与一键系统分享</span>
+          </div>
+        </div>
+        <div id="vgPwaStepGuide" class="vg-pwa-steps"></div>
+        <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap;">
+          <button type="button" id="vgPwaNativeInstallBtn" class="vg-btn vg-btn-primary vg-btn-cta hidden" style="flex:1 1 160px;">一键安装到桌面</button>
+          <button type="button" id="vgPwaCopyBrowserUrlBtn" class="vg-btn vg-btn-cta" style="flex:1 1 160px;background:var(--surface-sub,var(--cp-surface-sub));color:var(--text,var(--cp-text));border:0.5px solid var(--line,var(--cp-line));">复制网址用浏览器开</button>
+        </div>
       </div>
     </div>
   </div>

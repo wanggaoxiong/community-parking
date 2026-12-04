@@ -1296,8 +1296,10 @@ class VisitorPassManager:
                 addr_c = get_c("addr")
                 uno_c = re.sub(r"\D+", "", get_c("unit_only"))
                 rm_c = get_c("room")
-                if addr_c and uno_c and re.match(r"^\d+$", re.sub(r"\D+", "", addr_c)):
-                    u_val = known_ids.get(f"{re.sub(r'\\D+', '', addr_c)}-{uno_c}", f"{re.sub(r'\\D+', '', addr_c)}-{uno_c}")
+                addr_digits = re.sub(r"\D+", "", addr_c)
+                if addr_c and uno_c and re.match(r"^\d+$", addr_digits):
+                    cand_bu = f"{addr_digits}-{uno_c}"
+                    u_val = known_ids.get(cand_bu, cand_bu)
                 else:
                     u_val, rm_val = _parse_building_unit_room_smart(addr_c or rm_c, known_ids)
                 if rm_c:

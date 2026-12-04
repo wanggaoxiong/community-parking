@@ -10731,6 +10731,97 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 s.shutdown()
                 s.server_close()
 
+    def test_prod_council_round12_pedestrian_shortest_path_and_driving_walk_role_split(self):
+        """Round-12 Gate: multi-candidate pedestrian shortest path (232m -> <=75m on live topology), anti-wall penetration, parking walk origin & full-lot driving route fallback."""
+        import requests
+        from app.database import build_road_walk_graph, compute_walk_between_map_points
+        from app.voice_gateway import create_voice_http_server
+        from app.security_shield import auth_shield
+
+        auth_shield.reset_all()
+
+        # 1) Exact live `万科锦程` topology regression (`东门 -> 8号楼1单元门` was 232.1m due to single-edge snap + 6.6m gate plaza gap!)
+        live_smap = {
+            "aspect_ratio": 0.9912,
+            "meta": {"estimated_span_meters": 200.0},
+            "topology": {
+                "gates": [
+                    {"gate_id": "south", "name": "南门", "x": 50.0, "y": 94.0},
+                    {"gate_id": "east", "name": "东门", "x": 96.2, "y": 52.0},
+                ],
+                "roads": [
+                    {
+                        "road_id": "R_BJ5Q",
+                        "name": "内部车行道",
+                        "one_way": True,
+                        "direction": "oneway",
+                        "points": [
+                            [91.41, 56.06], [89.02, 55.7], [89.2, 41.28], [61.4, 39.27],
+                            [51.46, 37.45], [37.1, 36.72], [31.39, 37.63], [24.58, 41.83],
+                            [19.24, 42.19], [14.82, 46.21], [13.9, 51.5], [42.07, 83.62],
+                            [63.98, 85.62], [88.47, 85.99], [89.02, 61.53], [93.25, 61.17],
+                        ],
+                    }
+                ],
+                "walkways": [
+                    {"walkway_id": "WK_0VGR", "points": [[89.57, 58.98], [85.34, 58.8], [85.52, 55.88], [71.9, 54.24], [55.14, 49.49], [55.7, 40.55]]},
+                    {"walkway_id": "WK_24XR", "points": [[37.59, 53.44], [52.75, 69.75], [67.66, 70.66], [86.44, 71.21], [86.44, 62.26], [89.57, 58.98]]},
+                    {"walkway_id": "WK_2D8C", "points": [[67.68, 70.66], [66.54, 85.66]]},
+                    {"walkway_id": "WK_9R0G", "points": [[55.7, 40.55], [55.94, 38.27]]},
+                ],
+            },
+        }
+        live_bldg_8 = [{"unit_id": "8-1", "map_x": 79.4, "map_y": 80.9, "map_w": 18.1, "map_h": 10.4}]
+        rg_live = build_road_walk_graph(live_smap, buildings=live_bldg_8)
+        east_walk = compute_walk_between_map_points(96.2, 52.0, 78.6, 78.36, road_graph=rg_live, buildings=live_bldg_8)
+        self.assertLessEqual(east_walk["walk_meters"], 78.0, f"Expected <=78m from East Gate to 8-1, got {east_walk['walk_meters']}m")
+        self.assertEqual(east_walk["mode"], "walkway_network")
+        # Must NOT loop North (`y < 45`) around Building 6/9/10!
+        self.assertTrue(all(pt[1] > 50.0 for pt in east_walk["path_points"]))
+
+        # South Gate must NOT pierce directly South->North through Building 8's center (`x=78.6, y=85.8 -> 78.36`)!
+        south_walk = compute_walk_between_map_points(50.0, 94.0, 78.6, 78.36, road_graph=rg_live, buildings=live_bldg_8)
+        self.assertLessEqual(south_walk["walk_meters"], 98.0)
+        penultimate_x = south_walk["path_points"][-2][0]
+        penultimate_y = south_walk["path_points"][-2][1]
+        self.assertFalse(penultimate_y > 83.0 and 72.0 < penultimate_x < 86.0, "Must not slice straight through Building 8 spine")
+
+        # 2) Pure pedestrian wayfinding payload (`spots == []` even for car visitors, auto-nearest gate, per-gate meters & `parking_origin`)
+        ctx = ParkingAppContext(self.db)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        threading.Thread(target=voice_srv.serve_forever, daemon=True).start()
+        vp = voice_srv.server_address[1]
+        try:
+            v_pass = ctx.visitor_passes.create_pass(unit_id="1-1", unit_name="1号楼1单元", pass_kind="short_visit", duration_key="today")
+            inv_d = requests.get(f"http://127.0.0.1:{vp}/api/visitor/invite?invite_token={v_pass['invite_token']}", timeout=4).json()
+            wf_car = inv_d["wayfinding"]
+            self.assertEqual(wf_car["spots"], [])
+            self.assertIn("步行", wf_car["headline_turn"])
+            self.assertTrue(all("walk_meters" in g for g in wf_car["gates"]))
+            self.assertIsNotNone(wf_car["parking_origin"])
+
+            # Switching to `origin_parking=1` switches origin.kind to `parking`
+            wf_pk = requests.get(
+                f"http://127.0.0.1:{vp}/api/visitor/wayfinding?invite_token={v_pass['invite_token']}&origin_parking=1",
+                timeout=4,
+            ).json()
+            self.assertEqual(wf_pk["origin"]["kind"], "parking")
+
+            # 3) Full-lot (`0` free stalls) driving route fallback: `recommender.recommend` still returns `recommended_route`!
+            for sp in self.db.list_spots():
+                self.db.update_spot_state(
+                    sp["spot_id"],
+                    {"status": "OCCUPIED", "free_units": 0, "occupied_units": max(1, int(sp.get("capacity") or 1))},
+                )
+            full_rec = ctx.recommender.recommend(unit_id="1-1", vehicle_type="sedan", acquire_lock=False)
+            self.assertFalse(full_rec["has_recommendation"])
+            self.assertIsNotNone(full_rec["recommended_route"])
+            self.assertTrue(len(full_rec["recommended_route"]["points"]) >= 2)
+        finally:
+            auth_shield.reset_all()
+            voice_srv.shutdown()
+            voice_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

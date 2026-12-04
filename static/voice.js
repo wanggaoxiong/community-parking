@@ -5520,14 +5520,29 @@
 
       const pillsBox = el("vgWfGatePills");
       if (pillsBox) {
-        pillsBox.innerHTML = (wf.gates || [])
-          .map(
-            (g) =>
-              `<button type="button" class="vg-wf-gate-btn ${
-                wf.origin.gate_id === g.gate_id ? "is-active" : ""
-              }" data-wf-gate-btn="${escHtmlAd(g.gate_id)}">📍 我在${escHtmlAd(g.name)}</button>`
-          )
-          .join("");
+        const sortedGates = [...(wf.gates || [])].sort(
+          (a, b) => Number(a.walk_meters ?? 9999) - Number(b.walk_meters ?? 9999)
+        );
+        const pillHtmlParts = [];
+        if (wf.parking_origin) {
+          const pkActive = wf.origin && wf.origin.kind === "parking";
+          const pkM = wf.parking_origin.walk_meters ? ` · ${wf.parking_origin.walk_meters}m` : "";
+          pillHtmlParts.push(
+            `<button type="button" class="vg-wf-gate-btn ${
+              pkActive ? "is-active" : ""
+            }" data-wf-parking="1" title="停好车后从车位步行前往单元门">🅿️ 从停车点走${escHtmlAd(pkM)}</button>`
+          );
+        }
+        sortedGates.forEach((g) => {
+          const isAct = wf.origin && wf.origin.kind !== "parking" && wf.origin.gate_id === g.gate_id;
+          const mTag = g.walk_meters ? ` · ${g.walk_meters}m` : "";
+          pillHtmlParts.push(
+            `<button type="button" class="vg-wf-gate-btn ${
+              isAct ? "is-active" : ""
+            }" data-wf-gate-btn="${escHtmlAd(g.gate_id)}">📍 我在${escHtmlAd(g.name)}${escHtmlAd(mTag)}</button>`
+          );
+        });
+        pillsBox.innerHTML = pillHtmlParts.join("");
       }
     };
 
@@ -5596,6 +5611,11 @@
     });
 
     el("vgWfGatePills")?.addEventListener("click", (ev) => {
+      const pkBtn = ev.target.closest("[data-wf-parking]");
+      if (pkBtn) {
+        fetchWayfindingUpdate({ origin_parking: "1" });
+        return;
+      }
       const b = ev.target.closest("[data-wf-gate-btn]");
       if (b) fetchWayfindingUpdate({ origin_gate: b.getAttribute("data-wf-gate-btn") });
     });
@@ -5663,8 +5683,8 @@
           aiTab?.classList.add("hidden");
           const liveSpan = liveTab?.querySelector("span");
           const visSpan = visTab?.querySelector("span");
-          if (liveSpan) liveSpan.textContent = "空位导引";
-          else if (liveTab) liveTab.textContent = "空位导引";
+          if (liveSpan) liveSpan.textContent = "开车寻位";
+          else if (liveTab) liveTab.textContent = "开车寻位";
           if (visSpan) visSpan.textContent = "我的通行证";
           else if (visTab) visTab.textContent = "我的通行证";
         }

@@ -1500,6 +1500,30 @@ class ParkingRecommender:
                     total_raw_free=total_raw,
                     unit_name=u_label,
                 )
+            # Even when all monitored stalls are currently full (`0` free), still provide the forward
+            # vehicular entrance route toward the unit's nearest parking zone so drivers see how to drive in!
+            fb_tx, fb_ty = u_door_x, u_door_y
+            if zone_summaries:
+                nearest_zs = min(
+                    zone_summaries,
+                    key=lambda z: math.hypot(
+                        float(z["map_x"] + z["map_w"] * 0.5) - u_door_x,
+                        float(z["map_y"] + z["map_h"] * 0.5) - u_door_y,
+                    ),
+                )
+                fb_tx = float(nearest_zs["map_x"] + nearest_zs["map_w"] * 0.5)
+                fb_ty = float(nearest_zs["map_y"] + nearest_zs["map_h"] * 0.5)
+            req_gate_fb = str(entry_gate_id or "").strip()
+            strict_gate_fb = bool(req_gate_fb and req_gate_fb.lower() != "auto")
+            fb_route = extract_route_guidance_path(
+                routes=topo.get("routes") or [],
+                gates=topo.get("gates") or [],
+                preferred_gate_id=req_gate_fb or "auto",
+                target_x=fb_tx,
+                target_y=fb_ty,
+                roads=topo.get("roads") or [],
+                strict_entry_gate=strict_gate_fb,
+            )
             return {
                 "has_recommendation": False,
                 "unit": unit_info,
@@ -1510,6 +1534,8 @@ class ParkingRecommender:
                 "tag_effective_free": 0 if norm_tag else total_eff,
                 "primary": None,
                 "backup": None,
+                "recommended_route": fb_route,
+                "door_walk_path": None,
                 "voice_text": voice,
                 "repeat_voice_text": repeat_core,
                 "display_text": display_card,

@@ -2164,8 +2164,8 @@ body {
 }
 
 .vg-nav-combo {
-  flex: 1;
-  min-width: 175px;
+  flex: 1.35 1 220px;
+  min-width: 0;
   display: flex;
   border-radius: 10px;
   overflow: hidden;
@@ -2175,6 +2175,8 @@ body {
 
 .vg-nav-launch-btn {
   flex: 1;
+  min-width: 0;
+  white-space: nowrap;
   border: none !important;
   border-radius: 0 !important;
   background: transparent !important;
@@ -2182,6 +2184,9 @@ body {
 
 .vg-nav-app-picker {
   width: 68px;
+  appearance: none;
+  -webkit-appearance: none;
+  text-align: center;
   border: none;
   border-left: 1px solid var(--line-strong);
   background: var(--card);
@@ -2192,9 +2197,31 @@ body {
   cursor: pointer;
 }
 
+.vg-guest-nav-split > .vg-btn,
 .vg-indoor-guide-btn {
-  flex: 1;
-  min-width: 165px;
+  flex: 1 1 148px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  .vg-guest-nav-split {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+  .vg-nav-combo {
+    grid-column: 1 / -1;
+  }
+  .vg-nav-app-picker {
+    width: 76px;
+    font-size: 16px;
+  }
+  .vg-guest-nav-split > .vg-btn {
+    width: 100%;
+    padding-inline: 8px;
+    font-size: 12.5px;
+  }
 }
 
 .vg-inspect-kanban {
@@ -2541,37 +2568,49 @@ body {
 }
 
 .vg-wf-foot-bar {
-  padding: 8px 11px;
+  padding: 7px 9px;
   background: var(--surface-sub);
   border-top: 1px solid var(--line);
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
 }
 
 .vg-wf-gate-pills {
   display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 5px;
+  flex-wrap: nowrap;
   align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.vg-wf-gate-pills::-webkit-scrollbar {
+  display: none;
 }
 
 .vg-wf-micro-tip {
   font-size: 11px;
+  line-height: 1.35;
   color: var(--muted);
 }
 
 .vg-wf-gate-btn {
+  flex: 0 0 auto;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 7.5px;
   border-radius: 999px;
   border: 1px solid var(--line-strong);
   background: var(--card);
   color: var(--text);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
 

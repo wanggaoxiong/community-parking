@@ -117,64 +117,91 @@
   flex-shrink: 0;
 }
 
-/* Genuine Senior Accessibility [Aa] Scaling (Standard 100% / Large 114% / Extra-Large 126%) */
+/* Genuine Senior Accessibility [Aa] Proportional Scaling (Standard 100% / Large 114% / Extra-Large 126%) */
 html.font-scale-lg {
   --cp-font-scale: 1.14;
-  font-size: 114%;
 }
 
 html.font-scale-xl {
   --cp-font-scale: 1.26;
-  font-size: 126%;
 }
 
-.m-title,
-.vg-title {
-  font-size: calc(16px * var(--cp-font-scale)) !important;
+@supports (zoom: 1.14) {
+  html.font-scale-lg .vg-app,
+  html.font-scale-xl .vg-app,
+  html.font-scale-lg .voice-shell,
+  html.font-scale-xl .voice-shell,
+  html.font-scale-lg .vg-ad-sheet,
+  html.font-scale-xl .vg-ad-sheet,
+  html.font-scale-lg .vg-modal-card,
+  html.font-scale-xl .vg-modal-card,
+  html.font-scale-lg .vg-host-drawer-sheet,
+  html.font-scale-xl .vg-host-drawer-sheet,
+  html.font-scale-lg .m-topbar,
+  html.font-scale-xl .m-topbar,
+  html.font-scale-lg .m-deck-card,
+  html.font-scale-xl .m-deck-card,
+  html.font-scale-lg .m-spot-sheet,
+  html.font-scale-xl .m-spot-sheet,
+  html.font-scale-lg .m-map-legend,
+  html.font-scale-xl .m-map-legend,
+  html.font-scale-lg .m-modal-card,
+  html.font-scale-xl .m-modal-card {
+    zoom: var(--cp-font-scale);
+  }
+  html.font-scale-lg .vg-app,
+  html.font-scale-xl .vg-app {
+    min-height: calc(100dvh / var(--cp-font-scale));
+  }
 }
 
-.m-unit-select,
-.vg-unit-select {
-  font-size: calc(15px * var(--cp-font-scale)) !important;
+@supports not (zoom: 1.14) {
+  html.font-scale-lg {
+    font-size: 114%;
+  }
+  html.font-scale-xl {
+    font-size: 126%;
+  }
+  .m-speak-btn,
+  .vg-speak-btn,
+  .m-rec-zone,
+  .vg-rec-zone,
+  .vg-answer-body {
+    font-size: calc(14.5px * var(--cp-font-scale)) !important;
+  }
+  .m-backup-line,
+  .m-metric-free,
+  .m-metric-walk,
+  .vg-walk-pill,
+  .vg-alt-inline,
+  .vg-page-tab,
+  .vg-chip,
+  .vg-tag-pill,
+  .m-tag-pill {
+    font-size: calc(12.5px * var(--cp-font-scale)) !important;
+  }
+  @media (max-width: 767px) {
+    select,
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]),
+    textarea {
+      font-size: max(16px, calc(15px * var(--cp-font-scale))) !important;
+    }
+  }
 }
 
-/* Prevent iOS Safari auto-zoom on form controls (<16px triggers forced zoom); placed AFTER .m-unit-select/.vg-unit-select */
+/* Prevent iOS Safari auto-zoom on form controls (<16px triggers forced zoom) */
 @media (max-width: 767px) {
   .m-unit-select,
   .vg-unit-select,
   select,
-  input[type="text"],
-  input[type="password"],
-  input[type="search"],
-  input[type="tel"],
-  input[type="number"],
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]),
   textarea {
-    font-size: max(16px, calc(15px * var(--cp-font-scale))) !important;
+    font-size: 16px !important;
   }
 
   .cp-privacy-pill {
     display: none !important;
   }
-}
-
-.m-speak-btn,
-.vg-speak-btn,
-.m-rec-zone,
-.vg-rec-zone,
-.vg-answer-body {
-  font-size: calc(14.5px * var(--cp-font-scale)) !important;
-}
-
-.m-backup-line,
-.m-metric-free,
-.m-metric-walk,
-.vg-walk-pill,
-.vg-alt-inline,
-.vg-page-tab,
-.vg-chip,
-.vg-tag-pill,
-.m-tag-pill {
-  font-size: calc(12.5px * var(--cp-font-scale)) !important;
 }
 
 /* Shared Freshness, Privacy & 1-Tap Reroute Pills (:18790 & :18791) */

@@ -928,6 +928,9 @@
               <button type="button" class="gov-view-btn" data-gov-view="zones" role="tab">
                 所属小区片区
               </button>
+              <button type="button" class="gov-view-btn" data-gov-view="roster" role="tab">
+                住户核名名册
+              </button>
             </div>
 
             <div class="gov-toolbar-right">
@@ -963,6 +966,68 @@
         <!-- Sub-view 3: Editable Community Parking Zones -->
         <div id="govPaneZones" class="gov-pane hidden">
           <div id="zoneCardsGrid" class="zone-bento-grid"></div>
+        </div>
+
+        <!-- Sub-view 4: Zero-PII Household Roster & Excel/CSV/TXT + AI Formatter -->
+        <div id="govPaneRoster" class="gov-pane hidden">
+          <div class="bento-card" style="padding:16px 18px;display:flex;flex-direction:column;gap:14px;">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+              <div>
+                <span class="eyebrow">零明文 HMAC 哈希存储 · 同房号夫妻/多业主并存 · 业主端输入房号自动带出「王＿＿」补全</span>
+                <h3 style="margin:3px 0 0;font-size:16px;">本小区住户核名花名册与 AI 格式整理台</h3>
+              </div>
+              <span id="govRosterTotalBadge" class="badge-pill">同步中…</span>
+            </div>
+
+            <!-- 1) 快捷追加同户家人/配偶 -->
+            <div style="padding:12px 14px;border-radius:13px;background:var(--surface-subtle);border:1px solid var(--hairline);display:flex;flex-direction:column;gap:8px;">
+              <strong style="font-size:13px;">快捷添加单户 / 追加同户配偶与家人（如丈夫已登记，补充妻子姓名共享邀客权）</strong>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <select id="govRosterAddUnitSel" class="form-input" style="max-width:170px;height:36px;"></select>
+                <input id="govRosterAddRoomInp" type="text" class="form-input" style="max-width:130px;height:36px;" maxlength="12" placeholder="室号（如 302）" />
+                <input id="govRosterAddNameInp" type="text" class="form-input" style="max-width:165px;height:36px;" maxlength="20" placeholder="业主/家属姓名" />
+                <input id="govRosterAddPhoneInp" type="tel" class="form-input" style="max-width:140px;height:36px;" maxlength="4" placeholder="手机后4位(选填)" />
+                <button id="btnGovRosterQuickAdd" type="button" class="btn-apple btn-apple-primary btn-apple-sm">＋添入本户名册</button>
+              </div>
+            </div>
+
+            <!-- 2) Excel / CSV / TXT 上传 + AI 自动整理预览 -->
+            <div style="padding:12px 14px;border-radius:13px;background:var(--surface-subtle);border:1px solid var(--hairline);display:flex;flex-direction:column;gap:9px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong style="font-size:13px;">批量导入 Excel (.xlsx) / CSV / TXT（格式不统一可一键调用 AI 自动整理）</strong>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                  <input id="govRosterFileInput" type="file" accept=".xlsx,.csv,.txt,.tsv" hidden />
+                  <button id="btnGovPickRosterFile" type="button" class="btn-apple btn-apple-secondary btn-apple-xs">选择 Excel / CSV / TXT 文件</button>
+                  <span id="govRosterFileNameLbl" style="font-size:11.5px;color:var(--text-tertiary);">未选文件（也可直接粘贴下方文本）</span>
+                </div>
+              </div>
+              <textarea id="govRosterRawTextarea" rows="3" class="form-input" style="font-family:ui-monospace,SFMono-Regular,monospace;font-size:12px;" placeholder="支持任意物业导出表头或杂乱文本，例如：&#10;万科锦程8幢1单元302室  王建国/陈敏  13800136688  浙A12345&#10;（11位手机号在发往 AI 整理前会自动本地抹除前7位，绝不外泄隐私）"></textarea>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <button id="btnGovParseAiPreview" type="button" class="btn-apple btn-apple-tinted btn-apple-sm">AI 智能整理并预览</button>
+                <button id="btnGovParseFastPreview" type="button" class="btn-apple btn-apple-secondary btn-apple-sm">规则秒速解析预览</button>
+              </div>
+              <div id="govRosterPreviewContainer" class="hidden" style="margin-top:4px;padding:10px 12px;border-radius:11px;background:var(--surface-card,#fff);border:1px solid var(--accent);">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                  <strong id="govRosterPreviewSummary" style="font-size:12.5px;color:var(--accent);">已整理 0 户</strong>
+                  <div style="display:flex;gap:8px;">
+                    <button id="btnGovConfirmAppendImport" type="button" class="btn-apple btn-apple-primary btn-apple-xs">✓ 确认追加导入</button>
+                    <button id="btnGovConfirmReplaceImport" type="button" class="btn-apple btn-apple-ghost btn-apple-xs" style="color:#dc2626;">覆盖全量名册</button>
+                  </div>
+                </div>
+                <div id="govRosterPreviewTable" style="max-height:170px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:6px;font-size:12px;"></div>
+              </div>
+            </div>
+
+            <!-- 3) 在册脱敏名册总览与房屋过户吊销 -->
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:13px;">当前在册脱敏住户（支持右上角搜索框按单元/房号/姓氏筛选）</strong>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <input id="govResetUnitInput" type="text" class="form-input" style="width:135px;height:32px;font-size:12px;" placeholder="过户单元(如 8-1)" />
+                <button id="btnGovResetUnitEpoch" type="button" class="btn-apple btn-apple-secondary btn-apple-xs">过户重置旧授权</button>
+              </div>
+            </div>
+            <div id="govRosterEntriesGrid" style="display:flex;flex-wrap:wrap;gap:7px;max-height:260px;overflow-y:auto;"></div>
+          </div>
         </div>
       </div>
     </section>

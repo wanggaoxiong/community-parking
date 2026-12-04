@@ -3013,13 +3013,66 @@
         `🔊 打开即播离单元门最近空车位（支持新能源寻桩、车载免唤醒伴航与业主 3 秒生成访客码）：`,
         shareU.toString(),
       ].join("\n");
-      if (navigator.share) {
+      if (isWeChatBrowser()) {
+        // Must copy synchronously inside tap gesture in WeChat WebView!
+        copyToClipboard(cardText, "已复制分享卡片！可直接粘贴发给邻居，或点右上角 ··· 转发");
+        return;
+      }
+      if (navigator.share && /iphone|ipad|ipod|android/i.test(navigator.userAgent || "")) {
         try {
           await navigator.share({ title: `${comm} · 实时寻位与来访通行`, text: cardText, url: shareU.toString() });
           return;
         } catch (_e) {}
       }
-      copyToClipboard(cardText, "✅ 已复制小区专属微信分享卡片，可直接转发给邻居或业主群");
+      copyToClipboard(cardText, "已复制小区专属微信分享卡片，可直接粘贴转发给邻居或业主群");
+    });
+
+    // PWA "Add to Home Screen" Native App Icon Installer & WeChat/iOS/Android Guide
+    let deferredInstallPrompt = null;
+    window.addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      el("vgPwaNativeInstallBtn")?.classList.remove("hidden");
+    });
+    const closeAddHomeModal = () => el("vgAddHomeModal")?.classList.add("hidden");
+    el("vgCloseAddHomeBtn")?.addEventListener("click", closeAddHomeModal);
+    el("vgAddHomeBackdrop")?.addEventListener("click", closeAddHomeModal);
+    el("vgAddHomeAppBtn")?.addEventListener("click", () => {
+      const commShort = (el("vgTitle")?.textContent || "邻里寻位").split(/[·.．\s]+/)[0].trim() || "邻里寻位";
+      if (el("vgPwaAppNamePreview")) el("vgPwaAppNamePreview").textContent = `${commShort} · 寻位通行`;
+      const ua = navigator.userAgent || "";
+      const isIOS = /iphone|ipad|ipod/i.test(ua);
+      const stepBox = el("vgPwaStepGuide");
+      if (stepBox) {
+        if (isWeChatBrowser()) {
+          stepBox.innerHTML = [
+            `<div class="vg-pwa-step"><strong>第 1 步：</strong>轻触微信右上角 <strong>···</strong>，选择<strong>「在默认浏览器打开」</strong>（Safari 或系统浏览器）。</div>`,
+            `<div class="vg-pwa-step"><strong>第 2 步：</strong>在浏览器中点${isIOS ? "底部 <strong>分享图标 ⬆️ → 添加到主屏幕</strong>" : "菜单 <strong>添加到桌面 / 安装应用</strong>"}，桌面即生成独立圆角图标，并自动解锁完整本地音色与系统分享！</div>`,
+          ].join("");
+        } else if (isIOS) {
+          stepBox.innerHTML = [
+            `<div class="vg-pwa-step"><strong>iPhone 装到桌面两步即成：</strong><br/>1. 轻触 Safari 底部工具栏中间的<strong>「分享图标 ⬆️」</strong>；<br/>2. 向上轻滑菜单，点选<strong>「添加到主屏幕」</strong>即可生成独立圆角 App 图标。</div>`,
+          ].join("");
+        } else if (deferredInstallPrompt) {
+          stepBox.innerHTML = `<div class="vg-pwa-step">当前浏览器支持原生桌面安装，点击下方<strong>「一键安装到手机桌面」</strong>即可生成独立图标。</div>`;
+        } else {
+          stepBox.innerHTML = `<div class="vg-pwa-step">轻触浏览器右上角或底部菜单 <strong>⋮ / ≡</strong>，选择<strong>「添加到主屏幕 / 安装应用」</strong>即可在桌面生成独立圆角 App 图标。</div>`;
+        }
+      }
+      el("vgPwaNativeInstallBtn")?.classList.toggle("hidden", !deferredInstallPrompt);
+      el("vgAddHomeModal")?.classList.remove("hidden");
+    });
+    el("vgPwaNativeInstallBtn")?.addEventListener("click", async () => {
+      if (!deferredInstallPrompt) return;
+      deferredInstallPrompt.prompt();
+      try { await deferredInstallPrompt.userChoice; } catch (_) {}
+      deferredInstallPrompt = null;
+      closeAddHomeModal();
+    });
+    el("vgPwaCopyBrowserUrlBtn")?.addEventListener("click", () => {
+      const u = applyWsParam(new URL(window.location.pathname || "/", window.location.origin));
+      if (state.unitId) u.searchParams.set("unit", state.unitId);
+      copyToClipboard(u.toString(), "已复制本小区网址，可打开 Safari / 系统浏览器粘贴访问并添加到主屏幕");
     });
 
     el("vgPageTabs").addEventListener("click", (ev) => {
@@ -4461,6 +4514,85 @@
     el("vgCloseOwnerVerifyBtn")?.addEventListener("click", closeOwnerVerifyModal);
     el("vgOwnerVerifyBackdrop")?.addEventListener("click", closeOwnerVerifyModal);
 
+    let activeSurnameHint = "";
+    let roomHintTimer = null;
+
+    const applyLockedSurnameHint = (surname, givenLen) => {
+      activeSurnameHint = surname || "";
+      const badge = el("vgOvLockedSurnameBadge");
+      const inp = el("vgOvNameInput");
+      if (badge) {
+        badge.textContent = activeSurnameHint;
+        badge.classList.toggle("hidden", !activeSurnameHint);
+      }
+      if (inp) {
+        inp.value = "";
+        inp.placeholder = activeSurnameHint
+          ? `请补全「${activeSurnameHint}」后面的名（${givenLen || 1}～2字，或输全名）`
+          : "输入物业登记的业主姓名";
+      }
+      document.querySelectorAll("#vgOvSurnameHints .vg-surname-chip").forEach((c) => {
+        c.classList.toggle("is-selected", c.getAttribute("data-surname") === activeSurnameHint);
+      });
+    };
+
+    const refreshRoomSurnameHints = async () => {
+      const uid = el("vgOvUnitSelect")?.value || state.unitId || "";
+      const rm = (el("vgOvRoomInput")?.value || "").trim();
+      const box = el("vgOvSurnameHints");
+      if (!box) return;
+      if (!uid || !rm) {
+        box.innerHTML = "";
+        box.classList.add("hidden");
+        applyLockedSurnameHint("", 0);
+        return;
+      }
+      try {
+        const u = applyWsParam(new URL("/api/owner/room-hint", window.location.origin));
+        u.searchParams.set("unit_id", uid);
+        u.searchParams.set("room_no", rm);
+        const r = await fetch(u.toString());
+        const d = await r.json();
+        const owners = Array.isArray(d.owners) ? d.owners : [];
+        if (!owners.length) {
+          box.innerHTML = "";
+          box.classList.add("hidden");
+          applyLockedSurnameHint("", 0);
+          return;
+        }
+        box.classList.remove("hidden");
+        box.innerHTML = owners
+          .map((o, idx) => {
+            const slots = "＿".repeat(Math.max(1, Number(o.given_len || 1)));
+            return `<button type="button" class="vg-surname-chip${idx === 0 ? " is-selected" : ""}" data-surname="${escHtmlAd(o.surname)}" data-glen="${Number(o.given_len || 1)}">${escHtmlAd(o.surname)}${slots}</button>`;
+          })
+          .join("");
+        applyLockedSurnameHint(owners[0].surname, owners[0].given_len);
+        el("vgOvNameInput")?.focus();
+      } catch (_) {}
+    };
+
+    el("vgOvSurnameHints")?.addEventListener("click", (ev) => {
+      const chip = ev.target.closest(".vg-surname-chip");
+      if (!chip) return;
+      const s = chip.getAttribute("data-surname") || "";
+      const gl = Number(chip.getAttribute("data-glen") || 1);
+      if (activeSurnameHint === s) {
+        applyLockedSurnameHint("", 0);
+      } else {
+        applyLockedSurnameHint(s, gl);
+        el("vgOvNameInput")?.focus();
+      }
+    });
+    el("vgOvUnitSelect")?.addEventListener("change", () => {
+      if (roomHintTimer) clearTimeout(roomHintTimer);
+      roomHintTimer = setTimeout(refreshRoomSurnameHints, 120);
+    });
+    el("vgOvRoomInput")?.addEventListener("input", () => {
+      if (roomHintTimer) clearTimeout(roomHintTimer);
+      roomHintTimer = setTimeout(refreshRoomSurnameHints, 240);
+    });
+
     const openOwnerVerifyModal = (targetUnitId, afterOk) => {
       pendingAfterOwnerVerify = typeof afterOk === "function" ? afterOk : null;
       const uSel = el("vgOvUnitSelect");
@@ -4470,15 +4602,18 @@
           .join("");
         uSel.value = targetUnitId || state.unitId || state.units[0].unit_id;
       }
+      if (el("vgOvRoomInput")) el("vgOvRoomInput").value = "";
+      el("vgOvSurnameHints")?.classList.add("hidden");
+      applyLockedSurnameHint("", 0);
       el("vgOvLast4Wrap")?.classList.add("hidden");
       if (el("vgOvLast4Input")) el("vgOvLast4Input").value = "";
       const fb = el("vgOvFeedback");
       if (fb) {
         fb.style.color = "";
-        fb.textContent = "看车位播报永久免登；仅签发外来车辆放行码需核验一次业主姓名，全家手机不限绑定台数。";
+        fb.textContent = "输入房号（如 302）可自动显示本户登记姓氏（如 王＿＿）补全核验；支持夫妻双业主名册。";
       }
       el("vgOwnerVerifyModal")?.classList.remove("hidden");
-      setTimeout(() => el("vgOvNameInput")?.focus(), 40);
+      setTimeout(() => (el("vgOvRoomInput") || el("vgOvNameInput"))?.focus(), 40);
     };
 
     el("vgOwnerVerifyStatusBtn")?.addEventListener("click", () => {
@@ -4489,13 +4624,15 @@
     el("vgOvSubmitBtn")?.addEventListener("click", async (ev) => {
       const btn = ev.currentTarget;
       const uid = el("vgOvUnitSelect")?.value || state.unitId || "8-1";
+      const rm = el("vgOvRoomInput")?.value?.trim() || "";
       const nm = el("vgOvNameInput")?.value?.trim() || "";
       const last4 = el("vgOvLast4Input")?.value?.trim() || "";
       const fb = el("vgOvFeedback");
-      if (nm.length < 2) {
+      const minLen = activeSurnameHint ? 1 : 2;
+      if (nm.length < minLen) {
         if (fb) {
           fb.style.color = "var(--cp-danger, #dc2626)";
-          fb.textContent = "请输入物业登记的业主姓名（至少 2 个字）";
+          fb.textContent = activeSurnameHint ? `请补全「${activeSurnameHint}」后面的名字` : "请输入物业登记的业主姓名（至少 2 个字）";
         }
         return;
       }
@@ -4505,7 +4642,13 @@
         const r = await fetch(u.toString(), {
           method: "POST",
           headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ unit_id: uid, owner_name: nm, phone_last4: last4 }),
+          body: JSON.stringify({
+            unit_id: uid,
+            room_no: rm,
+            surname_hint: activeSurnameHint,
+            owner_name: nm,
+            phone_last4: last4,
+          }),
         });
         const d = await r.json();
         if (d.need_phone_last4 && !d.ok) {
@@ -5501,6 +5644,7 @@
       el("vgVisitorHostPanel")?.classList.add("hidden");
       el("vgVisitorGuardPanel")?.classList.add("hidden");
       el("vgSharePortalBtn")?.classList.add("hidden");
+      el("vgAddHomeAppBtn")?.classList.add("hidden");
       el("vgOpenMobileMapLink")?.classList.add("hidden");
 
       const topTabs = el("vgPageTabs");

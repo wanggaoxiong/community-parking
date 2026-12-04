@@ -17,80 +17,82 @@ import logging
 import os
 import threading
 import urllib.request
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, Optional, Tuple
 
 from PIL import Image, ImageDraw
 
 logger = logging.getLogger("parking.spot_guard")
 
-_ICON_CACHE: Dict[int, bytes] = {}
+_ICON_CACHE: Dict[Tuple[int, str], bytes] = {}
 _ICON_LOCK = threading.Lock()
 
 
-def render_pwa_icon_png(size: int = 192) -> bytes:
-    """Render a high-contrast Apple-style rounded emerald Parking badge PNG in RAM."""
+def render_pwa_icon_png(size: int = 192, variant: str = "parking") -> bytes:
+    """Render a 2x-supersampled Apple-style squircle App icon PNG (`parking` emerald canopy / `voice` ocean sonic wave)."""
     clean_sz = 512 if int(size) >= 384 else 192
+    clean_var = "voice" if str(variant).lower() == "voice" else "parking"
+    cache_key = (clean_sz, clean_var)
     with _ICON_LOCK:
-        cached = _ICON_CACHE.get(clean_sz)
+        cached = _ICON_CACHE.get(cache_key)
         if cached:
             return cached
 
-    img = Image.new("RGBA", (clean_sz, clean_sz), (11, 15, 23, 255))
+    ss = clean_sz * 2
+    img = Image.new("RGBA", (ss, ss), (11, 15, 23, 255))
     draw = ImageDraw.Draw(img)
-    pad = int(clean_sz * 0.08)
-    radius = int(clean_sz * 0.22)
+    pad = int(ss * 0.04)
+    radius = int(ss * 0.22)
+    bg_fill = (10, 132, 255, 255) if clean_var == "voice" else (5, 150, 105, 255)
+    rim_col = (96, 165, 250, 255) if clean_var == "voice" else (52, 211, 153, 255)
     draw.rounded_rectangle(
-        [pad, pad, clean_sz - pad, clean_sz - pad],
+        [pad, pad, ss - pad, ss - pad],
         radius=radius,
-        fill=(5, 150, 105, 255),
-        outline=(52, 211, 153, 255),
-        width=max(3, clean_sz // 48),
+        fill=bg_fill,
+        outline=rim_col,
+        width=max(4, ss // 64),
     )
 
-    # Crisp geometric 'P' glyph independent of host fonts
-    stem_x0 = int(clean_sz * 0.33)
-    stem_w = int(clean_sz * 0.11)
-    top_y = int(clean_sz * 0.25)
-    bot_y = int(clean_sz * 0.75)
-    bowl_r_outer = int(clean_sz * 0.17)
-    bowl_cx = int(clean_sz * 0.50)
-    bowl_cy = top_y + bowl_r_outer
+    sw = max(8, int(ss * 0.068))
+    # Architectural community gable roof chevron at top
+    roof_pts = [
+        (int(ss * 0.23), int(ss * 0.42)),
+        (int(ss * 0.50), int(ss * 0.21)),
+        (int(ss * 0.77), int(ss * 0.42)),
+    ]
+    draw.line(roof_pts, fill=(255, 255, 255, 255), width=sw, joint="curve")
 
-    draw.rectangle([stem_x0, top_y, stem_x0 + stem_w, bot_y], fill=(255, 255, 255, 255))
-    draw.rectangle([stem_x0, top_y, bowl_cx, top_y + stem_w], fill=(255, 255, 255, 255))
-    draw.rectangle(
-        [stem_x0, bowl_cy + bowl_r_outer - stem_w, bowl_cx, bowl_cy + bowl_r_outer],
-        fill=(255, 255, 255, 255),
-    )
-    draw.pieslice(
-        [
-            bowl_cx - bowl_r_outer,
-            top_y,
-            bowl_cx + bowl_r_outer,
-            top_y + bowl_r_outer * 2,
-        ],
-        start=-90,
-        end=90,
-        fill=(255, 255, 255, 255),
-    )
-    inner_r = max(4, bowl_r_outer - stem_w)
-    draw.pieslice(
-        [
-            bowl_cx - inner_r,
-            bowl_cy - inner_r,
-            bowl_cx + inner_r,
-            bowl_cy + inner_r,
-        ],
-        start=-90,
-        end=90,
-        fill=(5, 150, 105, 255),
-    )
+    if clean_var == "voice":
+        # 5 symmetric CarPlay sonic voice bars below roof
+        bar_specs = [
+            (0.30, 0.54, 0.68),
+            (0.40, 0.47, 0.75),
+            (0.50, 0.40, 0.81),
+            (0.60, 0.47, 0.75),
+            (0.70, 0.54, 0.68),
+        ]
+        bw = max(6, int(ss * 0.056))
+        for bx_f, y0_f, y1_f in bar_specs:
+            cx = int(ss * bx_f)
+            draw.rounded_rectangle(
+                [cx - bw // 2, int(ss * y0_f), cx + bw // 2, int(ss * y1_f)],
+                radius=bw // 2,
+                fill=(255, 255, 255, 255),
+            )
+    else:
+        # Crisp parking bay U-bracket + glowing emerald-gold vacant dot
+        bx0, bx1 = int(ss * 0.30), int(ss * 0.70)
+        by0, by1 = int(ss * 0.48), int(ss * 0.77)
+        draw.line([(bx0, by0), (bx0, by1), (bx1, by1), (bx1, by0)], fill=(255, 255, 255, 255), width=sw, joint="curve")
+        dr = int(ss * 0.085)
+        dcx, dcy = int(ss * 0.50), int(ss * 0.58)
+        draw.ellipse([dcx - dr, dcy - dr, dcx + dr, dcy + dr], fill=(167, 243, 208, 255))
 
+    final_img = img.resize((clean_sz, clean_sz), resample=getattr(Image, "Resampling", Image).LANCZOS)
     buf = io.BytesIO()
-    img.save(buf, format="PNG", optimize=True)
+    final_img.save(buf, format="PNG", optimize=True)
     png_bytes = buf.getvalue()
     with _ICON_LOCK:
-        _ICON_CACHE[clean_sz] = png_bytes
+        _ICON_CACHE[cache_key] = png_bytes
     return png_bytes
 
 

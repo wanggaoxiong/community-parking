@@ -53,10 +53,10 @@
 }
 
 html.font-scale-lg {
-  font-size: 114%;
+  --cp-font-scale: 1.14;
 }
 html.font-scale-xl {
-  font-size: 126%;
+  --cp-font-scale: 1.26;
 }
 
 .m-top-actions {

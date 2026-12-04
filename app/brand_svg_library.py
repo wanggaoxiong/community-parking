@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import html
 import io
+import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -554,7 +556,43 @@ def try_handle_public_brand_and_qr_get(
     path: str,
     qs: Dict[str, List[str]],
 ) -> bool:
-    """Serve `/brand/<name>.svg`, `/api/public/brand/*`, `/api/public/qr.svg`, and `/api/public/og-card.png` across all 3 ports."""
+    """Serve `/brand/<name>.svg`, `/manifest.webmanifest`, `/api/public/brand/*`, `/api/public/qr.svg`, and `/api/public/og-card.png`."""
+    if path == "/manifest.webmanifest":
+        comm_full = str(ctx.community_name() or "邻里寻位").strip()
+        comm_short = re.split(r"[·.．\s]+", comm_full)[0].strip()[:8] or "邻里寻位"
+        ws_id = getattr(ctx, "workspace_id", "default")
+        start_u = f"/?ws={ws_id}" if ws_id and ws_id != "default" else "/"
+        host_h = str(handler.headers.get("X-Forwarded-Host") or handler.headers.get("Host") or "").lower()
+        is_voice_host = host_h.startswith("voice.") or ":18791" in host_h
+        svg_ic = "/brand/sonic-carplay-wave.svg" if is_voice_host else "/brand/canopy-stall-radar.svg"
+        manifest_obj = {
+            "name": f"{comm_short} · 智慧寻位与通行",
+            "short_name": comm_short,
+            "description": f"{comm_full} 实时空车位语音伴航与访客数字通行证",
+            "start_url": start_u,
+            "display": "standalone",
+            "background_color": "#0B0F17",
+            "theme_color": "#0A84FF" if is_voice_host else "#059669",
+            "lang": "zh-CN",
+            "icons": [
+                {"src": svg_ic, "sizes": "any", "type": "image/svg+xml", "purpose": "any"},
+                {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+                {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+            ],
+        }
+        raw_m = json.dumps(manifest_obj, ensure_ascii=False).encode("utf-8")
+        try:
+            handler.send_response(200)
+            handler.send_header("Content-Type", "application/manifest+json; charset=utf-8")
+            handler.send_header("Content-Length", str(len(raw_m)))
+            handler.send_header("Cache-Control", "no-cache")
+            handler.send_header("Connection", "close")
+            handler.end_headers()
+            handler.wfile.write(raw_m)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        return True
+
     if path.startswith("/brand/") and path.endswith(".svg"):
         fname = path[len("/brand/") :].strip("/")
         if "/" in fname or ".." in fname:

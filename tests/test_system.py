@@ -10496,6 +10496,228 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 s.shutdown()
                 s.server_close()
 
+    def test_prod_council_round11_xlsx_ai_roster_room_surname_patrol_presets_no_snapshot_and_pwa(self):
+        """Round-11 Gate: stdlib .xlsx + GB18030 .csv + pre-redacted AI roster, co-owner room surname completion, global patrol presets, zero '快照', and dynamic PWA."""
+        import base64 as _b64
+        import io as _io
+        import zipfile as _zf
+        import requests
+        from app.config import config_manager
+        from app.server import create_http_server, create_mobile_http_server
+        from app.voice_gateway import STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT, create_voice_http_server
+        from app.patrol_console import render_patrol_guard_html
+        from app.spot_guard import render_pwa_icon_png
+        from app.visitor_pass import _redact_full_phones_for_ai
+        from app.security_shield import auth_shield
+
+        auth_shield.reset_all()
+        adm_tok = "r11_adm_tok_9911"
+        pat_tok = "r11_pat_tok_7722"
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace(
+            "default",
+            {
+                "community_name": "万科锦程.邻里公益寻位",
+                "admin_token": adm_tok,
+                "patrol_token": pat_tok,
+                "clear_access_token": True,
+            },
+        )
+        orig_vg = dict(config_manager.get().get("voice_gateway") or {})
+        orig_comm = config_manager.get().get("community_name")
+        config_manager.update(
+            {
+                "community_name": "万科锦程.邻里公益寻位",
+                "voice_gateway": {**orig_vg, "access_token": ""},
+            }
+        )
+
+        adm_srv = create_http_server("127.0.0.1", 0, ctx)
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        ap = adm_srv.server_address[1]
+        mp = mob_srv.server_address[1]
+        vp = voice_srv.server_address[1]
+
+        try:
+            # 1) Privacy Redline #3: 11-digit phone numbers MUST have first 7 digits scrubbed before AI!
+            redacted = _redact_full_phones_for_ai("万科锦程8幢1单元302室 王建国/陈敏 13800136688 备选13988771234")
+            self.assertNotIn("1380013", redacted)
+            self.assertNotIn("1398877", redacted)
+            self.assertIn("***6688", redacted)
+            self.assertIn("***1234", redacted)
+
+            # 2) Pure-stdlib `.xlsx` upload preview + multi-owner splitting (`王建国/陈敏` -> 2 co-owner items on 302)
+            xlsx_buf = _io.BytesIO()
+            with _zf.ZipFile(xlsx_buf, "w", _zf.ZIP_DEFLATED) as zf:
+                zf.writestr(
+                    "xl/sharedStrings.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    "<si><t>房屋地址</t></si><si><t>产权人姓名</t></si><si><t>联系电话</t></si>"
+                    "<si><t>万科锦程1幢1单元302室</t></si><si><t>王建国/陈敏</t></si><si><t>13800136688</t></si>"
+                    "</sst>",
+                )
+                zf.writestr(
+                    "xl/worksheets/sheet1.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+                    '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c></row>'
+                    '<row r="2"><c r="A2" t="s"><v>3</v></c><c r="B2" t="s"><v>4</v></c><c r="C2" t="s"><v>5</v></c></row>'
+                    "</sheetData></worksheet>",
+                )
+            r_xlsx = requests.post(
+                f"http://127.0.0.1:{ap}/api/admin/owner-roster/parse-preview",
+                headers={"X-Workspace-Admin-Token": adm_tok},
+                json={
+                    "filename": "业主台账导出.xlsx",
+                    "file_base64": _b64.b64encode(xlsx_buf.getvalue()).decode("ascii"),
+                    "use_ai": False,
+                },
+                timeout=4,
+            )
+            self.assertEqual(r_xlsx.status_code, 200)
+            d_xlsx = r_xlsx.json()
+            self.assertEqual(d_xlsx["household_count"], 1)
+            self.assertEqual(d_xlsx["person_count"], 2)
+            self.assertEqual([x["owner_name_masked"] for x in d_xlsx["items"]], ["王**", "陈*"])
+            self.assertEqual(d_xlsx["items"][0]["unit_id"], "1-1")
+            self.assertEqual(d_xlsx["items"][0]["room_no"], "302")
+            self.assertEqual(d_xlsx["items"][0]["phone_last4"], "6688")
+
+            # GB18030 CSV from Windows Excel
+            gbk_bytes = "楼栋单元,房号,业主姓名,手机\n1栋1单元,501室,欧阳修,13911228899\n".encode("gb18030")
+            r_gbk = requests.post(
+                f"http://127.0.0.1:{ap}/api/admin/owner-roster/parse-preview",
+                headers={"X-Workspace-Admin-Token": pat_tok},
+                json={
+                    "filename": "windows_gbk.csv",
+                    "file_base64": _b64.b64encode(gbk_bytes).decode("ascii"),
+                },
+                timeout=4,
+            ).json()
+            self.assertEqual(r_gbk["person_count"], 1)
+            self.assertEqual(r_gbk["items"][0]["room_no"], "501")
+            self.assertEqual(r_gbk["items"][0]["owner_name_masked"], "欧阳*")
+
+            # 3) Import husband (`王建国`, `6688`), then patrol guard appends spouse (`陈敏`, no phone) on same room `302`
+            requests.post(
+                f"http://127.0.0.1:{ap}/api/admin/owner-roster/import",
+                headers={"X-Workspace-Admin-Token": adm_tok},
+                json={
+                    "replace_all": True,
+                    "items": [{"unit_id": "1-1", "room_no": "302", "owner_name": "王建国", "phone_last4": "6688"}],
+                },
+                timeout=4,
+            )
+            r_add_wife = requests.post(
+                f"http://127.0.0.1:{mp}/api/admin/owner-roster/import",
+                headers={"X-Workspace-Admin-Token": pat_tok},
+                json={
+                    "replace_all": False,
+                    "items": [{"unit_id": "1-1", "room_no": "302", "owner_name": "陈敏", "phone_last4": ""}],
+                },
+                timeout=4,
+            ).json()
+            self.assertTrue(r_add_wife["ok"])
+            self.assertEqual(r_add_wife["total_roster"], 2)
+
+            # Anti-enumeration: querying unit WITHOUT room_no returns empty hints
+            r_no_rm = requests.get(f"http://127.0.0.1:{vp}/api/owner/room-hint?unit_id=1-1", timeout=4).json()
+            self.assertEqual(r_no_rm["owners"], [])
+
+            # Querying exact `(1-1, 302)` returns masked surname slots (`王` len 2, `陈` len 1) & zero plaintext given names
+            r_hint = requests.get(f"http://127.0.0.1:{vp}/api/owner/room-hint?unit_id=1-1&room_no=302", timeout=4)
+            raw_hint_txt = r_hint.text
+            self.assertNotIn("建国", raw_hint_txt)
+            self.assertNotIn("敏", raw_hint_txt)
+            owners_302 = r_hint.json()["owners"]
+            self.assertEqual([(o["surname"], o["given_len"]) for o in owners_302], [("王", 2), ("陈", 1)])
+
+            # Alipay-style given-name completion works for BOTH husband (`王` + `建国` + `6688`) and wife (`陈` + `敏` 1-char!)
+            v_husb = requests.post(
+                f"http://127.0.0.1:{vp}/api/owner/verify",
+                json={"unit_id": "1-1", "room_no": "302", "surname_hint": "王", "owner_name": "建国", "phone_last4": "6688"},
+                timeout=4,
+            ).json()
+            self.assertTrue(v_husb["ok"])
+            self.assertTrue(v_husb["verified"])
+
+            v_wife = requests.post(
+                f"http://127.0.0.1:{vp}/api/owner/verify",
+                json={"unit_id": "1-1", "room_no": "302", "surname_hint": "陈", "owner_name": "敏"},
+                timeout=4,
+            ).json()
+            self.assertTrue(v_wife["ok"])
+            self.assertTrue(v_wife["verified"])
+
+            # 4) Global Editable Patrol Presets (`GET/POST /api/patrol/global-presets`)
+            unauth_pr = requests.post(
+                f"http://127.0.0.1:{mp}/api/patrol/global-presets",
+                json={"kind": "location", "action": "add", "value": "8幢北侧快递柜"},
+                timeout=4,
+            )
+            self.assertEqual(unauth_pr.status_code, 401)
+
+            add_pr = requests.post(
+                f"http://127.0.0.1:{mp}/api/patrol/global-presets",
+                headers={"X-Workspace-Admin-Token": pat_tok},
+                json={"kind": "location", "action": "add", "value": "8幢北侧快递柜"},
+                timeout=4,
+            ).json()
+            self.assertEqual(add_pr["locations"][0], "8幢北侧快递柜")
+
+            del_pr = requests.post(
+                f"http://127.0.0.1:{mp}/api/patrol/global-presets",
+                headers={"X-Workspace-Admin-Token": pat_tok},
+                json={"kind": "location", "action": "delete", "value": "8幢北侧快递柜"},
+                timeout=4,
+            ).json()
+            self.assertNotIn("8幢北侧快递柜", del_pr["locations"])
+
+            # 5) Dynamic Community PWA Manifest, Squircle PNG Icons, Zero '快照' & Patrol Accordion Order
+            r_man = requests.get(
+                f"http://127.0.0.1:{vp}/manifest.webmanifest",
+                headers={"Host": "voice.listingworker.com"},
+                timeout=4,
+            ).json()
+            self.assertEqual(r_man["short_name"], "万科锦程")
+            self.assertEqual(r_man["display"], "standalone")
+            self.assertTrue(render_pwa_icon_png(192, "voice").startswith(b"\x89PNG"))
+            self.assertTrue(render_pwa_icon_png(192, "parking").startswith(b"\x89PNG"))
+
+            self.assertNotIn("【实时态势快照】", STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT)
+            self.assertIn("严禁对车主说出『快照』", STATIC_VOICE_ASSISTANT_SYSTEM_PROMPT)
+
+            root_dir = Path(__file__).resolve().parents[1]
+            self.assertNotIn("快照", (root_dir / "static" / "mobile.html").read_text(encoding="utf-8"))
+            self.assertNotIn("快照", (root_dir / "static" / "mobile.js").read_text(encoding="utf-8"))
+            tok_css = (root_dir / "static" / "tokens.css").read_text(encoding="utf-8")
+            self.assertIn("html.font-scale-lg .vg-app", tok_css)
+            v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+            self.assertIn("if (isWeChatBrowser())", v_js)
+            self.assertIn("vgAddHomeAppBtn", v_js)
+
+            p_html = render_patrol_guard_html("万科锦程.邻里公益寻位")
+            self.assertNotIn("grid-template-columns:1fr", p_html)
+            self.assertIn('id="pFontScaleBtn"', p_html)
+            self.assertIn('id="pRosterAddBtn"', p_html)
+            # Gate must appear BEFORE vio/kanban and be the ONLY unfolded card by default
+            self.assertLess(p_html.index('data-fold-id="gate"'), p_html.index('data-fold-id="vio"'))
+            self.assertLess(p_html.index('data-fold-id="vio"'), p_html.index('data-fold-id="kanban"'))
+            self.assertIn('class="card fold-card" data-fold-id="gate"', p_html)
+            self.assertIn('class="card fold-card is-folded" data-fold-id="kanban"', p_html)
+        finally:
+            reg.update_workspace("default", {"clear_admin_token": True, "clear_patrol_token": True, "clear_access_token": True})
+            config_manager.update({"community_name": orig_comm, "voice_gateway": orig_vg})
+            auth_shield.reset_all()
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

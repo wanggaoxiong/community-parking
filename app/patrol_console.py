@@ -24,12 +24,11 @@ def render_patrol_guard_html(community_name: str, workspace_id: str = "default")
 <link rel="icon" type="image/svg+xml" href="/brand/steward-patrol-shield.svg"/>
 <title>{esc(community_name)} · 物业巡逻管家工作台</title>
 <style>
-:root{{color-scheme:light dark;--cp-font-scale:1;--bg:#f2f4f7;--card:#ffffff;--sub:#f5f7fa;--text:#1d1d1f;--muted:#6e6e73;--line:rgba(15,23,42,0.09);--green:#059669;--amber:#d97706;--accent:#0071e3;--active-tint:rgba(0,113,227,0.065);--active-border:rgba(0,113,227,0.28)}}
+:root{{color-scheme:light dark;--cp-font-scale:1;--cp-badge-scale:1;--bg:#f2f4f7;--card:#ffffff;--sub:#f5f7fa;--text:#1d1d1f;--muted:#6e6e73;--line:rgba(15,23,42,0.09);--green:#059669;--amber:#d97706;--accent:#0071e3;--active-tint:rgba(0,113,227,0.065);--active-border:rgba(0,113,227,0.28)}}
 @media (prefers-color-scheme: dark){{:root{{--bg:#0b0f17;--card:#161b26;--sub:#1e293b;--text:#f8fafc;--muted:#94a3b8;--line:rgba(148,163,184,0.18);--green:#10b981;--amber:#f59e0b;--accent:#38bdf8;--active-tint:rgba(56,189,248,0.095);--active-border:rgba(56,189,248,0.34)}}}}
-html.font-scale-lg{{--cp-font-scale:1.14}}
-html.font-scale-xl{{--cp-font-scale:1.26}}
-@supports (zoom: 1.14){{html.font-scale-lg .shell,html.font-scale-xl .shell,html.font-scale-lg .act-sheet,html.font-scale-xl .act-sheet{{zoom:var(--cp-font-scale)}}}}
-@supports not (zoom: 1.14){{html.font-scale-lg{{font-size:114%}}html.font-scale-xl{{font-size:126%}}}}
+/* Selective Reading-Only [Aa] Scale: locks topbar, buttons & 4-wheel lock drum at 100%, scales key figures & summaries */
+html.font-scale-lg{{--cp-font-scale:1.14;--cp-badge-scale:1.09}}
+html.font-scale-xl{{--cp-font-scale:1.26;--cp-badge-scale:1.16}}
 [hidden]{{display:none !important}}
 *{{box-sizing:border-box;-webkit-tap-highlight-color:transparent}}
 body{{margin:0;padding:12px 12px 44px;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif}}
@@ -56,7 +55,7 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
 .fold-head{{display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;user-select:none}}
 .fold-title-wrap{{display:flex;align-items:center;gap:8px;min-width:0}}
 .fold-ic{{width:28px;height:28px;border-radius:8px;background:var(--sub);color:var(--text);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;border:0.5px solid var(--line);transition:background 0.18s ease,color 0.18s ease}}
-.fold-head h2{{margin:0;font-size:14.5px;font-weight:750;letter-spacing:-0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.fold-head h2{{margin:0;font-size:calc(14.5px * var(--cp-badge-scale));font-weight:750;letter-spacing:-0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
 .fold-right{{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}}
 .fold-pill{{padding:2.5px 8px;border-radius:999px;background:var(--sub);border:0.5px solid var(--line);font-size:11px;font-weight:650;color:var(--muted);white-space:nowrap}}
 .fold-pill.is-ok{{background:rgba(5,150,105,0.1);color:var(--green);border-color:rgba(5,150,105,0.22)}}
@@ -80,31 +79,38 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
 .combo-opt-txt{{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
 .combo-del{{width:24px;height:24px;border-radius:6px;border:none;background:transparent;color:var(--muted);font-size:13px;cursor:pointer;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center}}
 .combo-del:hover{{background:rgba(220,38,38,0.12);color:#dc2626}}
-/* 4-Wheel Mechanical Combination Lock Drum */
-.lock-bar{{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 12px;border-radius:14px;background:var(--sub);border:0.5px solid var(--line);margin-bottom:8px}}
-.lock-lbl{{font-size:11.5px;font-weight:700;color:var(--muted);line-height:1.3}}
-.lock-lbl em{{display:block;font-style:normal;font-size:10.5px;font-weight:500;opacity:0.8}}
-.drum-stage{{position:relative;display:inline-grid;grid-template-columns:repeat(4,46px);gap:6px;height:84px;flex-shrink:0}}
+/* 4-Wheel Mechanical Combination Lock Drum (Strictly Locked Vertical Axis — Zero Horizontal Wiggle) */
+.lock-bar{{display:flex;align-items:center;justify-content:center;gap:12px;padding:7px 12px;border-radius:14px;background:var(--sub);border:0.5px solid var(--line);margin-bottom:8px;touch-action:pan-y}}
+.drum-stage{{position:relative;display:inline-grid;grid-template-columns:repeat(4,48px);gap:7px;height:84px;flex-shrink:0}}
 .drum-lens{{position:absolute;left:-2px;right:-2px;top:28px;height:28px;border-radius:8px;background:rgba(0,113,227,0.09);border-top:1px solid rgba(0,113,227,0.32);border-bottom:1px solid rgba(0,113,227,0.32);pointer-events:none;z-index:2}}
-.drum-col{{position:relative;height:84px;overflow-y:scroll;scroll-snap-type:y mandatory;scrollbar-width:none;-ms-overflow-style:none;-webkit-overflow-scrolling:touch;padding:28px 0;border-radius:10px;background:repeating-linear-gradient(180deg,transparent 0 5px,rgba(15,23,42,0.028) 5px 6px),var(--card);border:0.5px solid var(--line);box-shadow:inset 0 3px 6px rgba(0,0,0,0.07);mask-image:linear-gradient(to bottom,rgba(0,0,0,0.22) 0%,#000 32%,#000 68%,rgba(0,0,0,0.22) 100%);-webkit-mask-image:linear-gradient(to bottom,rgba(0,0,0,0.22) 0%,#000 32%,#000 68%,rgba(0,0,0,0.22) 100%)}}
+.drum-col{{position:relative;width:48px;height:84px;overflow-x:hidden;overflow-y:scroll;touch-action:pan-y;overscroll-behavior:contain;scroll-snap-type:y mandatory;scrollbar-width:none;-ms-overflow-style:none;-webkit-overflow-scrolling:touch;padding:28px 0;border-radius:10px;background:repeating-linear-gradient(180deg,transparent 0 5px,rgba(15,23,42,0.028) 5px 6px),var(--card);border:0.5px solid var(--line);box-shadow:inset 0 3px 6px rgba(0,0,0,0.07);mask-image:linear-gradient(to bottom,rgba(0,0,0,0.22) 0%,#000 32%,#000 68%,rgba(0,0,0,0.22) 100%);-webkit-mask-image:linear-gradient(to bottom,rgba(0,0,0,0.22) 0%,#000 32%,#000 68%,rgba(0,0,0,0.22) 100%)}}
 .drum-col::-webkit-scrollbar{{display:none}}
-.drum-item{{height:28px;scroll-snap-align:center;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:800;color:var(--muted);font-variant-numeric:tabular-nums;user-select:none;cursor:pointer;transition:color 0.12s ease,transform 0.12s ease}}
-.drum-item.is-selected{{color:var(--accent);font-size:20px;transform:scale(1.06)}}
+.drum-item{{width:100%;height:28px;scroll-snap-align:center;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:800;color:var(--muted);font-variant-numeric:tabular-nums;user-select:none;cursor:pointer;transition:color 0.12s ease}}
+.drum-item.is-selected{{color:var(--accent);font-size:20px;font-weight:900}}
 .row{{display:flex;gap:8px;align-items:center;flex-wrap:wrap}}
 /* Horizontal 3-Lights on ALL screens including 360px-390px mobile */
 .lights{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:8px 0}}
 .lbox{{padding:8px 8px;border-radius:12px;background:var(--sub);border:0.5px solid var(--line);display:flex;align-items:center;gap:6px;min-width:0}}
 .lbox > div{{min-width:0;flex:1}}
-@media (max-width:390px){{.lbox{{padding:7px 6px;gap:5px}}.lbox strong{{font-size:15.5px}}}}
 .ldot{{width:9px;height:9px;border-radius:50%;flex-shrink:0}}
 .l-red .ldot{{background:#ef4444;box-shadow:0 0 0 3px rgba(239,68,68,0.16)}}
 .l-yel .ldot{{background:#eab308;box-shadow:0 0 0 3px rgba(234,179,8,0.18)}}
 .l-org .ldot{{background:#f97316;box-shadow:0 0 0 3px rgba(249,115,22,0.18)}}
-.lbox strong{{font-size:17px;font-weight:800;display:block;line-height:1.1;font-variant-numeric:tabular-nums}}
+.lbox strong{{font-size:calc(17px * var(--cp-badge-scale));font-weight:800;display:block;line-height:1.1;font-variant-numeric:tabular-nums;white-space:nowrap}}
+@media (max-width:390px){{.lbox{{padding:7px 6px;gap:5px}}.lbox strong{{font-size:calc(15.5px * var(--cp-badge-scale))}}.gate-act-row{{gap:5px}}.gate-act-row .btn{{padding:0 9px}}}}
 .lbox span{{font-size:11px;color:var(--muted);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
 .ticket{{padding:10px 12px;border-radius:12px;background:var(--sub);border:1px solid rgba(217,119,6,0.32);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}}
+.ticket strong,#pGateResult,#pBoardSummary,.p-today-lead{{font-size:calc(13.2px * var(--cp-font-scale));line-height:1.45;min-width:0;overflow-wrap:break-word}}
 .zone-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:7px;margin-top:8px}}
-.zone-box{{padding:8px 10px;border-radius:10px;background:var(--sub);border:0.5px solid var(--line);display:flex;justify-content:space-between;align-items:center;font-size:12px}}
+.zone-box{{padding:8px 10px;border-radius:10px;background:var(--sub);border:0.5px solid var(--line);display:flex;justify-content:space-between;align-items:center;font-size:calc(12px * var(--cp-badge-scale));gap:6px}}
+.zone-box span{{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}}
+.zone-box strong{{white-space:nowrap;font-variant-numeric:tabular-nums;flex-shrink:0}}
+.p-today-card{{padding:10px 13px;border-radius:16px;background:linear-gradient(135deg,var(--active-tint),var(--card));border:0.5px solid var(--active-border);display:flex;flex-direction:column;gap:6px}}
+.p-today-top{{display:flex;justify-content:space-between;align-items:center;gap:8px}}
+.p-today-top > .row{{flex-shrink:0}}
+.p-today-tag{{font-size:11px;font-weight:750;color:var(--accent);display:inline-flex;align-items:center;gap:5px;white-space:nowrap;min-width:0;overflow:hidden}}
+.p-today-tag svg{{flex-shrink:0}}
+#pTodayDateLbl{{overflow:hidden;text-overflow:ellipsis}}
 .p-toast{{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:960;padding:10px 16px;border-radius:999px;background:rgba(15,23,42,0.92);color:#fff;font-size:13px;font-weight:650;box-shadow:0 8px 24px rgba(0,0,0,0.22);white-space:nowrap;max-width:92vw;overflow:hidden;text-overflow:ellipsis}}
 /* Apple iOS Action Sheet & Live Camera Viewfinder */
 .act-overlay{{position:fixed;inset:0;z-index:900;background:rgba(15,23,42,0.42);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);display:flex;align-items:flex-end;justify-content:center;padding:12px 12px max(14px,env(safe-area-inset-bottom))}}
@@ -127,15 +133,14 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
       <div class="hdr-brand">
         <img src="/brand/steward-patrol-shield.svg" alt="" width="30" height="30" style="border-radius:8px;flex-shrink:0;"/>
         <div style="min-width:0;flex:1;">
-          <div class="hdr-sub">物业巡逻管家 · 零原图智巡</div>
+          <div class="hdr-sub">物业巡逻管家</div>
           <h1 id="pCommTitle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{esc(community_name)}</h1>
         </div>
       </div>
       <div class="hdr-tools">
-        <button id="pFontScaleBtn" type="button" class="btn btn-ghost btn-hdr" title="切换全局字号大小（标准 / 大字 / 特大）" aria-label="切换字号大小">Aa</button>
+        <button id="pFontScaleBtn" type="button" class="btn btn-ghost btn-hdr" title="切换字号大小" aria-label="切换字号大小">Aa</button>
         <button id="pSoundToggleBtn" type="button" class="btn btn-ghost btn-hdr" aria-pressed="true" title="开关拨轮齿轮咔嗒音效">音效</button>
         <button id="pSharePortalBtn" type="button" class="btn btn-ghost btn-hdr">分享</button>
-        <a href="/{f'w/{ws_js}/' if ws_js != 'default' else ''}" class="btn btn-ghost btn-hdr">大图</a>
       </div>
     </div>
   </header>
@@ -149,6 +154,21 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
     <p id="pAuthErr" style="color:#dc2626;font-size:12.5px;margin:8px 0 0;"></p>
   </section>
 
+  <!-- Outlook 风格物业当班「今日重点简报条」（自动汇总违停待办、未绑牌来访车与置顶广播状态） -->
+  <section id="pTodayCard" class="p-today-card" hidden aria-live="polite">
+    <div class="p-today-top">
+      <span class="p-today-tag">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="8" cy="8" r="3"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg>
+        <span id="pTodayDateLbl">当班今日简报</span>
+      </span>
+      <div class="row" style="gap:5px;flex-wrap:nowrap;">
+        <button id="pTodayClearNoticeBtn" type="button" class="btn btn-ghost btn-hdr" hidden title="现场恢复后一键撤下置顶急事广播">撤下广播</button>
+        <button id="pTodayJumpKanbanBtn" type="button" class="btn btn-ghost btn-hdr" hidden>去处置</button>
+      </div>
+    </div>
+    <p id="pTodayLead" class="p-today-lead" style="margin:0;color:var(--text);font-weight:600;"></p>
+  </section>
+
   <!-- 高频第 1 区（默认展开）：门岗访客极速核验 & 识牌放行 -->
   <section class="card fold-card" data-fold-id="gate">
     <div class="fold-head" data-fold-toggle="gate" role="button" tabindex="0" aria-expanded="true">
@@ -159,14 +179,12 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
         <h2>门岗访客核验与识牌放行</h2>
       </div>
       <div class="fold-right">
-        <span class="fold-pill is-ok">高频 · 识牌即焚</span>
         <span class="fold-chev" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 4.2 6 7.8l3.5-3.6"/></svg></span>
       </div>
     </div>
     <div class="fold-body">
       <div class="lock-bar">
-        <div class="lock-lbl">拨轮验码<em>竖滑4位咔嗒即验</em></div>
-        <div id="pCodeWheels" class="drum-stage" role="group" aria-label="4位通行码竖向滚动密码锁">
+        <div id="pCodeWheels" class="drum-stage" role="group" aria-label="4位通行码滚轮锁">
           <div class="drum-lens" aria-hidden="true"></div>
           <div class="drum-col" data-wheel="0" aria-label="第1位数字"></div>
           <div class="drum-col" data-wheel="1" aria-label="第2位数字"></div>
@@ -175,12 +193,12 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
         </div>
         <button id="pDrumResetBtn" type="button" class="btn btn-ghost" style="min-height:34px;padding:0 10px;" title="密码轮归零">↺</button>
       </div>
-      <div class="row" style="flex-wrap:nowrap;">
-        <button id="pGateImgBtn" type="button" class="btn btn-green" title="一键调起手机拍照或从相册选图识别车牌">
+      <div class="row gate-act-row" style="flex-wrap:nowrap;">
+        <button id="pGateImgBtn" type="button" class="btn btn-green" title="拍照或选图识牌">
           <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 5.2h2.1l1.1-1.6h5.2l1.1 1.6h2.1a1.2 1.2 0 0 1 1.2 1.2v5.8a1.2 1.2 0 0 1-1.2 1.2H2.2A1.2 1.2 0 0 1 1 12.2V6.4a1.2 1.2 0 0 1 1.2-1.2Z"/><circle cx="8" cy="9.1" r="2.2"/></svg>
-          <span>拍牌/选图</span>
+          <span>识牌</span>
         </button>
-        <input id="pGateInp" type="text" class="inp" maxlength="24" placeholder="输车牌或语音报码"/>
+        <input id="pGateInp" type="text" class="inp" style="flex:1;min-width:0;" maxlength="10" placeholder="车牌或4位码"/>
         <button id="pGateVoiceBtn" type="button" class="btn btn-ghost" aria-label="语音输入">语音</button>
         <button id="pGateVerifyBtn" type="button" class="btn">核验</button>
         <input id="pGateCamInp" type="file" accept="image/*" capture="environment" hidden/>
@@ -189,9 +207,9 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
         <input id="pBindAlbumInp" type="file" accept="image/*" hidden/>
       </div>
       <details id="pGateCamDetails" class="sub-fold" hidden>
-        <summary><span>调取固定道闸相机抓拍核验（设备可选）</span><span>▾</span></summary>
+        <summary><span>固定道闸相机抓拍</span><span>▾</span></summary>
         <div class="row" style="margin-top:7px;flex-wrap:nowrap;">
-          <select id="pGateLiveCamSel" class="inp" style="min-height:36px;font-size:14px;"></select>
+          <select id="pGateLiveCamSel" class="inp" style="min-height:36px;font-size:16px;"></select>
           <button id="pGateLiveCamBtn" type="button" class="btn btn-ghost" style="min-height:36px;">抓拍核验</button>
         </div>
       </details>
@@ -209,7 +227,6 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
         <h2>巡逻违停上报与查挪车</h2>
       </div>
       <div class="fold-right">
-        <span class="fold-pill">随手拍</span>
         <span class="fold-chev" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 4.2 6 7.8l3.5-3.6"/></svg></span>
       </div>
     </div>
@@ -280,7 +297,6 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
         <h2>发布院内便民急事广播</h2>
       </div>
       <div class="fold-right">
-        <span class="fold-pill">全站置顶</span>
         <span class="fold-chev" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 4.2 6 7.8l3.5-3.6"/></svg></span>
       </div>
     </div>
@@ -310,12 +326,11 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
         <h2>住户名册维护（加家人/新户）</h2>
       </div>
       <div class="fold-right">
-        <span id="pRosterFoldPill" class="fold-pill">零明文脱敏</span>
+        <span id="pRosterFoldPill" class="fold-pill" hidden></span>
         <span class="fold-chev" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 4.2 6 7.8l3.5-3.6"/></svg></span>
       </div>
     </div>
     <div class="fold-body">
-      <p class="muted" style="margin-bottom:8px;">支持同房号并列追加配偶/家人姓名（多业主共享邀客权限）；姓名与手机尾号仅存不可逆哈希。</p>
       <div class="row" style="margin-bottom:8px;">
         <select id="pRosterUnitSel" class="inp" style="flex:1;min-width:130px;"></select>
         <input id="pRosterRoomInp" type="text" class="inp" style="flex:0.8;min-width:95px;" maxlength="12" placeholder="房号(如302)"/>
@@ -327,8 +342,8 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
       </div>
       <div id="pRosterRoomList" class="muted" style="margin-top:8px;"></div>
       <details class="sub-fold" style="margin-top:8px;">
-        <summary><span>批量粘贴 / AI 智能整理台账或过户重置</span><span>▾</span></summary>
-        <textarea id="pRosterBatchTxt" class="inp" rows="3" style="height:auto;padding:8px 10px;margin-top:7px;font-size:14px;" placeholder="支持粘贴任意格式（如：8幢1单元302 王建国/陈敏 13800136688），点 AI 整理自动识别多业主"></textarea>
+        <summary><span>批量粘贴 / AI 整理或过户重置</span><span>▾</span></summary>
+        <textarea id="pRosterBatchTxt" class="inp" rows="3" style="height:auto;padding:8px 10px;margin-top:7px;font-size:14px;" placeholder="粘贴名单（如：8幢1单元302 王建国/陈敏 13800136688）"></textarea>
         <div class="row" style="margin-top:7px;justify-content:space-between;">
           <div class="row" style="gap:6px;">
             <button id="pRosterAiParseBtn" type="button" class="btn btn-ghost">AI整理导入</button>
@@ -341,11 +356,11 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
 </div>
 <div id="pToast" class="p-toast" hidden></div>
 
-<!-- iOS 风格拍照 / 相册二选一抽屉（单按钮入口，明确分流现场拍摄与相册选图） -->
+<!-- iOS 风格拍照 / 相册二选一抽屉 -->
 <div id="pPhotoActionSheet" class="act-overlay" hidden role="dialog" aria-modal="true" aria-label="选择图片来源">
   <div class="act-sheet">
     <div class="act-group">
-      <div class="act-hint">纯内存识别车牌 · 原图识别后毫秒级销毁</div>
+      <div class="act-hint">选择车牌照片来源</div>
       <button type="button" id="pActTakePhotoBtn" class="act-item">
         <svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 5.2h2.1l1.1-1.6h5.2l1.1 1.6h2.1a1.2 1.2 0 0 1 1.2 1.2v5.8a1.2 1.2 0 0 1-1.2 1.2H2.2A1.2 1.2 0 0 1 1 12.2V6.4a1.2 1.2 0 0 1 1.2-1.2Z"/><circle cx="8" cy="9.1" r="2.2"/></svg>
         <span>现场拍照识牌</span>
@@ -427,7 +442,7 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
     const next = cur === "std" ? "lg" : cur === "lg" ? "xl" : "std";
     localStorage.setItem(LS_FONT, next);
     applyFontScale(next);
-    showToast(next === "xl" ? "已切换：特大字号（全页等比放大）" : next === "lg" ? "已切换：大字模式" : "已恢复：标准字号");
+    showToast(next === "xl" ? "已切换：特大字号（关键信息放大，导航锁死不折行）" : next === "lg" ? "已切换：大字模式（关键信息放大）" : "已恢复：标准字号");
   }});
 
   // Zero-dependency WebAudio Mechanical Gear Detent Click (`咔嗒` sound)
@@ -514,12 +529,22 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
     }});
   }});
 
-  document.getElementById("pSharePortalBtn").addEventListener("click", () => {{
-    const comm = document.getElementById("pCommTitle").textContent || "本小区";
+  document.getElementById("pSharePortalBtn").addEventListener("click", async () => {{
+    const comm = (document.getElementById("pCommTitle").textContent || "本小区").split(/[·.．]/)[0].trim();
     const u = new URL(WS !== "default" ? `/w/${{WS}}/` : "/", location.origin);
-    const txt = `【${{comm}} · 实时空位伴航与访客通行】\n打开即播离单元门最近空车位，支持车载免唤醒播报与业主生成访客码：${{u.toString()}}`;
+    const title = `${{comm}} · 实时寻位与访客通行`;
+    const txt = `【${{title}}】打开即播离单元门最近空车位，支持业主生成访客码：${{u.toString()}}`;
+    const isWeChat = /MicroMessenger/i.test(navigator.userAgent || "");
+    if (!isWeChat && navigator.share) {{
+      try {{
+        await navigator.share({{ title, text: txt, url: u.toString() }});
+        return;
+      }} catch (err) {{
+        if (err && err.name === "AbortError") return;
+      }}
+    }}
     copyTextSyncSafe(txt);
-    showToast("已复制小区寻位卡片，可直接粘贴发至微信群");
+    showToast(isWeChat ? "已复制链接，可点右上角 ··· 发送给朋友" : "已复制分享卡片，可直接粘贴发送");
   }});
 
   async function loadPatrol() {{
@@ -579,7 +604,44 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
       <span>${{esc(z.name)}}</span>
       <strong style="color:${{z.effective_free > 0 ? 'var(--green)' : 'var(--amber)'}};">余 ${{z.effective_free}}/${{z.total_capacity}}</strong>
     </div>`).join("");
+
+    // Load role=patrol Today Shift Briefing asynchronously (zero blocking on Gate Verification)
+    fetch("/api/today/briefing" + (qsWs ? qsWs + "&" : "?") + "role=patrol", {{ headers: hdrs() }})
+      .then((rt) => (rt.ok ? rt.json() : null))
+      .then((tb) => {{
+        const tc = document.getElementById("pTodayCard");
+        if (!tc || !tb || !tb.ok) return;
+        tc.hidden = false;
+        document.getElementById("pTodayDateLbl").textContent = `今日值守 · ${{tb.date_label || ""}}`;
+        document.getElementById("pTodayLead").textContent = tb.summary_lead || "";
+        const hasNotice = (tb.cards || []).some((c) => c.card_id === "patrol_active_notice");
+        const hasTickets = (tb.cards || []).some((c) => c.card_id === "patrol_tickets");
+        const clrB = document.getElementById("pTodayClearNoticeBtn");
+        const jmpB = document.getElementById("pTodayJumpKanbanBtn");
+        if (clrB) clrB.hidden = !hasNotice;
+        if (jmpB) jmpB.hidden = !hasTickets;
+      }})
+      .catch(() => {{}});
   }}
+
+  document.getElementById("pTodayClearNoticeBtn")?.addEventListener("click", async () => {{
+    const r = await fetch("/api/patrol/clear-emergency-notice" + qsWs, {{ method: "POST", headers: hdrs(), body: "{{}}" }});
+    if (r.ok) {{
+      showToast("已撤下全站置顶广播");
+      loadPatrol();
+    }}
+  }});
+  document.getElementById("pTodayJumpKanbanBtn")?.addEventListener("click", () => {{
+    const kb = document.querySelector('.fold-card[data-fold-id="kanban"]');
+    if (kb) {{
+      allFoldCards.forEach((other) => {{
+        const fold = other !== kb;
+        other.classList.toggle("is-folded", fold);
+        other.querySelector("[data-fold-toggle]")?.setAttribute("aria-expanded", fold ? "false" : "true");
+      }});
+      kb.scrollIntoView({{ behavior: "smooth", block: "nearest" }});
+    }}
+  }});
 
   async function compressImageToDataUrl(file) {{
     return new Promise((resolve, reject) => {{
@@ -589,7 +651,7 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
         const img = new Image();
         img.onerror = reject;
         img.onload = () => {{
-          const maxE = 640;
+          const maxE = 1440;
           let w = img.width, h = img.height;
           if (Math.max(w, h) > maxE) {{
             const s = maxE / Math.max(w, h);
@@ -598,7 +660,7 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
           const c = document.createElement("canvas");
           c.width = w; c.height = h;
           c.getContext("2d").drawImage(img, 0, 0, w, h);
-          resolve(c.toDataURL("image/jpeg", 0.8));
+          resolve(c.toDataURL("image/jpeg", 0.85));
         }};
         img.src = reader.result;
       }};
@@ -606,15 +668,39 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
     }});
   }}
 
+  // Domestic Plate Poka-Yoke: auto-fix I->1, O->0 & check 7-char oil vs 8-char NEV
+  const sanitizePlateInputStr = (raw) => {{
+    let s = String(raw || "").replace(/[\\s·•\\-_]+/g, "").toUpperCase();
+    if (/^[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼]/.test(s)) {{
+      const head = s.slice(0, 2).replace("0", "D").replace("1", "A");
+      const tail = s.slice(2).replace(/I/g, "1").replace(/O/g, "0");
+      s = (head + tail).slice(0, 8);
+    }}
+    return s;
+  }};
+  ["pGateInp", "pVioPlateInp"].forEach((id) => {{
+    const elP = document.getElementById(id);
+    elP?.addEventListener("blur", () => {{ elP.value = sanitizePlateInputStr(elP.value); }});
+  }});
+
   let pendingBindQuery = "";
   function renderGateResult(d) {{
     const box = document.getElementById("pGateResult");
+    const recPlate = d.extracted_plate || (d.ocr && d.ocr.plate) || "";
+    if (recPlate && document.getElementById("pGateInp")) {{
+      document.getElementById("pGateInp").value = recPlate;
+    }}
+    const engTag = d.ocr?.engine === "opencv_fast"
+      ? ` · OpenCV极速识牌(${{recPlate.length === 8 ? "8位绿牌" : "7位油车"}})`
+      : d.ocr?.engine === "vlm_verified"
+      ? ` · AI高清核验(${{recPlate.length === 8 ? "8位绿牌" : "7位油车"}})`
+      : "";
     if (!d.ok) {{
-      box.innerHTML = `<div style="color:#dc2626;font-weight:700;">❌ ${{esc(d.error || "核验未通过")}}</div>`;
+      box.innerHTML = `<div style="color:#dc2626;font-weight:700;">❌ ${{esc(d.error || "核验未通过")}}${{esc(engTag)}}</div>`;
       return;
     }}
     if (!d.matched || !d.pass) {{
-      box.innerHTML = `<div style="color:var(--amber);font-weight:700;">⚠️ ${{esc(d.message || "未找到有效预约单")}}</div>`;
+      box.innerHTML = `<div style="color:var(--amber);font-weight:700;">⚠️ ${{esc(d.message || "未找到有效预约单")}}${{esc(engTag)}}</div>`;
       return;
     }}
     const p = d.pass;
@@ -623,8 +709,11 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
       : `<span style="font-size:11.5px;color:#d97706;font-weight:700;">[${{esc(p.host_display_name ? "自填：" + p.host_display_name : "未核名册")}}]</span>`;
     const guideTxt = d.parking_guide?.primary ? `推荐停：${{d.parking_guide.primary.zone_name}}（余${{d.parking_guide.primary.effective_free}}位）` : "";
     if (d.admitted) {{
+      const usageNote = p.multi_entry === false
+        ? " · 一次性码已核销（防转发二次使用）"
+        : ` · 有效期内可多次进出(第${{p.entry_count || 1}}次)`;
       box.innerHTML = `<div style="padding:11px;border-radius:11px;background:rgba(5,150,105,0.12);color:var(--green);font-weight:700;">
-        ✅ 已核验放行：${{esc(p.pass_kind_label)}} · 访问 ${{esc(p.unit_name)}} ${{hostBadge}} ${{p.plate_number ? "· 车牌 " + esc(p.plate_number) : ""}}<br/>
+        ✅ 已核验放行：${{esc(p.pass_kind_label)}} · 访问 ${{esc(p.unit_name)}} ${{hostBadge}} ${{p.plate_number ? "· 车牌 " + esc(p.plate_number) : ""}}${{esc(usageNote)}}<br/>
         <span style="font-size:12px;">${{esc(guideTxt)}}</span>
       </div>`;
       return;
@@ -839,12 +928,12 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
   document.getElementById("pCaptureLiveCamBtn").addEventListener("click", async () => {{
     const vid = document.getElementById("pLiveCamVideo");
     if (!vid || !vid.videoWidth) return;
-    const maxE = 640;
+    const maxE = 1440;
     let w = vid.videoWidth, h = vid.videoHeight;
     if (Math.max(w, h) > maxE) {{ const s = maxE / Math.max(w, h); w = Math.round(w * s); h = Math.round(h * s); }}
     const c = document.createElement("canvas"); c.width = w; c.height = h;
     c.getContext("2d").drawImage(vid, 0, 0, w, h);
-    const b64 = c.toDataURL("image/jpeg", 0.82);
+    const b64 = c.toDataURL("image/jpeg", 0.85);
     closeLiveCam();
     await submitCapturedBase64(b64);
   }});
@@ -1005,7 +1094,10 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
       const r = await fetch(u, {{ headers: hdrs() }});
       if (!r.ok) return;
       const d = await r.json();
-      if (pill) pill.textContent = d.total > 0 ? `在册 ${{d.total}} 人` : "零明文脱敏";
+      if (pill) {{
+        pill.hidden = !(d.total > 0);
+        pill.textContent = d.total > 0 ? `在册 ${{d.total}} 人` : "";
+      }}
       let list = d.entries || [];
       if (rmFilter) list = list.filter((x) => !x.room_no || x.room_no === rmFilter);
       box.innerHTML = list.length

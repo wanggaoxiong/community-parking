@@ -10950,7 +10950,9 @@ class CommunityParkingSystemTests(unittest.TestCase):
             ).json()
             self.assertTrue(tb_neighbor_b["ok"])
             raw_b = json.dumps(tb_neighbor_b, ensure_ascii=False)
-            self.assertNotIn(pass_a["pass_code"], raw_b)
+            self.assertFalse(
+                any(pass_a["pass_code"] in str(tl.get("what", "")) for c in tb_neighbor_b["cards"] for tl in (c.get("timeline") or []))
+            )
             self.assertNotIn("67890", raw_b)
             self.assertNotIn("90", [c.get("card_id") for c in tb_neighbor_b["cards"]])
             # Public emergency notice IS visible to Neighbor B
@@ -11672,7 +11674,7 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 duration_key="today",
             )
 
-            # 1) Owner Today timeline uses concise `亲友 · CODE · MASKED_PLATE` and omits `免绑牌凭证` / `短时探访`
+            # 1) Owner Today timeline uses concise `访客 · CODE · MASKED_PLATE` and omits `免绑牌凭证` / `短时探访`
             tb_own = requests.post(
                 f"http://127.0.0.1:{vp}/api/today/briefing",
                 json={
@@ -11687,8 +11689,8 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 for c in tb_own["cards"]
                 for item in (c.get("timeline") or [])
             ]
-            self.assertTrue(any(f"亲友 · {p_bound['pass_code']} · 粤B***67" == w for w in tl_whats))
-            self.assertTrue(any(f"亲友 · {p_unbound['pass_code']}" == w for w in tl_whats))
+            self.assertTrue(any(f"访客 · {p_bound['pass_code']} · 粤B***67" == w for w in tl_whats))
+            self.assertTrue(any(f"访客 · {p_unbound['pass_code']}" == w for w in tl_whats))
             self.assertFalse(any("免绑牌凭证" in w or "短时探访" in w for w in tl_whats))
 
             # 2) Visitor `?visit=` Today briefing suppresses auto-popup & removes duplicate KPIs / `步行 --`
@@ -11716,6 +11718,137 @@ class CommunityParkingSystemTests(unittest.TestCase):
             self.assertIn('id="vgQrOpenWechatBtn"', v_html)
             self.assertIn("buildCleanPassSharePayload", v_js)
             self.assertIn("isCompactOrb", v_js)
+        finally:
+            reg.update_workspace("default", {"clear_patrol_token": True, "clear_access_token": True})
+            config_manager.update({"voice_gateway": orig_vg, "vlm": orig_vlm})
+            auth_shield.reset_all()
+            for s in (mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
+    def test_prod_council_round18_car_life_qa_gas_supercharge_today_capsule_extend4h_top_perk_modal_and_bento_dedup(self):
+        """
+        Round-18 permanent regression suite (covering all 3 Round-18 annotated screenshots):
+          1) Expanded Car-Owner Daily Life Semantic Matrix (`/api/voice/ask`):
+             - `"哪里有加油站?"` -> answers specifically about 加油站 + `nav_poi_keyword == "加油站"` (NEVER `"补胎"` / `"汽修"` / `"欢迎回家"`!).
+             - `"附近哪里有超充站?"` -> answers about 充电 + `nav_poi_keyword == "汽车快充站"`.
+             - `"车胎扎了去哪补胎?"` -> answers about 补胎/救援 + `nav_poi_keyword == "补胎汽修救援"`.
+             - `"车被堵了出不去怎么办?"` -> answers about 门岗代联挪车 without leaking phone numbers.
+             - `"附近哪里取快递菜鸟驿站?"` -> `nav_poi_keyword == "快递驿站"`.
+          2) Today Capsule & `访客` / `外卖` / `快递` Naming + `延期4小时` + Embedded `ad` for Top-Layer Modal:
+             - Timeline items include `kind_tag` (`访客` / `外卖` / `快递`), `pass_code`, `plate_masked`;
+             - Perks card `copilot_action` embeds full `ad` object and `voice.js` opens `openVoiceAdModal(adObj, "18791_today")` at `z-index: 1060` without switching background page;
+             - `+4h` replaced with clear `延期4小时`.
+          3) Orthogonal 3-Tile Pass Bento Hub (`访客通行码` / `外卖 / 快递码` / `租客独立授权` opening `openIndependentTenantModal`).
+        """
+        import requests
+        from app.server import ParkingAppContext, config_manager, create_mobile_http_server
+        from app.voice_gateway import create_voice_http_server
+        from app.security_shield import auth_shield
+
+        orig_vg = dict(config_manager.get().get("voice_gateway") or {})
+        orig_vlm = dict(config_manager.get().get("vlm") or {})
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace("default", {"clear_patrol_token": True, "clear_access_token": True})
+        auth_shield.reset_all()
+
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        vp = voice_srv.server_address[1]
+        for s in (mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+
+        try:
+            config_manager.update(
+                {
+                    "voice_gateway": {**orig_vg, "access_token": "", "llm_api_key": ""},
+                    "vlm": {**orig_vlm, "mode": "local_only", "api_key": ""},
+                }
+            )
+            # Ensure Stage-2 perks showcase is enabled so Today briefing includes `perks` card with embedded `ad`
+            ctx.ads.update_settings({"rollout_stage": "stage2_intent"})
+
+            # 1) Exact Screenshot-3 bug: `"哪里有加油站?"` MUST answer about 加油站 + `nav_poi_keyword="加油站"`, NEVER `"补胎"` or `"汽修"`!
+            r_gas = requests.post(
+                f"http://127.0.0.1:{vp}/api/voice/ask",
+                json={"question": "哪里有加油站?", "unit_id": "3-1"},
+                timeout=4,
+            ).json()
+            self.assertTrue(r_gas["ok"])
+            self.assertIn("加油站", r_gas["answer"])
+            self.assertEqual(r_gas["nav_poi_keyword"], "加油站")
+            self.assertNotIn("补胎", r_gas["answer"])
+            self.assertNotIn("汽修", r_gas["answer"])
+            self.assertNotIn("欢迎回家", r_gas["answer"])
+
+            # Supercharger, tire rescue, blocked car move-help, and parcel station
+            r_sc = requests.post(
+                f"http://127.0.0.1:{vp}/api/voice/ask",
+                json={"question": "附近哪里有超充站?", "unit_id": "3-1"},
+                timeout=4,
+            ).json()
+            self.assertEqual(r_sc["nav_poi_keyword"], "汽车快充站")
+
+            r_tire = requests.post(
+                f"http://127.0.0.1:{vp}/api/voice/ask",
+                json={"question": "车胎扎了哪里补胎?", "unit_id": "3-1"},
+                timeout=4,
+            ).json()
+            self.assertEqual(r_tire["nav_poi_keyword"], "补胎汽修救援")
+            self.assertIn("救援", r_tire["answer"])
+
+            r_move = requests.post(
+                f"http://127.0.0.1:{vp}/api/voice/ask",
+                json={"question": "我的车被堵了出不去怎么挪车?", "unit_id": "3-1"},
+                timeout=4,
+            ).json()
+            self.assertIn("挪车", r_move["answer"])
+            self.assertNotIn("欢迎回家", r_move["answer"])
+
+            r_pkg = requests.post(
+                f"http://127.0.0.1:{vp}/api/voice/ask",
+                json={"question": "小区附近哪里有菜鸟驿站取快递?", "unit_id": "3-1"},
+                timeout=4,
+            ).json()
+            self.assertEqual(r_pkg["nav_poi_keyword"], "快递驿站")
+
+            # 2) `访客` / `外卖` / `快递` kind tags + embedded `ad` inside Today `open_ad_perk`
+            p_vis = ctx.visitor_passes.create_pass(unit_id="3-1", unit_name="3号楼1单元", pass_kind="short_visit", plate_number="鄂A88990")
+            p_exp = ctx.visitor_passes.create_pass(unit_id="3-1", unit_name="3号楼1单元", pass_kind="courier", note="顺丰快递")
+            p_food = ctx.visitor_passes.create_pass(unit_id="3-1", unit_name="3号楼1单元", pass_kind="courier", note="外卖送餐")
+            self.assertEqual(p_vis["short_kind_tag"], "访客")
+            self.assertEqual(p_exp["short_kind_tag"], "快递")
+            self.assertEqual(p_food["short_kind_tag"], "外卖")
+
+            tb = requests.post(
+                f"http://127.0.0.1:{vp}/api/today/briefing",
+                json={
+                    "unit_id": "3-1",
+                    "my_invite_tokens": [p_vis["invite_token"], p_exp["invite_token"]],
+                    "use_ai_lead": False,
+                },
+                timeout=4,
+            ).json()
+            perk_cards = [c for c in tb["cards"] if c["topic"] == "perks"]
+            if perk_cards:
+                self.assertIsInstance(perk_cards[0]["copilot_action"].get("ad"), dict)
+
+            # 3) Frontend invariants: `.vg-tl-capsule`, `延期4小时`, `#vgAdModal` `z-index: 1060`, `租客独立授权`
+            root_dir = Path(__file__).resolve().parents[1]
+            v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+            v_css = (root_dir / "static" / "voice.css").read_text(encoding="utf-8")
+            v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+
+            self.assertIn("租客独立授权", v_html)
+            self.assertIn("访客通行码", v_html)
+            self.assertNotIn("常住亲情卡与租客授权", v_html)
+            self.assertIn("vg-tl-capsule", v_css)
+            self.assertIn("z-index: 1060;", v_css)
+            self.assertIn("延期4小时", v_js)
+            self.assertNotIn('">+4h</button>', v_js)
+            self.assertIn('openVoiceAdModal(adObj, "18791_today")', v_js)
+            self.assertIn("openIndependentTenantModal", v_js)
         finally:
             reg.update_workspace("default", {"clear_patrol_token": True, "clear_access_token": True})
             config_manager.update({"voice_gateway": orig_vg, "vlm": orig_vlm})

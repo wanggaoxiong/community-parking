@@ -2298,6 +2298,20 @@
       el("vgAnswerText").textContent = state.latestAnswer;
       renderAiMatchedAdCard(data.matched_ad || null);
 
+      const navPoiBtn = el("vgAnswerNavPoiBtn");
+      if (navPoiBtn) {
+        const poiKw = String(data.nav_poi_keyword || "").trim();
+        if (poiKw) {
+          navPoiBtn.textContent = `🧭 搜${poiKw.slice(0, 4)}`;
+          navPoiBtn.classList.remove("hidden");
+          el("vgJumpToMapBtn")?.classList.add("hidden");
+          navPoiBtn.onclick = () => openNearbyPoiSearch(poiKw);
+        } else {
+          navPoiBtn.classList.add("hidden");
+          el("vgJumpToMapBtn")?.classList.remove("hidden");
+        }
+      }
+
       if (data.visitor_intent && typeof state.openCopilotWithIntent === "function") {
         state.openCopilotWithIntent(data.visitor_intent);
       }
@@ -3939,9 +3953,23 @@
     window.open(amapWeb, "_blank", "noopener");
   }
 
+  function openNearbyPoiSearch(poiKeyword) {
+    const comm = String(el("vgTitle")?.textContent || "").split(/[·.．｜|\-—\s]/)[0].trim();
+    const q = comm ? `${comm}附近${poiKeyword}` : `附近${poiKeyword}`;
+    openVoiceMerchantNav({
+      nav_name: q,
+      nav_address: q,
+      nav_lat: state.arrivalCoords?.lat ?? null,
+      nav_lon: state.arrivalCoords?.lon ?? null,
+    });
+  }
+
   async function openVoiceAdModal(ad, surface = "18791_web") {
     const modal = el("vgAdModal");
     if (!modal || !ad) return;
+    if (ad.campaign_id) {
+      vgAdState.byId[ad.campaign_id] = ad;
+    }
     vgAdState.activeCid = ad.campaign_id;
     postVoiceAdEvent(ad.campaign_id, "click", surface);
 
@@ -4791,8 +4819,8 @@
       }
     });
 
-    // Bento Action Tiles & Half-Screen Sheet Controls
-    const openHostDrawer = (presetKind, showTenantRow) => {
+    // Bento Action Tiles & Half-Screen Sheet Controls (3 Orthogonal Roles: Visitor Vehicle / Courier / Independent Tenant)
+    const openHostDrawer = (presetKind) => {
       activePassKind = presetKind || "short_visit";
       document.querySelectorAll("#vgPassKindGrid .vg-vp-kind-btn").forEach((b) => {
         b.classList.toggle("is-active", b.getAttribute("data-kind") === activePassKind);
@@ -4800,21 +4828,28 @@
       syncDurationOptions();
       const titleEl = el("vgHostDrawerTitle");
       if (titleEl) {
-        titleEl.textContent =
-          presetKind === "family_long" ? "常住亲情卡与租客授权" : "亲友开车 / 探访放行";
+        titleEl.textContent = "签发访客通行码";
       }
-      el("vgOpenTenantSheetBtn")?.classList.toggle(
-        "hidden",
-        Boolean(activeTenantInfo) || !showTenantRow
-      );
+      el("vgOpenTenantSheetBtn")?.classList.add("hidden");
       el("vgHostDrawerOverlay")?.classList.remove("hidden");
     };
     const closeHostDrawer = () => el("vgHostDrawerOverlay")?.classList.add("hidden");
     el("vgCloseHostDrawerBtn")?.addEventListener("click", closeHostDrawer);
     el("vgHostDrawerBackdrop")?.addEventListener("click", closeHostDrawer);
 
-    el("vgBentoVehicleBtn")?.addEventListener("click", () => openHostDrawer("short_visit", false));
-    el("vgBentoFamilyTenantBtn")?.addEventListener("click", () => openHostDrawer("family_long", true));
+    const openIndependentTenantModal = () => {
+      closeHostDrawer();
+      el("vgTenantModalTitle").textContent = `租客独立授权（${getSelectedUnitDisplayLabel()}）`;
+      el("vgTenantHostBody")?.classList.remove("hidden");
+      el("vgTenantSelfBody")?.classList.add("hidden");
+      el("vgTenantModal")?.classList.remove("hidden");
+      if (typeof refreshTenantListForUnit === "function") refreshTenantListForUnit();
+    };
+
+    el("vgBentoVehicleBtn")?.addEventListener("click", () => openHostDrawer("short_visit"));
+    el("vgBentoFamilyTenantBtn")?.addEventListener("click", () => {
+      openIndependentTenantModal();
+    });
 
     // 1-Tap Instant Courier Wayfinding Card (0 form fields!)
     el("vgBentoQuickCourierBtn")?.addEventListener("click", async (ev) => {
@@ -5137,6 +5172,7 @@
         unit_name: p.unit_name,
         unit_short_name: p.unit_short_name || stripNestedUnitParens(p.unit_name),
         pass_kind_label: p.pass_kind_label,
+        short_kind_tag: p.short_kind_tag || "",
         duration_label: p.duration_label,
         plate_masked: p.plate_masked || p.plate_number || "",
         pedestrian_only: Boolean(p.pedestrian_only),
@@ -5173,11 +5209,13 @@
         .map((p) => {
           const cd = formatLocalPassCountdown(p.valid_until);
           const uShort = p.unit_short_name || stripNestedUnitParens(p.unit_name);
-          const cleanKind = String(p.pass_kind_label || "来访码").replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+\s*/, "");
+          const rawKind = String(p.short_kind_tag || p.pass_kind_label || "访客")
+            .replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+\s*/, "")
+            .replace(/亲友短时探访|亲友来访|亲友/g, "访客");
           const plateBit = p.plate_masked
             ? ` · ${escHtmlAd(p.plate_masked)}`
             : p.pedestrian_only
-            ? " · 单次骑手"
+            ? " · 单次寻楼"
             : " · 多次进出";
           const entryBit = Number(p.entry_count || 0) > 0 ? ` · 已入园${p.entry_count}次` : "";
           const expTxt = p.status === "USED" ? "🛵 已核销单次入园" : `${cd.urgent ? "⏰ " : "🟢 "}${p.when_label || cd.label}${entryBit}`;
@@ -5186,7 +5224,7 @@
             <div class="vg-pass-live-main">
               <div class="vg-pass-live-top">
                 <strong class="vg-pass-code-mono">${escHtmlAd(p.status === "USED" ? "已核销" : p.pass_code)}</strong>
-                <span>${escHtmlAd(cleanKind)} · ${escHtmlAd(uShort)}${plateBit}</span>
+                <span>${escHtmlAd(rawKind)} · ${escHtmlAd(uShort)}${plateBit}</span>
               </div>
               <span class="vg-pass-exp-line">${escHtmlAd(expTxt)}</span>
             </div>
@@ -5198,7 +5236,7 @@
               }
               ${
                 canExt
-                  ? `<button type="button" class="vg-today-mini-btn" data-ext-tok="${escHtmlAd(p.invite_token)}">+4h</button>`
+                  ? `<button type="button" class="vg-today-mini-btn" data-ext-tok="${escHtmlAd(p.invite_token)}">延期4小时</button>`
                   : ""
               }
               <button type="button" class="vg-today-mini-btn" style="color:#dc2626;" data-revoke-pid="${escHtmlAd(p.pass_id)}" data-revoke-tok="${escHtmlAd(p.invite_token || "")}">作废</button>
@@ -5232,6 +5270,7 @@
           unit_name: p.unit_name,
           unit_short_name: p.unit_short_name || stripNestedUnitParens(p.unit_name),
           pass_kind_label: p.pass_kind_label,
+          short_kind_tag: p.short_kind_tag || "",
           duration_label: p.duration_label,
           plate_masked: p.plate_masked || "",
           pedestrian_only: Boolean(p.pedestrian_only),
@@ -6909,6 +6948,13 @@
         return;
       }
       if (act.type === "open_ad_perk") {
+        const adObj = act.ad || (act.campaign_id && vgAdState.byId[act.campaign_id]) || null;
+        if (adObj) {
+          // Pop the perk detail/coupon/nav modal right ON TOP (`z-index: 1060`) of the current view — never jump to background tab!
+          openVoiceAdModal(adObj, "18791_today");
+          return;
+        }
+        el("vgPageToday")?.classList.add("hidden");
         switchPage("ai");
         el("vgLifeShowcaseCard")?.classList.remove("is-mobile-folded");
         el("vgLifeShowcaseCard")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -6965,22 +7011,29 @@
           const isRead = ackSet.has(c.card_id);
           const tlHtml = (c.timeline || []).length
             ? `<div class="vg-tl-list">${c.timeline
-                .map(
-                  (tl) => `<div class="vg-tl-item ${tl.urgent ? "is-urgent" : ""}">
+                .map((tl) => {
+                  const whatDisplay = tl.pass_code
+                    ? `<span class="vg-tl-capsule"><span class="vg-tl-capsule-kind">${escHtmlAd(
+                        tl.kind_tag || "访客"
+                      )}</span><span>·</span><span class="vg-tl-capsule-code">${escHtmlAd(tl.pass_code)}</span>${
+                        tl.plate_masked ? `<span>·</span><span>${escHtmlAd(tl.plate_masked)}</span>` : ""
+                      }</span>`
+                    : `<span class="vg-tl-what">${escHtmlAd(tl.what)}</span>`;
+                  return `<div class="vg-tl-item ${tl.urgent ? "is-urgent" : ""}">
                     <span class="vg-tl-dot" aria-hidden="true"></span>
                     <span class="vg-tl-when">${escHtmlAd(tl.when)}</span>
                     <div class="vg-tl-what-row">
-                      <span class="vg-tl-what">${escHtmlAd(tl.what)}</span>
+                      ${whatDisplay}
                       ${
                         tl.can_extend && tl.invite_token
                           ? `<button type="button" class="vg-today-mini-btn" data-tl-extend="${escHtmlAd(
                               tl.invite_token
-                            )}">+4h</button>`
+                            )}">延期4小时</button>`
                           : ""
                       }
                     </div>
-                  </div>`
-                )
+                  </div>`;
+                })
                 .join("")}</div>`
             : "";
 
@@ -7491,11 +7544,11 @@
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
             <select id="vgCpUnitSel" class="vg-sub-select" ${activeTenantInfo ? "disabled" : ""}>${unitOpts}</select>
             <select id="vgCpKindDurSel" class="vg-sub-select">
-              <option value="short_visit:today" ${pKind === "short_visit" && durKey !== "4h" ? "selected" : ""}>亲友探访 · 今日多次</option>
-              <option value="short_visit:4h" ${pKind === "short_visit" && durKey === "4h" ? "selected" : ""}>亲友临停 · 4小时</option>
-              <option value="overnight:24h" ${pKind === "overnight" ? "selected" : ""}>亲友过夜 · 24小时</option>
+              <option value="short_visit:today" ${pKind === "short_visit" && durKey !== "4h" ? "selected" : ""}>访客通行 · 今日多次</option>
+              <option value="short_visit:4h" ${pKind === "short_visit" && durKey === "4h" ? "selected" : ""}>访客临停 · 4小时</option>
+              <option value="overnight:24h" ${pKind === "overnight" ? "selected" : ""}>访客过夜 · 24小时</option>
               <option value="family_long:7d" ${pKind === "family_long" ? "selected" : ""}>家人探亲 · 7天</option>
-              <option value="courier:45m" ${pKind === "courier" ? "selected" : ""}>外卖骑手 · 单次45分</option>
+              <option value="courier:45m" ${pKind === "courier" ? "selected" : ""}>外卖/快递 · 单次45分</option>
             </select>
           </div>
           ${slotsHtml}
@@ -7755,13 +7808,21 @@
           return;
         }
         const ans = dA.answer || dA.speech_text || "";
+        const poiKw = String(dA.nav_poi_keyword || "").trim();
         state.latestAnswer = ans;
         stg.innerHTML = `<p class="vg-copilot-ans-body" style="margin:0;">${escHtmlAd(ans)}</p>
-          <div style="display:flex;gap:8px;flex-wrap:nowrap;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="vg-today-mini-btn" id="vgCpReplayAnsBtn">🔊 重播</button>
-            <button type="button" class="vg-today-mini-btn" id="vgCpSeeMapBtn">🗺️ 看图</button>
+            ${
+              poiKw
+                ? `<button type="button" class="vg-today-mini-btn" id="vgCpNavPoiBtn" style="color:var(--accent);">🧭 搜附近${escHtmlAd(
+                    poiKw
+                  )}</button>`
+                : `<button type="button" class="vg-today-mini-btn" id="vgCpSeeMapBtn">🗺️ 看图</button>`
+            }
           </div>`;
         el("vgCpReplayAnsBtn")?.addEventListener("click", () => speakText(ans));
+        el("vgCpNavPoiBtn")?.addEventListener("click", () => openNearbyPoiSearch(poiKw));
         el("vgCpSeeMapBtn")?.addEventListener("click", () => {
           closeCopilotSheet();
           switchPage("live");

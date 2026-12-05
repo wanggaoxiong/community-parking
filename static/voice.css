@@ -1169,8 +1169,8 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  flex-wrap: nowrap;
+  gap: 6px 8px;
+  flex-wrap: wrap;
   margin-bottom: 6px;
 }
 
@@ -1183,10 +1183,12 @@ body {
 }
 
 .vg-answer-actions {
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: nowrap;
+  justify-content: flex-end;
+  gap: 5px 6px;
+  flex-wrap: wrap;
   white-space: nowrap;
 }
 
@@ -1926,6 +1928,14 @@ body {
   align-items: flex-end;
   justify-content: center;
   padding: 12px;
+}
+
+/* Detail / QR / Verify modals stack ABOVE Today & Copilot sheets (z-index: 950 -> 1060) */
+#vgAdModal,
+#vgQrPassModal,
+#vgOwnerVerifyModal,
+#vgTodayPrefsModal {
+  z-index: 1060;
 }
 
 .vg-ad-backdrop {
@@ -3873,15 +3883,51 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-top: 1px;
+  margin-top: 2px;
 }
 
 .vg-tl-what {
   flex: 1;
-  font-size: calc(13px * var(--cp-reading-scale, 1));
+  font-size: calc(12.5px * var(--cp-reading-scale, 1));
   color: var(--text);
-  font-weight: 460;
+  font-weight: 450;
   min-width: 0;
+}
+
+.vg-tl-capsule {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--surface-sub);
+  border: 0.5px solid var(--line-strong);
+  font-size: 12px !important;
+  font-weight: 500;
+  color: var(--text);
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vg-pass-live-acts > button,
+.vg-tl-what-row > button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.vg-tl-capsule-kind {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.vg-tl-capsule-code {
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  color: var(--text);
 }
 
 .vg-card-copilot-box {

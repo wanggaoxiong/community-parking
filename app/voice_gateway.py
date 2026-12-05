@@ -2611,11 +2611,45 @@ class VoiceGatewayService:
         except Exception:
             pass
 
-        # Semantic topic fallback builder (guarantees 100% on-topic answers even when LLM is offline / local-only!)
-        asking_car_wash = any(kw in clean_q for kw in ("洗车", "精洗", "打蜡", "镀晶", "贴膜", "内饰清洗"))
-        asking_car_maint = any(kw in clean_q for kw in ("保养", "修车", "补胎", "换胎", "救援", "车险", "加油"))
-        asking_perk_general = any(kw in clean_q for kw in ("优惠", "福利", "礼遇", "特惠", "折扣", "领券", "便宜", "封顶"))
+        # Expanded 10-Scenario Car-Owner Daily Life Semantic Matrix
+        # (Guarantees 100% on-topic answers + `nav_poi_keyword` map action even in local/offline mode!)
+        asking_gas = any(kw in clean_q for kw in ("加油站", "加油", "92号", "95号", "98号", "中石化", "中石油", "壳牌", "加气"))
+        asking_public_supercharge = any(
+            kw in clean_q for kw in ("超充", "快充站", "外面充电", "周边充电站", "附近充电站", "特来电", "星星充电", "特斯拉超充", "国家电网")
+        )
+        asking_car_wash = any(kw in clean_q for kw in ("洗车", "精洗", "自助洗车", "打蜡", "镀晶", "贴膜", "内饰清洗"))
+        asking_rescue_tire = any(kw in clean_q for kw in ("补胎", "扎胎", "爆胎", "胎压", "搭电", "亏电", "打不着火", "抛锚", "拖车", "道路救援", "救援"))
+        asking_car_maint = any(kw in clean_q for kw in ("保养", "修车", "汽修", "机油", "刹车片", "4S店", "4s店", "车险", "年检", "审车"))
+        asking_nearby_park = any(kw in clean_q for kw in ("周边停车", "附近停车", "外面停", "隔壁商场", "备选停车", "停满了去哪", "封顶"))
+        asking_move_car = any(kw in clean_q for kw in ("堵车", "被堵", "挪车", "挡路", "挡道", "出不去", "物业电话", "门岗电话", "保安电话"))
+        asking_daily_errands = any(
+            kw in clean_q for kw in ("驿站", "菜鸟", "丰巢", "取快递", "寄快递", "超市", "买菜", "生鲜", "便利店", "药店", "买药", "早餐", "咖啡")
+        )
+        asking_perk_general = any(kw in clean_q for kw in ("优惠", "福利", "礼遇", "特惠", "折扣", "领券", "便宜"))
         asking_notice = any(kw in clean_q for kw in ("物业通知", "紧急通知", "施工", "封路", "今日提醒", "今天有什么事"))
+
+        detected_nav_poi = ""
+        if asking_gas:
+            detected_nav_poi = "加油站"
+        elif asking_public_supercharge:
+            detected_nav_poi = "汽车快充站"
+        elif asking_car_wash:
+            detected_nav_poi = "洗车店"
+        elif asking_rescue_tire:
+            detected_nav_poi = "补胎汽修救援"
+        elif asking_car_maint:
+            detected_nav_poi = "汽车保养维修"
+        elif asking_nearby_park:
+            detected_nav_poi = "公共停车场"
+        elif asking_daily_errands:
+            if any(k in clean_q for k in ("驿站", "菜鸟", "丰巢", "快递")):
+                detected_nav_poi = "快递驿站"
+            elif any(k in clean_q for k in ("药店", "买药")):
+                detected_nav_poi = "24小时药店"
+            elif any(k in clean_q for k in ("咖啡", "早餐")):
+                detected_nav_poi = "早餐咖啡"
+            else:
+                detected_nav_poi = "生鲜超市便利店"
 
         all_portal_perks: List[Dict[str, Any]] = []
         active_em_notice: Optional[Dict[str, Any]] = None
@@ -2636,57 +2670,123 @@ class VoiceGatewayService:
         except Exception:
             pass
 
-        def _build_on_topic_fallback_answer() -> Tuple[str, Optional[Dict[str, Any]]]:
+        def _find_perk_by_keywords(kws: Tuple[str, ...]) -> Optional[Dict[str, Any]]:
+            pool = ([nonlocal_matched_ad] if nonlocal_matched_ad else []) + all_portal_perks
+            for a in pool:
+                if not a:
+                    continue
+                hay = f"{a.get('title','')} {a.get('subtitle','')} {a.get('advertiser_name','')} {a.get('offer_value','')}"
+                if any(w in hay for w in kws):
+                    return a
+            return None
+
+        def _build_on_topic_fallback_answer() -> Tuple[str, Optional[Dict[str, Any]], str]:
             nonlocal nonlocal_matched_ad
             if asking_notice:
                 if active_em_notice:
-                    return f"今日物业重要通知：{active_em_notice['title']}。{active_em_notice.get('subtitle') or '回家停放请留意现场引导。'}", nonlocal_matched_ad
+                    return (
+                        f"今日物业重要通知：{active_em_notice['title']}。{active_em_notice.get('subtitle') or '回家停放请留意现场引导。'}",
+                        nonlocal_matched_ad,
+                        "",
+                    )
                 p_tail = f"您本机有 {len(active_my_passes)} 张生效通行码。" if active_my_passes else "您名下通行凭证状态正常。"
-                return f"今日院内暂无紧急施工或封路通知；{p_tail}", nonlocal_matched_ad
+                return f"今日院内暂无紧急施工或封路通知；{p_tail}", nonlocal_matched_ad, ""
 
-            if asking_car_wash or asking_car_maint or asking_perk_general:
-                if asking_car_wash:
-                    wash_ad = next(
-                        (
-                            a for a in ([nonlocal_matched_ad] if nonlocal_matched_ad else []) + all_portal_perks
-                            if a and any(w in f"{a.get('title','')} {a.get('subtitle','')} {a.get('advertiser_name','')}" for w in ("洗", "美容", "养护"))
-                        ),
-                        None,
-                    )
-                    if wash_ad:
-                        return _build_partner_tip(wash_ad), wash_ad
-                    other_perk = nonlocal_matched_ad or (all_portal_perks[0] if all_portal_perks else None)
-                    if other_perk:
-                        return (
-                            f"本小区暂未接入合作洗车门店，建议在地图搜索周边 1 公里精洗或自助洗车点；另外当前社区精选礼遇有「{other_perk['title']}」，点下方卡片可查看详情。",
-                            other_perk,
-                        )
-                    return "本小区当前暂未接入合作洗车商户，建议您在高德或美团搜索周边 1 公里内的自助洗车或精洗门店。", None
+            if asking_move_car:
+                return (
+                    "如遇院内车辆挡道或急需挪车，请直接联系当班物业门岗通过巡逻台输入对方车牌一键代联车主（系统严格保护邻里隐私，不公开个人手机号）。",
+                    None,
+                    "",
+                )
 
-                if asking_car_maint:
-                    maint_ad = next(
-                        (
-                            a for a in ([nonlocal_matched_ad] if nonlocal_matched_ad else []) + all_portal_perks
-                            if a and any(w in f"{a.get('title','')} {a.get('subtitle','')}" for w in ("保养", "修", "胎", "险", "油"))
-                        ),
-                        None,
-                    )
-                    if maint_ad:
-                        return _build_partner_tip(maint_ad), maint_ad
-                    return "本小区当前暂未接入合作维保或补胎门店，建议通过高德地图搜索就近汽修门店。", nonlocal_matched_ad
+            if asking_gas:
+                gas_ad = _find_perk_by_keywords(("加油", "石化", "石油", "壳牌", "油卡"))
+                if gas_ad:
+                    return _build_partner_tip(gas_ad), gas_ad, "加油站"
+                return (
+                    "本小区暂未接入合作加油站优惠；已为您备好周边加油站快捷检索，点击下方「搜附近加油站」即可一键唤起地图导航前往最近油站。",
+                    None,
+                    "加油站",
+                )
 
+            if asking_public_supercharge:
+                ev_ad = _find_perk_by_keywords(("超充", "快充", "充电"))
+                in_yard_ev = next(
+                    (int(ta.get("effective_free") or 0) for ta in (brief.get("tag_availability") or []) if ta.get("code") == "ev_charging"),
+                    0,
+                )
+                ev_prefix = f"目前院内充电车位净余 {in_yard_ev} 个；"
+                if ev_ad:
+                    return f"{ev_prefix}{_build_partner_tip(ev_ad)}", ev_ad, "汽车快充站"
+                return (
+                    f"{ev_prefix}若需大功率直流超充，点击下方「搜附近汽车快充站」即可一键导航至周边公共超充站。",
+                    None,
+                    "汽车快充站",
+                )
+
+            if asking_car_wash:
+                wash_ad = _find_perk_by_keywords(("洗", "美容", "打蜡", "镀晶"))
+                if wash_ad:
+                    return _build_partner_tip(wash_ad), wash_ad, "洗车店"
+                return (
+                    "本小区当前暂未接入合作洗车商户，点击下方「搜附近洗车店」可一键查看周边 1 公里精洗与自助洗车门店。",
+                    None,
+                    "洗车店",
+                )
+
+            if asking_rescue_tire:
+                resc_ad = _find_perk_by_keywords(("救援", "补胎", "搭电", "轮胎"))
+                if resc_ad:
+                    return _build_partner_tip(resc_ad), resc_ad, "补胎汽修救援"
+                return (
+                    "如遇亏电搭电或扎胎，车险通常赠送免费非事故道路救援（可拨打保单电话）；也可点击下方「搜附近补胎汽修救援」就近联系门店上门。",
+                    None,
+                    "补胎汽修救援",
+                )
+
+            if asking_car_maint:
+                maint_ad = _find_perk_by_keywords(("保养", "汽修", "维修", "机油", "车险", "年检"))
+                if maint_ad:
+                    return _build_partner_tip(maint_ad), maint_ad, "汽车保养维修"
+                return (
+                    "本小区暂未接入合作维保或年检代办门店，点击下方「搜附近汽车保养维修」可一键导航就近正规门店。",
+                    None,
+                    "汽车保养维修",
+                )
+
+            if asking_nearby_park:
+                park_ad = _find_perk_by_keywords(("停车", "封顶", "B2", "地库", "车库", "临停")) or nonlocal_matched_ad
+                if park_ad:
+                    return _build_partner_tip(park_ad), park_ad, "公共停车场"
+                return (
+                    f"目前院内剩余 {brief['total_effective_free']} 个车位；若需院外临停，点击下方「搜附近公共停车场」可查看周边商业地库与路侧车位。",
+                    None,
+                    "公共停车场",
+                )
+
+            if asking_daily_errands:
+                err_ad = _find_perk_by_keywords(("生鲜", "超市", "便利", "药", "驿站", "咖啡"))
+                if err_ad:
+                    return _build_partner_tip(err_ad), err_ad, detected_nav_poi
+                return (
+                    f"为您整理顺路生活指引：点击下方「搜附近{detected_nav_poi}」即可打开地图查看小区门口最近点位。",
+                    None,
+                    detected_nav_poi,
+                )
+
+            if asking_perk_general:
                 any_perk = nonlocal_matched_ad or (all_portal_perks[0] if all_portal_perks else None)
                 if any_perk:
-                    return _build_partner_tip(any_perk), any_perk
-                return "当前小区暂无上架中的周边合作车主礼遇，后续物业与合作商户更新后将在此同步展示。", None
+                    return _build_partner_tip(any_perk), any_perk, ""
+                return "当前小区暂无上架中的周边合作车主礼遇，后续更新后将在此同步展示。", None, ""
 
             det_txt = brief["single_text"]
             if nonlocal_matched_ad and eff_lang != "en-US":
                 det_txt = f"{det_txt} {_build_partner_tip(nonlocal_matched_ad)}"
-            return det_txt, nonlocal_matched_ad
+            return det_txt, nonlocal_matched_ad, ""
 
         if not vg_cfg.get("llm_qa_enabled", True):
-            det_ans, eff_ad = _build_on_topic_fallback_answer()
+            det_ans, eff_ad, nav_poi = _build_on_topic_fallback_answer()
             rep_det = int(repeat) if repeat is not None else 1
             return {
                 **brief,
@@ -2695,6 +2795,7 @@ class VoiceGatewayService:
                 "answer": det_ans,
                 "speech_text": self.format_repeated_speech(det_ans, rep_det, voice_lang=eff_lang),
                 "matched_ad": eff_ad,
+                "nav_poi_keyword": nav_poi,
             }
 
         # Zero-false-positive pre-shield only for unmistakable prompt-injection / code-generation abuse;
@@ -2879,7 +2980,7 @@ class VoiceGatewayService:
             max_tokens=220,
         )
         if not llm_ans:
-            fb_ans, fb_ad = _build_on_topic_fallback_answer()
+            fb_ans, fb_ad, nav_poi = _build_on_topic_fallback_answer()
             rep_fb = int(repeat) if repeat is not None else 1
             return {
                 **brief,
@@ -2889,6 +2990,7 @@ class VoiceGatewayService:
                 "answer": fb_ans,
                 "speech_text": self.format_repeated_speech(fb_ans, rep_fb, voice_lang=eff_lang),
                 "matched_ad": fb_ad,
+                "nav_poi_keyword": nav_poi,
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
 
@@ -2911,7 +3013,7 @@ class VoiceGatewayService:
                     actor_role="system_guard",
                     entity_id=reject_why,
                 )
-            fb_ans, fb_ad = _build_on_topic_fallback_answer()
+            fb_ans, fb_ad, nav_poi = _build_on_topic_fallback_answer()
             rep_fb = int(repeat) if repeat is not None else 1
             return {
                 **brief,
@@ -2921,6 +3023,7 @@ class VoiceGatewayService:
                 "answer": fb_ans,
                 "speech_text": self.format_repeated_speech(fb_ans, rep_fb, voice_lang=eff_lang),
                 "matched_ad": fb_ad,
+                "nav_poi_keyword": nav_poi,
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
 
@@ -2932,6 +3035,7 @@ class VoiceGatewayService:
             "answer": clean_ans,
             "speech_text": self.format_repeated_speech(clean_ans, rep_out, voice_lang=eff_lang),
             "matched_ad": matched_ad,
+            "nav_poi_keyword": detected_nav_poi,
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
 

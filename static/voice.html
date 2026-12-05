@@ -306,7 +306,8 @@
           <button type="button" class="vg-chip" data-q="现在停哪栋旁边走回家最近？还有几个空位？">哪栋旁好停</button>
           <button type="button" class="vg-chip vg-chip-ev" data-q="现在新能源充电车位还有空位吗？停哪最近？">充电桩空位</button>
           <button type="button" class="vg-chip" data-q="我是大型SUV，现在哪排宽敞好倒车？">SUV宽位</button>
-          <button type="button" class="vg-chip" data-q="附近有什么洗车优惠或满位临停福利？">周边礼遇</button>
+          <button type="button" class="vg-chip" data-q="附近哪里有加油站？">附近加油站</button>
+          <button type="button" class="vg-chip" data-q="附近有什么洗车优惠或满位临停福利？">洗车与礼遇</button>
           <button type="button" class="vg-chip" data-q="我发的通行码还有多久到期？">我的有效码</button>
           <button type="button" class="vg-chip" data-go-visitor="1">发通行码</button>
           <span id="vgCustomChipsList" class="vg-custom-chips-inline"></span>
@@ -347,6 +348,7 @@
             <div class="vg-answer-meta">
               <span id="vgAnswerSource" class="vg-answer-tag">AI 解答</span>
               <div class="vg-answer-actions">
+                <button id="vgAnswerNavPoiBtn" type="button" class="vg-mini-link hidden" title="打开地图搜索附近点位">🧭 搜附近</button>
                 <button id="vgJumpToMapBtn" type="button" class="vg-mini-link" title="切换到实时平面图查看推荐车位">🗺️ 看图</button>
                 <button id="vgPinQuestionBtn" type="button" class="vg-mini-link" title="保存为上方快捷标签">☆ 常用</button>
                 <button id="vgReplayAnswerBtn" type="button" class="vg-mini-link">🔊 重播</button>
@@ -413,7 +415,7 @@
             </button>
           </div>
 
-          <!-- 3 个简洁 Bento 大块（一屏免滚，点开才进入对应操作） -->
+          <!-- 3 个职责正交无重叠入口：1. 访客车辆通行（含短访/过夜/探亲/送货） · 2. 外卖/快递单次码 · 3. 租客独立授权 -->
           <div class="vg-bento-grid" id="vgBentoHub">
             <button type="button" id="vgBentoVehicleBtn" class="vg-bento-tile vg-bento-primary">
               <div class="vg-bento-icon" aria-hidden="true">
@@ -424,8 +426,8 @@
                 </svg>
               </div>
               <div class="vg-bento-copy">
-                <strong>亲友开车 / 探访放行</strong>
-                <span>生成 4 位道闸码 · 支持一句话语音填单与车牌秒过</span>
+                <strong>访客通行码</strong>
+                <span>短时来访 · 过夜 · 家人多日探亲 · 送货（支持语音与绑牌）</span>
               </div>
               <span class="vg-bento-arrow" aria-hidden="true">›</span>
             </button>
@@ -437,8 +439,8 @@
                 </svg>
               </div>
               <div class="vg-bento-copy">
-                <strong>外卖 / 快递寻楼码</strong>
-                <span id="vgQuickCourierSub">45 分钟纯人行指路 · 点一下直接出卡复制（不抬车闸）</span>
+                <strong>外卖 / 快递码</strong>
+                <span id="vgQuickCourierSub">45 分钟单次人行指路 · 点一下直接出卡复制（不抬车闸）</span>
               </div>
               <span class="vg-bento-cta-chip">秒出</span>
             </button>
@@ -450,8 +452,8 @@
                 </svg>
               </div>
               <div class="vg-bento-copy">
-                <strong>常住亲情卡与租客授权</strong>
-                <span>家人多日绑牌通行 · 房屋出租生成租客独立链接</span>
+                <strong>租客独立授权</strong>
+                <span>房屋出租时为租客生成独立寻位与日常通行链接，到期自动收回</span>
               </div>
               <span class="vg-bento-arrow" aria-hidden="true">›</span>
             </button>
@@ -831,20 +833,20 @@
 
       <div class="vg-vp-kind-grid" id="vgPassKindGrid" role="radiogroup" aria-label="选择来访或寻楼类型">
         <button type="button" class="vg-vp-kind-btn is-active" data-kind="short_visit">
-          <strong>亲友来访</strong>
+          <strong>访客来访</strong>
           <span>4h / 今日有效</span>
         </button>
-        <button type="button" class="vg-vp-kind-btn" data-kind="courier">
-          <strong>外卖/闪送</strong>
-          <span>45分钟人行寻楼</span>
-        </button>
         <button type="button" class="vg-vp-kind-btn" data-kind="overnight">
-          <strong>过夜/家政</strong>
-          <span>24h / 周末 / 日间</span>
+          <strong>访客过夜</strong>
+          <span>24h / 周末 / 送货</span>
         </button>
         <button type="button" class="vg-vp-kind-btn" id="vgKindFamilyLongBtn" data-kind="family_long">
-          <strong>家人常住</strong>
+          <strong>家人探亲</strong>
           <span>7 / 30 / 90天</span>
+        </button>
+        <button type="button" class="vg-vp-kind-btn" data-kind="courier">
+          <strong>外卖/快递</strong>
+          <span>45分钟单次</span>
         </button>
       </div>
 

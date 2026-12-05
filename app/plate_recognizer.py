@@ -1116,10 +1116,18 @@ def classify_voice_intent_hub(
     base_inv = parse_spoken_visitor_invite(q, units)
 
     # Deterministic high-recall semantic scoring before/alongside AI
-    is_courier_kw = any(k in q for k in ("外卖", "快递", "闪送", "跑腿", "送餐", "美团", "饿了么", "骑手"))
+    is_poi_or_status_q = any(
+        k in q
+        for k in (
+            "驿站", "菜鸟", "丰巢", "取快递", "寄快递", "拿快递", "哪里有", "在哪",
+            "加油站", "加油", "超充", "快充站", "洗车", "补胎", "汽修", "保养", "药店", "超市",
+            "还有多久", "什么时候到期", "过期了吗", "几张码", "有效码",
+        )
+    )
+    is_courier_kw = (not is_poi_or_status_q) and any(k in q for k in ("外卖", "快递", "闪送", "跑腿", "送餐", "美团", "饿了么", "骑手"))
     is_today_kw = any(k in q for k in ("今日", "今天有什么", "待办", "快到期", "简报", "物业通知", "租期", "剩几天"))
-    is_parking_kw = any(k in q for k in ("停哪", "空位", "车位", "好停车", "充电桩", "充电位", "宽位", "SUV", "招租", "优惠", "洗车"))
-    is_visitor_kw = any(
+    is_parking_kw = is_poi_or_status_q or any(k in q for k in ("停哪", "空位", "车位", "好停车", "充电桩", "充电位", "宽位", "SUV", "招租", "优惠"))
+    is_visitor_kw = (not is_poi_or_status_q) and any(
         k in q
         for k in (
             "访客", "来客", "客人", "朋友", "亲戚", "爸妈", "父母", "岳父", "岳母",

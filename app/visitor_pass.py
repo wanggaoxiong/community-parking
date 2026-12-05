@@ -45,7 +45,7 @@ MAX_PLATE_IMAGE_BYTES = 4 * 1024 * 1024  # 4 MB RAM safety cap
 VISITOR_PASS_KINDS: Dict[str, Dict[str, Any]] = {
     "short_visit": {
         "kind": "short_visit",
-        "label": "☕ 亲友短时探访",
+        "label": "访客通行",
         "durations": [
             {"key": "4h", "label": "4 小时临停", "hours": 4},
             {"key": "today", "label": "今日有效 (至23:59)", "hours": 0},
@@ -57,9 +57,9 @@ VISITOR_PASS_KINDS: Dict[str, Dict[str, Any]] = {
     },
     "courier": {
         "kind": "courier",
-        "label": "🛵 外卖/闪送寻楼",
+        "label": "外卖/快递",
         "durations": [
-            {"key": "45m", "label": "45 分钟闪送寻楼", "minutes": 45},
+            {"key": "45m", "label": "45 分钟寻楼", "minutes": 45},
             {"key": "30m", "label": "30 分钟极速达", "minutes": 30},
         ],
         "require_plate_for_entry": False,
@@ -69,7 +69,7 @@ VISITOR_PASS_KINDS: Dict[str, Dict[str, Any]] = {
     },
     "overnight": {
         "kind": "overnight",
-        "label": "🌙 亲友过夜小住",
+        "label": "访客过夜",
         "durations": [
             {"key": "24h", "label": "24 小时过夜", "hours": 24},
             {"key": "72h", "label": "3 天周末小住", "hours": 72},
@@ -81,7 +81,7 @@ VISITOR_PASS_KINDS: Dict[str, Dict[str, Any]] = {
     },
     "service": {
         "kind": "service",
-        "label": "🛠️ 装修/搬家/送货",
+        "label": "搬家/送货",
         "durations": [
             {"key": "daytime", "label": "今日日间 (至18:30)", "hours": 10},
             {"key": "4h", "label": "4 小时即装即走", "hours": 4},
@@ -93,7 +93,7 @@ VISITOR_PASS_KINDS: Dict[str, Dict[str, Any]] = {
     },
     "family_long": {
         "kind": "family_long",
-        "label": "👨‍👩‍👧 家人长期探亲",
+        "label": "家人探亲",
         "durations": [
             {"key": "7d", "label": "7 天短期探亲", "hours": 24 * 7},
             {"key": "30d", "label": "30 天月度常住", "hours": 24 * 30},
@@ -991,14 +991,16 @@ _TODAY_LEAD_CACHE: "OrderedDict[str, Tuple[float, str, str]]" = OrderedDict()
 _TODAY_LEAD_LOCK = threading.Lock()
 
 
-def _short_pass_kind_tag(kind_code: str) -> str:
+def _short_pass_kind_tag(kind_code: str, note: str = "") -> str:
+    kc = str(kind_code or "short_visit")
+    if kc == "courier":
+        return "快递" if "快递" in str(note or "") and "外卖" not in str(note or "") else "外卖"
     return {
-        "short_visit": "亲友",
-        "courier": "外卖",
+        "short_visit": "访客",
         "overnight": "过夜",
-        "service": "家政",
+        "service": "送货",
         "family_long": "探亲",
-    }.get(str(kind_code or "short_visit"), "来访")
+    }.get(kc, "访客")
 
 
 def _strip_nested_parens(label: str) -> str:
@@ -1574,12 +1576,15 @@ def build_role_today_briefing(
             priority_attention_cnt += 1
             if not extendable_tok and not mp.get("pedestrian_only"):
                 extendable_tok = str(mp["invite_token"])
-        short_kind = _short_pass_kind_tag(mp.get("pass_kind", "short_visit"))
+        short_kind = _short_pass_kind_tag(mp.get("pass_kind", "short_visit"), mp.get("note", ""))
         pl_suffix = f" · {mp['plate_masked']}" if mp.get("plate_masked") else ""
         timeline_items.append(
             {
                 "when": when_mp,
                 "what": f"{short_kind} · {mp['pass_code']}{pl_suffix}",
+                "kind_tag": short_kind,
+                "pass_code": mp["pass_code"],
+                "plate_masked": mp.get("plate_masked") or "",
                 "urgent": urg_mp,
                 "invite_token": mp["invite_token"],
                 "can_extend": not bool(mp.get("pedestrian_only")),
@@ -1669,6 +1674,7 @@ def build_role_today_briefing(
                             "type": "open_ad_perk",
                             "label": pk0.get("offer_text") or "查看礼遇详情",
                             "campaign_id": pk0["campaign_id"],
+                            "ad": pk0,
                         },
                     }
                 )
@@ -2666,6 +2672,7 @@ class VisitorPassManager:
             "unit_name": row_dict.get("unit_name") or row_dict["unit_id"],
             "pass_kind": k_code,
             "pass_kind_label": k_info["label"],
+            "short_kind_tag": _short_pass_kind_tag(k_code, row_dict.get("note", "")),
             "duration_key": row_dict.get("duration_key") or "",
             "duration_label": row_dict.get("duration_label") or "",
             "require_plate_for_entry": bool(k_info.get("require_plate_for_entry", False)),

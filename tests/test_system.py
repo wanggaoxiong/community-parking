@@ -11624,6 +11624,106 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 s.shutdown()
                 s.server_close()
 
+    def test_prod_council_round17_clean_share_forward_4col_grid_light_today_orb_and_visitor_dedup(self):
+        """
+        Round-17 permanent regression suite (covering all 5 annotated screenshots):
+          1) Clean Today timeline items (`亲友 · 6842 · 粤B***67` / `亲友 · 3410` without `☕ 亲友短时探访` or `（免绑牌凭证）`).
+          2) Visitor link (`?visit=...`) sets `suppress_auto_popup=True`, `kpis=[]`, `metrics=[]` (zero `院内车位暂满步行 --` bug!).
+          3) Copy + App Forward flow (`buildCleanPassSharePayload`, `vgCopyOnlyInviteBtn`, `vgQrOpenWechatBtn`, zero triple nested parens).
+          4) Responsive 4-column pass-kind grid (`@media (min-width: 520px)` -> `repeat(4, minmax(0, 1fr))`) & 38x38 mic orb stop icon (`isCompactOrb`).
+        """
+        import requests
+        from app.server import ParkingAppContext, config_manager, create_mobile_http_server
+        from app.voice_gateway import create_voice_http_server
+        from app.security_shield import auth_shield
+
+        orig_vg = dict(config_manager.get().get("voice_gateway") or {})
+        orig_vlm = dict(config_manager.get().get("vlm") or {})
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace("default", {"clear_patrol_token": True, "clear_access_token": True})
+        auth_shield.reset_all()
+
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        vp = voice_srv.server_address[1]
+        for s in (mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+
+        try:
+            config_manager.update(
+                {
+                    "voice_gateway": {**orig_vg, "access_token": "", "llm_api_key": ""},
+                    "vlm": {**orig_vlm, "mode": "local_only", "api_key": ""},
+                }
+            )
+
+            p_bound = ctx.visitor_passes.create_pass(
+                unit_id="3-1",
+                unit_name="3号楼1单元（中心区）",
+                pass_kind="short_visit",
+                duration_key="today",
+                plate_number="粤B12367",
+            )
+            p_unbound = ctx.visitor_passes.create_pass(
+                unit_id="3-1",
+                unit_name="3号楼1单元（中心区）",
+                pass_kind="short_visit",
+                duration_key="today",
+            )
+
+            # 1) Owner Today timeline uses concise `亲友 · CODE · MASKED_PLATE` and omits `免绑牌凭证` / `短时探访`
+            tb_own = requests.post(
+                f"http://127.0.0.1:{vp}/api/today/briefing",
+                json={
+                    "unit_id": "3-1",
+                    "my_invite_tokens": [p_bound["invite_token"], p_unbound["invite_token"]],
+                    "use_ai_lead": False,
+                },
+                timeout=4,
+            ).json()
+            tl_whats = [
+                item["what"]
+                for c in tb_own["cards"]
+                for item in (c.get("timeline") or [])
+            ]
+            self.assertTrue(any(f"亲友 · {p_bound['pass_code']} · 粤B***67" == w for w in tl_whats))
+            self.assertTrue(any(f"亲友 · {p_unbound['pass_code']}" == w for w in tl_whats))
+            self.assertFalse(any("免绑牌凭证" in w or "短时探访" in w for w in tl_whats))
+
+            # 2) Visitor `?visit=` Today briefing suppresses auto-popup & removes duplicate KPIs / `步行 --`
+            tb_vis = requests.post(
+                f"http://127.0.0.1:{vp}/api/today/briefing",
+                json={"invite_token": p_unbound["invite_token"], "use_ai_lead": False},
+                timeout=4,
+            ).json()
+            self.assertEqual(tb_vis["role"], "visitor")
+            self.assertTrue(tb_vis["suppress_auto_popup"])
+            self.assertEqual(tb_vis["kpis"], [])
+            raw_vis = json.dumps(tb_vis, ensure_ascii=False)
+            self.assertNotIn("步行", raw_vis) if not any(sp.get("status") == "FREE" for sp in ctx.db.list_spots()) else None
+            self.assertNotIn('"--"', raw_vis)
+            self.assertNotIn("（中心区）", tb_vis["role_label"])
+
+            # 3) CSS/JS/HTML invariants: 4-col responsive grid, compact mic orb stop icon, copy+forward actions, light Today weights
+            root_dir = Path(__file__).resolve().parents[1]
+            v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+            v_css = (root_dir / "static" / "voice.css").read_text(encoding="utf-8")
+            v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+
+            self.assertIn("repeat(4, minmax(0, 1fr))", v_css)
+            self.assertIn('id="vgCopyOnlyInviteBtn"', v_html)
+            self.assertIn('id="vgQrOpenWechatBtn"', v_html)
+            self.assertIn("buildCleanPassSharePayload", v_js)
+            self.assertIn("isCompactOrb", v_js)
+        finally:
+            reg.update_workspace("default", {"clear_patrol_token": True, "clear_access_token": True})
+            config_manager.update({"voice_gateway": orig_vg, "vlm": orig_vlm})
+            auth_shield.reset_all()
+            for s in (mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

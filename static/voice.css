@@ -2022,15 +2022,22 @@ body {
 .vg-vp-kind-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 7px;
+}
+
+@media (min-width: 520px) {
+  .vg-vp-kind-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 .vg-vp-kind-btn {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
-  padding: 10px 11px;
+  padding: 9px 9px;
   border-radius: 12px;
   border: 1px solid var(--line-strong);
   background: var(--surface-sub);
@@ -3523,9 +3530,10 @@ body {
 
 .vg-today-lead {
   margin: 0;
-  color: var(--text);
-  font-weight: 600;
-  line-height: 1.52;
+  font-size: calc(13px * var(--cp-reading-scale, 1));
+  color: var(--muted);
+  font-weight: 400;
+  line-height: 1.54;
 }
 
 .vg-today-lead-foot {
@@ -3802,13 +3810,17 @@ body {
 
 .vg-today-card-title {
   margin: 1px 0 0;
-  font-weight: 750;
+  font-size: calc(13.5px * var(--cp-reading-scale, 1));
+  font-weight: 600;
   color: var(--text);
 }
 
 .vg-today-card-body {
   margin: 0;
+  font-size: calc(12.5px * var(--cp-reading-scale, 1));
+  font-weight: 400;
   color: var(--muted);
+  line-height: 1.5;
 }
 
 .vg-tl-list {
@@ -3846,13 +3858,14 @@ body {
 
 .vg-tl-when {
   display: block;
-  font-size: 11.5px !important;
-  font-weight: 650;
-  color: var(--muted);
+  font-size: 11px !important;
+  font-weight: 450;
+  color: var(--caption);
 }
 
 .vg-tl-item.is-urgent .vg-tl-when {
   color: var(--amber);
+  font-weight: 550;
 }
 
 .vg-tl-what-row {
@@ -3865,8 +3878,9 @@ body {
 
 .vg-tl-what {
   flex: 1;
+  font-size: calc(13px * var(--cp-reading-scale, 1));
   color: var(--text);
-  font-weight: 650;
+  font-weight: 460;
   min-width: 0;
 }
 
@@ -4154,16 +4168,46 @@ body {
 .vg-copilot-mic-orb {
   width: 38px;
   height: 38px;
+  min-width: 38px;
+  max-width: 38px;
+  min-height: 38px;
+  max-height: 38px;
+  aspect-ratio: 1 / 1;
+  padding: 0;
   border-radius: 50%;
   border: none;
   background: #d97706;
   color: #ffffff;
+  font-size: 11px !important;
+  line-height: 1;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
   box-shadow: 0 3px 10px rgba(217, 119, 6, 0.35);
+}
+
+.vg-vp-sub,
+#vgQrShareStatusNote {
+  text-wrap: pretty;
+}
+
+.vg-created-pass-actions .vg-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (max-width: 400px) {
+  #vgCopyInviteWechatBtn {
+    flex: 1 1 calc(58% - 4px);
+  }
+  #vgCopyOnlyInviteBtn {
+    flex: 1 1 calc(42% - 4px);
+  }
 }
 
 .vg-copilot-mic-orb.is-listening {

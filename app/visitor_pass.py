@@ -991,6 +991,21 @@ _TODAY_LEAD_CACHE: "OrderedDict[str, Tuple[float, str, str]]" = OrderedDict()
 _TODAY_LEAD_LOCK = threading.Lock()
 
 
+def _short_pass_kind_tag(kind_code: str) -> str:
+    return {
+        "short_visit": "亲友",
+        "courier": "外卖",
+        "overnight": "过夜",
+        "service": "家政",
+        "family_long": "探亲",
+    }.get(str(kind_code or "short_visit"), "来访")
+
+
+def _strip_nested_parens(label: str) -> str:
+    cleaned = re.sub(r"[（(].*?[）)]", "", str(label or "")).strip()
+    return cleaned or str(label or "").strip()
+
+
 def _format_rel_time_cn(target_ts: float, now_ts: float) -> Tuple[str, bool]:
     diff_s = float(target_ts) - float(now_ts)
     dt_t = datetime.datetime.fromtimestamp(target_ts)
@@ -1390,12 +1405,13 @@ def build_role_today_briefing(
     allowed_nums.extend([yard_free, ev_free_cnt, prim_free, prim_walk])
 
     # ==================== ROLE 3: CAR VISITOR (`?visit=`) ====================
+    u_short = _strip_nested_parens(u_name)
     if role == "visitor" and guest_rec:
         when_v, urg_v = _format_rel_time_cn(float(guest_rec["valid_until"]), now)
         plate_v = str(guest_rec.get("plate_number") or "")
         if not plate_v or urg_v:
             priority_attention_cnt += 1
-        facts_for_ai.append(f"来访 {u_name} 的通行码 {guest_rec['pass_code']} {when_v}，{'已绑车牌' if plate_v else '尚未绑定车牌'}")
+        facts_for_ai.append(f"来访 {u_short} 通行码 {guest_rec['pass_code']} {when_v}，{'已绑车牌' if plate_v else '尚未绑定车牌'}")
         if prim_z:
             facts_for_ai.append(f"院内共余 {yard_free} 位，推荐停 {prim_name}（余 {prim_free} 位，下车步行 {prim_walk} 米）")
         if active_notice:
@@ -1408,78 +1424,66 @@ def build_role_today_briefing(
                     "priority": 98,
                     "ts": float(active_notice.get("updated_at") or now),
                     "time_ago": "物业提醒",
-                    "badge": "院内急事通知",
+                    "badge": "院内通知",
                     "tone": "amber",
                     "title": str(active_notice["title"]),
-                    "body": "进场停放时请留意现场物业引导。",
+                    "body": "进场停放请留意现场引导。",
                     "source_label": "源 · 物业服务中心",
                     "timeline": [],
                     "metrics": [],
                     "copilot_action": None,
                 }
             )
+        park_line = (
+            f"当前推荐停 {prim_name}（余 {prim_free} 位，步 {prim_walk} 米）"
+            if prim_z
+            else "当前院内地面车位暂满，建议留意周边临停引导"
+        )
         cards.append(
             {
                 "card_id": f"vis_pass_{guest_rec['pass_code']}",
                 "topic": "pass_lease",
                 "priority": 95,
                 "ts": float(guest_rec.get("created_at") or now),
-                "time_ago": "本次行程",
-                "badge": "贵宾来访凭证",
+                "time_ago": when_v,
+                "badge": "来访行程",
                 "tone": "amber" if not plate_v else "emerald",
-                "title": f"通行码 {guest_rec['pass_code']} · {when_v}",
-                "body": f"受访目的地：{u_name} · {'已绑定车牌 ' + plate_v + '，门岗识牌放行' if plate_v else '建议提前绑定车牌，抵达门岗免摇窗报码'}。",
+                "title": f"受访 {u_short} · 码 {guest_rec['pass_code']}" + (f" · {plate_v}" if plate_v else ""),
+                "body": f"{park_line}；{'门岗支持自动识牌放行' if plate_v else '提前绑车牌可免摇窗报码'}。",
                 "source_label": "源 · 来访通行证",
-                "timeline": [
-                    {"when": when_v, "what": f"{guest_rec['pass_kind_label']} · 访问 {u_name}", "urgent": urg_v}
-                ],
-                "metrics": [
-                    {"label": "院内当前净余", "value": str(yard_free), "unit": "位"},
-                    {"label": f"{prim_name[:7]}步行", "value": str(prim_walk) if prim_z else "--", "unit": "米" if prim_z else ""},
-                ],
+                "timeline": [],
+                "metrics": [],
                 "copilot_action": (
-                    {"type": "jump_visitor_bind", "label": "立即绑定来访车牌"}
+                    {"type": "jump_visitor_bind", "label": "绑定来访车牌"}
                     if not plate_v
-                    else {"type": "jump_live_map", "label": "查看推荐空位与进场路线"}
+                    else {"type": "jump_live_map", "label": "查看推荐空位与路线"}
                 ),
             }
         )
-        kpis = [
-            {"label": "通行凭证状态", "value": guest_rec["pass_code"], "unit": "有效", "sub": when_v, "tone": "emerald"},
-            {
-                "label": "受访单元旁余位",
-                "value": str(prim_free),
-                "unit": "位",
-                "sub": f"{prim_name} · 步{prim_walk}m" if prim_z else "院内暂满",
-                "tone": "accent" if prim_free > 0 else "amber",
-            },
-        ]
-        fb_vis = (
-            f"{greeting}！欢迎来访{comm_short}{u_name}，您的通行码 {guest_rec['pass_code']} {when_v}；"
-            + (f"当前推荐停往{prim_name}（余 {prim_free} 位，步行 {prim_walk} 米）。" if prim_z else "当前院内地面车位暂满。")
-        )
-        fp_vis = hashlib.sha256(f"vis:{guest_rec['pass_code']}:{plate_v}:{urg_v}:{ bool(active_notice) }".encode()).hexdigest()[:16]
+        fb_vis = f"{greeting}！欢迎来访{comm_short}{u_short}，{park_line}。"
+        fp_vis = hashlib.sha256(f"vis:{guest_rec['pass_code']}:{plate_v}:{urg_v}:{bool(active_notice)}".encode()).hexdigest()[:16]
         lead_v, src_v = _synthesize_today_ai_lead(
-            ws_id, fp_vis, f"{u_name}访客", facts_for_ai, fb_vis, allowed_nums, use_ai_lead=use_ai_lead, post_fn=post_fn
+            ws_id, fp_vis, f"{u_short}访客", facts_for_ai, fb_vis, allowed_nums, use_ai_lead=use_ai_lead, post_fn=post_fn
         )
         return {
             "ok": True,
             "role": "visitor",
-            "role_label": f"{u_name} · 来访行程简报",
+            "role_label": f"{u_short} · 来访简报",
             "date_label": date_label,
             "greeting": greeting,
             "time_window": time_window,
-            "suppress_auto_popup": time_window == "quiet",
+            # Visitor link (`?visit=...`) already opens directly onto the VIP Pass card — never cover it with an auto-popup!
+            "suppress_auto_popup": True,
             "fingerprint": fp_vis,
-            "unread_priority_count": priority_attention_cnt,
+            "unread_priority_count": 1 if active_notice else 0,
             "summary_lead": lead_v,
             "summary_source": src_v,
-            "kpis": kpis,
+            "kpis": [],
             "topics": [{"id": "all", "label": "全部", "count": len(cards)}],
             "cards": cards,
             "copilot_starters": [
-                {"label": "播报推荐车位与进场路线", "action": "speak_live"},
-                {"label": "停好车怎么走到单元门", "action": "open_walk_guide"},
+                {"label": "播报推荐车位与路线", "action": "speak_live"},
+                {"label": "停好车怎么去单元门", "action": "open_walk_guide"},
             ],
         }
 
@@ -1570,11 +1574,12 @@ def build_role_today_briefing(
             priority_attention_cnt += 1
             if not extendable_tok and not mp.get("pedestrian_only"):
                 extendable_tok = str(mp["invite_token"])
-        pl_disp = mp.get("plate_masked") or ("单次寻楼" if mp.get("pedestrian_only") else "免绑牌凭证")
+        short_kind = _short_pass_kind_tag(mp.get("pass_kind", "short_visit"))
+        pl_suffix = f" · {mp['plate_masked']}" if mp.get("plate_masked") else ""
         timeline_items.append(
             {
                 "when": when_mp,
-                "what": f"{mp['pass_kind_label']} · 码 {mp['pass_code']}（{pl_disp}）",
+                "what": f"{short_kind} · {mp['pass_code']}{pl_suffix}",
                 "urgent": urg_mp,
                 "invite_token": mp["invite_token"],
                 "can_extend": not bool(mp.get("pedestrian_only")),

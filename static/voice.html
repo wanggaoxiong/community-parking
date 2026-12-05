@@ -465,10 +465,11 @@
             </div>
             <div class="vg-vp-code-hero" id="vgCreatedPassCode">8392</div>
             <p class="vg-vp-sub" id="vgCreatedPassSub">门岗报此 4 位码即可核验（绑定车牌后门岗拍车牌自动放行）</p>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:10px;">
-              <button type="button" id="vgCopyInviteWechatBtn" class="vg-btn vg-btn-primary vg-btn-sm">转发微信/复制</button>
-              <button type="button" id="vgShowCreatedQrBtn" class="vg-btn vg-btn-soft vg-btn-sm">当面扫码/亮码</button>
-              <button type="button" id="vgPreviewGuestCardBtn" class="vg-btn vg-btn-soft vg-btn-sm">预览视角</button>
+            <div class="vg-created-pass-actions" style="display:flex;gap:7px;flex-wrap:wrap;justify-content:center;margin-top:10px;">
+              <button type="button" id="vgCopyInviteWechatBtn" class="vg-btn vg-btn-primary vg-btn-sm">转发到微信/应用</button>
+              <button type="button" id="vgCopyOnlyInviteBtn" class="vg-btn vg-btn-soft vg-btn-sm">复制文案</button>
+              <button type="button" id="vgShowCreatedQrBtn" class="vg-btn vg-btn-soft vg-btn-sm">亮码/扫码</button>
+              <button type="button" id="vgPreviewGuestCardBtn" class="vg-btn vg-btn-soft vg-btn-sm">预览</button>
               <button type="button" id="vgRevokeCreatedBtn" class="vg-btn vg-btn-soft vg-btn-sm">作废</button>
             </div>
           </div>
@@ -973,11 +974,15 @@
         <button type="button" id="vgCloseQrPassBtn" class="vg-ad-close" aria-label="关闭">✕</button>
       </div>
       <div class="vg-ad-body" style="align-items:center;">
-        <div id="vgQrHeroCode" style="font-size:48px;font-weight:900;letter-spacing:6px;color:var(--accent);font-variant-numeric:tabular-nums;line-height:1.1;">----</div>
-        <div style="margin:8px auto;padding:10px;border-radius:16px;background:#ffffff;border:1px solid var(--line);display:inline-flex;">
-          <img id="vgQrSvgImg" src="" alt="通行二维码" width="200" height="200" style="display:block;" />
+        <div id="vgQrHeroCode" style="font-size:46px;font-weight:800;letter-spacing:6px;color:var(--accent);font-variant-numeric:tabular-nums;line-height:1.1;">----</div>
+        <div style="margin:6px auto;padding:10px;border-radius:16px;background:#ffffff;border:1px solid var(--line);display:inline-flex;">
+          <img id="vgQrSvgImg" src="" alt="通行二维码" width="192" height="192" style="display:block;" />
         </div>
-        <p style="margin:0;font-size:12px;color:var(--muted);">已针对地库/弱网缓存本通行码，无信号仍可亮码核验</p>
+        <p id="vgQrShareStatusNote" style="margin:0;font-size:12px;color:var(--muted);">手机微信扫码即可直接转发给访客，或打开微信粘贴已复制文案</p>
+        <div id="vgQrShareActions" style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;width:100%;margin-top:4px;">
+          <a id="vgQrOpenWechatBtn" href="weixin://" class="vg-btn vg-btn-primary vg-btn-sm" style="text-decoration:none;">打开微信粘贴</a>
+          <button type="button" id="vgQrCopyCardBtn" class="vg-btn vg-btn-soft vg-btn-sm">复制通行文案</button>
+        </div>
       </div>
     </div>
   </div>

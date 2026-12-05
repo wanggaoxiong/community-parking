@@ -260,17 +260,46 @@
     );
   }
 
-  async function shareOrCopyText(shareTitle, shareText, shareUrl, toastCopiedMsg) {
-    // Always copy to clipboard first if supported so WeChat paste is ready, then invoke native OS share sheet on mobile!
-    if (navigator.share && /iphone|ipad|ipod|android/i.test(navigator.userAgent || "") && !isWeChatBrowser()) {
+  async function shareOrCopyText(shareTitle, shareText, shareUrl, toastCopiedMsg, fallbackPassObj = null) {
+    const fullCopy = shareUrl && !String(shareText || "").includes(shareUrl) ? `${shareText}\n${shareUrl}`.trim() : String(shareText || "").trim();
+    // 1) Always copy to clipboard silently first so pasting into WeChat is guaranteed ready!
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(fullCopy).catch(() => {});
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = fullCopy;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand("copy");
+        } catch (_) {}
+        document.body.removeChild(ta);
+      }
+    } catch (_) {}
+
+    // 2) Invoke native OS / browser share sheet on ALL platforms that support `navigator.share` (iOS, Android, macOS, iPadOS, Windows)!
+    if (typeof navigator.share === "function" && !isWeChatBrowser()) {
       try {
-        await navigator.share({ title: shareTitle, text: shareText, url: shareUrl });
-        return;
+        const payload = shareUrl ? { title: shareTitle, text: shareText, url: shareUrl } : { title: shareTitle, text: fullCopy };
+        if (typeof navigator.canShare !== "function" || navigator.canShare(payload)) {
+          await navigator.share(payload);
+          return;
+        }
       } catch (err) {
         if (err && err.name === "AbortError") return;
       }
     }
-    copyToClipboard(`${shareText}\n${shareUrl}`.trim(), toastCopiedMsg || "已复制卡片链接，可直接粘贴到微信");
+
+    // 3) Fallback when browser lacks `navigator.share` (e.g. desktop HTTP Chrome): open QR + Open-WeChat forward sheet if pass provided!
+    if (fallbackPassObj && typeof state.openShareQrSheetFn === "function") {
+      state.openShareQrSheetFn(fallbackPassObj, fullCopy);
+      showToast("✅ 已复制文案，可直接打开微信粘贴或手机扫码转发");
+      return;
+    }
+    copyToClipboard(fullCopy, toastCopiedMsg || "已复制卡片链接，可直接粘贴到微信");
   }
 
   function getHostVerifyTokenForUnit(unitId) {
@@ -4062,6 +4091,8 @@
   let activeVoiceSessionStop = null;
   function bindSiriVoicePill(btnEl, idleHtml, onResultAsync, fallbackInputElOrId) {
     if (!btnEl) return;
+    const isCompactOrb = btnEl.classList.contains("vg-copilot-mic-orb");
+    const orbStopSvg = `<svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="2"/></svg>`;
     let srInst = null;
     let cloudRec = null;
     let cloudStream = null;
@@ -4156,12 +4187,12 @@
       btnEl.classList.remove("is-listening");
       btnEl.classList.add("is-processing");
       btnEl.disabled = true;
-      btnEl.textContent = "识别中…";
+      btnEl.textContent = isCompactOrb ? "…" : "识别中…";
       try {
         await onResultAsync(trimmed);
         btnEl.classList.remove("is-processing");
         btnEl.classList.add("is-done");
-        btnEl.textContent = "✓ 已识别";
+        btnEl.textContent = isCompactOrb ? "✓" : "✓ 已识别";
         setTimeout(resetToIdle, 1100);
       } catch (_e) {
         resetToIdle();
@@ -4175,6 +4206,10 @@
       accText = "";
       let sec = 0;
       const renderTick = () => {
+        if (isCompactOrb) {
+          btnEl.innerHTML = orbStopSvg;
+          return;
+        }
         const sPad = String(sec).padStart(2, "0");
         btnEl.innerHTML = `<span class="vg-wave-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>0:${sPad} 完</span>`;
       };
@@ -4253,7 +4288,7 @@
               btnEl.classList.remove("is-listening");
               btnEl.classList.add("is-processing");
               btnEl.disabled = true;
-              btnEl.textContent = "转写中…";
+              btnEl.textContent = isCompactOrb ? "…" : "转写中…";
               try {
                 const blob = new Blob(chunks, { type: actualMime });
                 const b64 = await new Promise((res, rej) => {
@@ -5224,12 +5259,16 @@
         const code = shareBtn.getAttribute("data-share-code");
         const uShort = shareBtn.getAttribute("data-share-unit");
         const isPed = shareBtn.getAttribute("data-share-ped") === "1";
-        const shareUrl = buildInviteShareUrl(itok);
-        const comm = (el("vgTitle")?.textContent || "本小区").split("·")[0].trim();
-        const txt = isPed
-          ? `【${comm} · 骑手单次寻楼卡】送达 ${uShort}（口令 ${code} · 单次核销有效），点开看单元门路线：`
-          : `【${comm} · 来访通行证】受访 ${uShort}（通行码 ${code} · 有效期内可多次进出），点开绑车牌与看路线：`;
-        shareOrCopyText(`${comm} · 通行码 ${code}`, txt, shareUrl, `已复制 ${code} 分享链接`);
+        const pObj = {
+          invite_token: itok,
+          pass_code: code,
+          unit_name: uShort,
+          pass_kind_label: isPed ? "外卖寻楼" : "亲友来访",
+          pedestrian_only: isPed,
+          multi_entry: !isPed,
+        };
+        const sp = buildCleanPassSharePayload(pObj);
+        shareOrCopyText(sp.title, sp.bodyNoUrl, sp.url, `已复制 ${code} 通行文案`, pObj);
         return;
       }
       const extBtn = ev.target.closest("[data-ext-tok]");
@@ -5276,6 +5315,27 @@
       const u = applyWsParam(new URL(window.location.pathname || "/", window.location.origin));
       u.searchParams.set("visit", invTok);
       return u.toString();
+    };
+
+    const buildCleanPassSharePayload = (p) => {
+      const shareUrl = buildInviteShareUrl(p.invite_token);
+      const comm = (el("vgTitle")?.textContent || "本小区").split("·")[0].trim();
+      const uClean = stripNestedUnitParens(p.unit_name || "");
+      const durClean = String(p.duration_label || "")
+        .replace(/[（(]至\s*([^）)]+)[）)]/g, "至$1")
+        .trim();
+      const isPed = Boolean(p.pedestrian_only);
+      const ruleTxt = isPed || p.multi_entry === false ? "单次入园有效" : "有效期内可多次进出";
+      const title = isPed ? `${comm} · 骑手寻楼卡` : `${comm} · 来访通行证`;
+      const bodyNoUrl = isPed
+        ? `【${comm} · 骑手寻楼卡】\n送达：${uClean} ｜ 口令：${p.pass_code}\n时效：${durClean || "45分钟"} · ${ruleTxt}\n单元门路线：`
+        : `【${comm} · 来访通行证】\n受访：${uClean} ｜ 通行码：${p.pass_code}${p.plate_number ? " ｜ 车牌：" + p.plate_number : ""}\n时效：${durClean || "今日有效"} · ${ruleTxt}\n路线与绑牌：`;
+      return {
+        title,
+        bodyNoUrl,
+        fullText: `${bodyNoUrl}${shareUrl}`,
+        url: shareUrl,
+      };
     };
 
     let pendingCreateReqId = "";
@@ -5365,23 +5425,38 @@
 
     el("vgCreatePassBtn")?.addEventListener("click", submitHostPassCreate);
 
-    const openQrPassModal = (passObj) => {
+    let activeQrShareText = "";
+    const openQrPassModal = (passObj, preCopiedText = "") => {
       if (!passObj) return;
-      const shareUrl = buildInviteShareUrl(passObj.invite_token);
-      el("vgQrPassTitle").textContent = `${passObj.unit_name} · ${passObj.pass_kind_label}`;
+      const sp = buildCleanPassSharePayload(passObj);
+      activeQrShareText = preCopiedText || sp.fullText;
+      const uClean = stripNestedUnitParens(passObj.unit_name || "");
+      el("vgQrPassTitle").textContent = `${uClean} · 通行码 ${passObj.pass_code || ""}`;
+      if (el("vgQrPassSub")) {
+        el("vgQrPassSub").textContent = preCopiedText
+          ? "✅ 文案已复制 · 可点下方打开微信粘贴，或用手机微信扫码直接转发"
+          : "向门岗出示大字码，或用手机微信扫码打开通行证转发给访客";
+      }
       el("vgQrHeroCode").textContent = passObj.pass_code || "----";
       const qrImg = el("vgQrSvgImg");
       if (qrImg) {
         const qUrl = applyWsParam(new URL("/api/public/qr.svg", window.location.origin));
-        qUrl.searchParams.set("text", shareUrl);
-        qUrl.searchParams.set("size", "220");
+        qUrl.searchParams.set("text", sp.url);
+        qUrl.searchParams.set("size", "200");
         qrImg.src = qUrl.toString();
       }
       el("vgQrPassModal")?.classList.remove("hidden");
     };
+    state.openShareQrSheetFn = openQrPassModal;
     const closeQrPassModal = () => el("vgQrPassModal")?.classList.add("hidden");
     el("vgCloseQrPassBtn")?.addEventListener("click", closeQrPassModal);
     el("vgQrPassBackdrop")?.addEventListener("click", closeQrPassModal);
+    el("vgQrCopyCardBtn")?.addEventListener("click", () => {
+      if (activeQrShareText) copyToClipboard(activeQrShareText, "✅ 已复制通行证文案，可直接粘贴到微信");
+    });
+    el("vgQrOpenWechatBtn")?.addEventListener("click", () => {
+      if (activeQrShareText) copyToClipboard(activeQrShareText, "✅ 已复制文案，正在唤起微信粘贴发送");
+    });
     el("vgShowCreatedQrBtn")?.addEventListener("click", () => openQrPassModal(activeCreatedPass));
     el("vgGuestShowQrBtn")?.addEventListener("click", () => {
       if (activeGuestPass) openQrPassModal(Object.assign({}, activeGuestPass, { invite_token: activeInviteToken }));
@@ -5389,15 +5464,13 @@
 
     el("vgCopyInviteWechatBtn")?.addEventListener("click", () => {
       if (!activeCreatedPass) return;
-      const shareUrl = buildInviteShareUrl(activeCreatedPass.invite_token);
-      const comm = (el("vgTitle")?.textContent || "本小区").split("·")[0].trim();
-      const titleStr = activeCreatedPass.pedestrian_only
-        ? `${comm} · ${activeCreatedPass.unit_name} 骑手寻楼卡`
-        : `${comm} · ${activeCreatedPass.unit_name} 来访通行码 ${activeCreatedPass.pass_code}`;
-      const txt = activeCreatedPass.pedestrian_only
-        ? `【${comm} · 骑手寻楼卡】送达 ${activeCreatedPass.unit_name}（口令 ${activeCreatedPass.pass_code} · ${activeCreatedPass.duration_label}），点开看第一视角路线：`
-        : `【${comm} · 来访通行证】受访 ${activeCreatedPass.unit_name}，门岗通行码 ${activeCreatedPass.pass_code}，点开绑车牌与看院内导引：`;
-      shareOrCopyText(titleStr, txt, shareUrl, "已复制专属导引卡文案，可直接粘贴发送");
+      const sp = buildCleanPassSharePayload(activeCreatedPass);
+      shareOrCopyText(sp.title, sp.bodyNoUrl, sp.url, "✅ 已复制通行证文案，可粘贴到微信", activeCreatedPass);
+    });
+    el("vgCopyOnlyInviteBtn")?.addEventListener("click", () => {
+      if (!activeCreatedPass) return;
+      const sp = buildCleanPassSharePayload(activeCreatedPass);
+      copyToClipboard(sp.fullText, "✅ 已复制通行证文案与链接");
     });
 
     el("vgRevokeCreatedBtn")?.addEventListener("click", async () => {
@@ -6051,9 +6124,13 @@
           ? "EXPRESS WAYFINDING · 骑手单次寻楼卡"
           : "VIP VISITOR PASS · 贵宾通行证";
       }
+      const uGuestShort = stripNestedUnitParens(p.unit_name);
+      const durGuestClean = String(p.duration_label || "")
+        .replace(/[（(]至\s*([^）)]+)[）)]/g, "至$1")
+        .trim();
       el("vgGuestUnitTitle").textContent = isCourier
-        ? `送达目标：${p.unit_name}`
-        : `尊贵的 ${p.unit_name} 访客 (${p.duration_label})`;
+        ? `送达目标：${uGuestShort}`
+        : `受访：${uGuestShort} · ${durGuestClean}`;
       el("vgGuestPassCode").textContent = p.pass_code;
       el("vgGuestStatusPill").textContent = isUsedOnce
         ? "🛵 已核销（转发无效）"
@@ -7547,32 +7624,26 @@
             return;
           }
           saveMyPassLocal(dC.pass);
-          const shareU = buildInviteShareUrl(dC.pass.invite_token);
-          const comm = (el("vgTitle")?.textContent || "本小区").split("·")[0].trim();
-          const ruleHint = dC.pass.multi_entry === false ? "单次入园有效·转发无效" : "有效期内可多次进出";
-          const shareCardTxt = `【${comm} · 来访通行证】\n受访：${dC.pass.unit_name}（通行码 ${dC.pass.pass_code} · ${dC.pass.duration_label} · ${ruleHint}）\n路线与绑牌：${shareU}`;
+          const spC = buildCleanPassSharePayload(dC.pass);
+          const ruleHint = dC.pass.multi_entry === false ? "单次入园有效" : "有效期内可多次进出";
 
           stg.innerHTML = `<div style="text-align:center;padding:4px 0;display:flex;flex-direction:column;gap:6px;">
-            <span style="font-size:12px;color:var(--green);font-weight:700;">✅ 通行码已生成 · ${escHtmlAd(ruleHint)}${
+            <span style="font-size:12px;color:var(--green);font-weight:600;">✅ 通行码已生成 · ${escHtmlAd(ruleHint)}${
               dC.pass.plate_number ? " · " + escHtmlAd(dC.pass.plate_number) : ""
             }</span>
             <div class="vg-vp-code-hero" style="margin:2px 0;">${escHtmlAd(dC.pass.pass_code)}</div>
-            <div style="display:flex;gap:8px;justify-content:center;">
-              <button type="button" id="vgCpNativeSharePassBtn" class="vg-btn vg-btn-primary vg-btn-sm">发送给访客</button>
+            <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+              <button type="button" id="vgCpNativeSharePassBtn" class="vg-btn vg-btn-primary vg-btn-sm">转发到微信/应用</button>
+              <button type="button" id="vgCpCopyOnlyPassBtn" class="vg-btn vg-btn-soft vg-btn-sm">复制文案</button>
             </div>
           </div>`;
-          el("vgCpNativeSharePassBtn")?.addEventListener("click", async () => {
-            if (!isWeChatBrowser() && navigator.share) {
-              try {
-                await navigator.share({ title: `${comm} · 来访通行证`, text: shareCardTxt, url: shareU });
-                return;
-              } catch (err) {
-                if (err && err.name === "AbortError") return;
-              }
-            }
-            copyToClipboard(shareCardTxt, "已复制通行证链接，可直接粘贴发送");
+          el("vgCpNativeSharePassBtn")?.addEventListener("click", () => {
+            shareOrCopyText(spC.title, spC.bodyNoUrl, spC.url, "已复制通行证文案，可直接粘贴发送", dC.pass);
           });
-          copyToClipboard(shareCardTxt, `已生成 ${dC.pass.pass_code}，可点「发送给访客」选择应用分享`);
+          el("vgCpCopyOnlyPassBtn")?.addEventListener("click", () => {
+            copyToClipboard(spC.fullText, "✅ 已复制通行证文案与链接");
+          });
+          copyToClipboard(spC.fullText, `已生成 ${dC.pass.pass_code}，可点「转发到微信/应用」直接分享`);
           speakText(`已生成通行码 ${String(dC.pass.pass_code).split("").join(" ")}`);
           fetchAndRenderTodayBriefing(false, true);
         };

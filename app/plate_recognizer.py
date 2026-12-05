@@ -508,10 +508,9 @@ def _ensure_glyph_templates() -> None:
         ]
         loaded_pil_fonts: List[Any] = []
         for fp in font_paths:
-            if os.path.exists(fp):
+            if os.path.exists(fp) and len(loaded_pil_fonts) < 3:
                 try:
                     loaded_pil_fonts.append(ImageFont.truetype(fp, 54))
-                    break
                 except Exception:
                     pass
 
@@ -531,24 +530,28 @@ def _ensure_glyph_templates() -> None:
         if loaded_pil_fonts:
             for pch in CN_PROVINCES:
                 p_vars: List[np.ndarray] = []
-                for dp in (0, 1):
-                    g_prov = _render_tight_glyph(pch, pil_font=loaded_pil_fonts[0], out_size=(32, 48), dilate_px=dp)
-                    if g_prov is not None:
-                        p_vars.append(g_prov)
+                for pf in loaded_pil_fonts:
+                    for dp in (0, 1):
+                        g_prov = _render_tight_glyph(pch, pil_font=pf, out_size=(32, 48), dilate_px=dp)
+                        if g_prov is not None:
+                            p_vars.append(g_prov)
                 if p_vars:
                     _PROV_TEMPLATES[pch] = p_vars
 
 
 def _count_inner_holes(bw_glyph: np.ndarray) -> int:
     padded = cv2.copyMakeBorder(bw_glyph, 3, 3, 3, 3, cv2.BORDER_CONSTANT, value=0)
-    contours, hierarchy = cv2.findContours(padded, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
-    if hierarchy is None or len(contours) == 0:
+    bg = (padded == 0).astype(np.uint8)
+    num_bg, lbl_bg, stats_bg, _ = cv2.connectedComponentsWithStats(bg, connectivity=4)
+    if num_bg <= 2:
         return 0
+    # Label of the outer border background (`(0, 0)` is guaranteed background due to 3px zero border)
+    outer_lbl = int(lbl_bg[0, 0])
     holes = 0
-    h_arr = hierarchy[0]
-    for idx, cnt in enumerate(contours):
-        parent = h_arr[idx][3]
-        if parent >= 0 and cv2.contourArea(cnt) >= 14.0:
+    for lid in range(1, num_bg):
+        if lid == outer_lbl:
+            continue
+        if int(stats_bg[lid, cv2.CC_STAT_AREA]) >= 6:
             holes += 1
     return min(2, holes)
 
@@ -608,7 +611,10 @@ def _match_single_glyph(
         if enforce_holes and ch != "1":
             exp_holes = _GLYPH_HOLES.get(ch, 0)
             if exp_holes != obs_holes:
-                best_iou -= 0.14
+                if exp_holes == 2 and obs_holes == 1:
+                    best_iou -= 0.03
+                else:
+                    best_iou -= 0.14
         scored.append((best_iou, ch))
 
     # Structural feature disambiguation for classic license-plate lookalikes (`C`/`G`, `E`/`F`, `P`/`R`)

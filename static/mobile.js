@@ -216,15 +216,11 @@
       }
 
       if (savedRepeat === "0") {
-        // Migrate legacy muted state cleanly into Auto-Broadcast OFF while keeping 2-pass manual playback ready
-        state.continuousBroadcast = false;
         localStorage.setItem(STORAGE_KEYS.repeatCount, "2");
-        localStorage.setItem(STORAGE_KEYS.continuous, "0");
-      } else if (savedCont === "0" || savedCont === "1") {
-        state.continuousBroadcast = savedCont === "1";
-      } else {
-        state.continuousBroadcast = true;
       }
+      // Never auto-enable continuous looping speech on cold page load (prevents ghost background audio in hidden tabs/WebViews!)
+      state.continuousBroadcast = false;
+      localStorage.setItem(STORAGE_KEYS.continuous, "0");
 
       state.voiceUri = (localStorage.getItem(STORAGE_KEYS.voiceUri) || "").trim();
       const rawBackdropPref = localStorage.getItem(STORAGE_KEYS.showBackdrop);
@@ -571,13 +567,22 @@
     syncBroadcastControlUi();
   }
 
+  function isViewportAudibleAllowed() {
+    if (document.hidden) return false;
+    if (state.serverOffline) return false;
+    if (typeof window.innerWidth === "number" && (window.innerWidth < 48 || window.innerHeight < 48)) {
+      return false;
+    }
+    return true;
+  }
+
   function scheduleNextContinuousCycle() {
     clearContinuousTimer();
     if (!state.continuousBroadcast || state.repeatCount <= 0) return;
-    if (document.hidden) return;
+    if (!isViewportAudibleAllowed()) return;
     state.continuousTimer = setTimeout(() => {
       state.continuousTimer = null;
-      if (!state.continuousBroadcast || state.repeatCount <= 0 || document.hidden) {
+      if (!state.continuousBroadcast || state.repeatCount <= 0 || !isViewportAudibleAllowed()) {
         return;
       }
       if (state.latestVoiceText && !state.isSpeaking) {
@@ -2126,6 +2131,8 @@
       renderMobileAdSlot(data);
       renderFloorPlanSvg();
 
+      state.serverOffline = false;
+      els.liveDot.classList.remove("is-offline");
       const rec = data.recommendation;
       const voiceText = (rec && rec.voice_text) || "";
       state.latestVoiceText = voiceText;
@@ -2147,6 +2154,9 @@
       }
     } catch (err) {
       if (err && err.name === "AbortError") return;
+      state.serverOffline = true;
+      clearContinuousTimer();
+      stopBroadcast(false);
       els.liveDot.classList.add("is-offline");
     } finally {
       if (state.fetchAbortCtrl === ctrl) {
@@ -2709,6 +2719,7 @@
 
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
+        stopBroadcast(false);
         clearContinuousTimer();
       } else {
         requestWakeLockIfNeeded();
@@ -2716,6 +2727,12 @@
         scheduleNextContinuousCycle();
       }
     });
+
+    const cancelSpeechOnPageClose = () => {
+      stopBroadcast(true);
+    };
+    window.addEventListener("pagehide", cancelSpeechOnPageClose);
+    window.addEventListener("beforeunload", cancelSpeechOnPageClose);
 
     if ("speechSynthesis" in window) {
       populateVoiceSelectOptions();

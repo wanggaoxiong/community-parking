@@ -3433,19 +3433,20 @@
       }
     });
 
-    // Recover cleanly if phone screen slept or browser suspended speech queue
+    // Silence immediately when tab/panel hides or unloads (prevents ghost speech in closed/background WebViews!)
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden && state.speaking && "speechSynthesis" in window) {
-        if (!window.speechSynthesis.speaking && !window.speechSynthesis.pending) {
-          stopSpeaking();
-        }
+      if (document.hidden) {
+        stopSpeaking();
       }
     });
+    window.addEventListener("pagehide", () => stopSpeaking());
+    window.addEventListener("beforeunload", () => stopSpeaking());
 
     bindVoiceMapGestures();
 
-    // Autopilot Broadcast + Car-Mount Screen WakeLock + Zero-Knob 250m Arrival Geofence
-    state.autoBroadcast = localStorage.getItem(LS_AUTO_BCAST) === "1";
+    // Autopilot Broadcast + Car-Mount Screen WakeLock + Zero-Knob 250m Arrival Geofence (per-trip opt-in, never auto-on at boot!)
+    state.autoBroadcast = false;
+    localStorage.setItem(LS_AUTO_BCAST, "0");
     let geoWatchId = null;
     let arrivalTriggeredInTrip = false;
 

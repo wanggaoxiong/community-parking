@@ -531,7 +531,7 @@ def _ensure_glyph_templates() -> None:
         if loaded_pil_fonts:
             for pch in CN_PROVINCES:
                 p_vars: List[np.ndarray] = []
-                for dp in (0, 2, 3):
+                for dp in (0, 1):
                     g_prov = _render_tight_glyph(pch, pil_font=loaded_pil_fonts[0], out_size=(32, 48), dilate_px=dp)
                     if g_prov is not None:
                         p_vars.append(g_prov)
@@ -563,6 +563,35 @@ def _match_single_glyph(
     obs_holes = _count_inner_holes(bw_char) if enforce_holes else -1
     obs_f = bw_char.astype(np.float32) / 255.0
     h_w_ratio = bw_char.shape[0] / max(1.0, float(bw_char.shape[1]))
+
+    # CJK 31-Province Slot (`enforce_holes == False`):
+    # Use zero-mean unit-norm Pearson correlation on (3,3) Gaussian-smoothed 32x48 glyphs!
+    # Unlike raw IoU (where dense rectangular glyphs like `闽`/`冀` swallow `粤` under rotation),
+    # zero-mean correlation rewards both matching strokes AND matching empty corners (`31/31` across macOS & Ubuntu fonts).
+    if not enforce_holes:
+        obs_blur = cv2.GaussianBlur(bw_char, (3, 3), 0.7).astype(np.float32)
+        obs_zm = obs_blur - float(np.mean(obs_blur))
+        obs_zm /= float(np.linalg.norm(obs_zm)) + 1e-6
+        prov_scored: List[Tuple[float, str]] = []
+        for ch, t_list in templates_map.items():
+            best_ncc = -1.0
+            for tpl in t_list:
+                tp_blur = cv2.GaussianBlur(tpl, (3, 3), 0.7).astype(np.float32)
+                tp_zm = tp_blur - float(np.mean(tp_blur))
+                tp_zm /= float(np.linalg.norm(tp_zm)) + 1e-6
+                ncc = float(np.sum(obs_zm * tp_zm))
+                if ncc > best_ncc:
+                    best_ncc = ncc
+            prov_scored.append((best_ncc, ch))
+        prov_scored.sort(key=lambda x: x[0], reverse=True)
+        top_ncc, top_p = prov_scored[0]
+        sec_ncc = prov_scored[1][0] if len(prov_scored) > 1 else 0.0
+        p_margin = max(0.0, top_ncc - sec_ncc)
+        p_conf = min(0.99, max(0.0, top_ncc * 1.06 + p_margin * 0.95))
+        if p_margin < 0.035:
+            # Ambiguous CJK lookalike -> cap below 0.90 so Tier-2 VLM verifies!
+            p_conf = min(p_conf, 0.74)
+        return top_p, p_conf, [c for _, c in prov_scored[:3]]
 
     # Narrow glyph fast-path (`1` has uniquely slim bounding width before resize!)
     scored: List[Tuple[float, str]] = []

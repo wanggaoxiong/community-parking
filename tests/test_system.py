@@ -11849,6 +11849,10 @@ class CommunityParkingSystemTests(unittest.TestCase):
             self.assertNotIn('">+4h</button>', v_js)
             self.assertIn('openVoiceAdModal(adObj, "18791_today")', v_js)
             self.assertIn("openIndependentTenantModal", v_js)
+            self.assertIn('"pagehide"', v_js)
+            m_js = (root_dir / "static" / "mobile.js").read_text(encoding="utf-8")
+            self.assertIn('"pagehide"', m_js)
+            self.assertIn("isViewportAudibleAllowed", m_js)
         finally:
             reg.update_workspace("default", {"clear_patrol_token": True, "clear_access_token": True})
             config_manager.update({"voice_gateway": orig_vg, "vlm": orig_vlm})

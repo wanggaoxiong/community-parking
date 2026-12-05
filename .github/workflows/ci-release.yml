@@ -40,7 +40,7 @@ jobs:
       - name: Install Ubuntu runtime libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0 ffmpeg curl
+          sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0 ffmpeg curl fonts-wqy-zenhei
 
       - name: Install Python dependencies
         run: |

@@ -2540,6 +2540,39 @@ class VoiceGatewayService:
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
 
+        # Visitor / Courier Arrival Intent Intercept: prevent answering "业主欢迎回家，车位已满" when user says a guest/car is coming!
+        try:
+            from app.plate_recognizer import classify_voice_intent_hub
+
+            ih_chk = classify_voice_intent_hub(
+                raw_text=clean_q,
+                units=self.ctx.db.list_units(),
+                current_unit_id=str(brief.get("unit_id") or ""),
+                known_plates=self.ctx.visitor_passes._list_active_known_plates(),
+                ws_id=getattr(self.ctx, "workspace_id", "default"),
+                allow_llm=False,
+            )
+            if ih_chk.get("intent") in ("arrange_visitor", "arrange_courier"):
+                pl_hint = f"（识别车牌：{ih_chk['plate']}）" if ih_chk.get("plate") else ""
+                vis_ans = (
+                    f"已识别到您要安排外卖骑手寻楼码，请核对单元后一键生成。"
+                    if ih_chk["intent"] == "arrange_courier"
+                    else f"已识别到您有访客来访{pl_hint}，已为您弹出车牌核对卡，确认后即可生成通行码。"
+                )
+                rep_vi = int(repeat) if repeat is not None else 1
+                return {
+                    **brief,
+                    "engine": "visitor_intent_intercept",
+                    "intent": ih_chk["intent"],
+                    "visitor_intent": ih_chk,
+                    "question": clean_q,
+                    "answer": vis_ans,
+                    "speech_text": self.format_repeated_speech(vis_ans, rep_vi, voice_lang=eff_lang),
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                }
+        except Exception:
+            pass
+
         if not vg_cfg.get("llm_qa_enabled", True):
             det_ans = brief["single_text"]
             if matched_ad and eff_lang != "en-US":

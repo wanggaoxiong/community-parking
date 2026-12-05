@@ -58,48 +58,52 @@
       </div>
     </header>
 
-    <!-- Outlook 风格悬浮胶囊底导 + 右侧独立 Copilot 语音圆钮（桌面端为顶栏分段条 + 右侧语音管家钮） -->
-    <div class="vg-dock-bar" id="vgDockBar">
-      <nav class="vg-page-tabs" id="vgPageTabs" role="tablist" aria-label="功能分页">
-        <button type="button" class="vg-page-tab is-active" data-page="live" role="tab" aria-selected="true">
-          <svg class="vg-tab-ic" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M8 14.2s4.6-3.9 4.6-7.4a4.6 4.6 0 1 0-9.2 0c0 3.5 4.6 7.4 4.6 7.4Z"/>
-            <circle cx="8" cy="6.8" r="1.5"/>
-          </svg>
-          <span>寻位</span>
-        </button>
-        <button type="button" class="vg-page-tab vg-tab-today" data-page="today" role="tab" aria-selected="false">
+    <!-- 清爽经典三栏主导航（桌面顶栏分段胶囊 · 手机端沉底毛玻璃三栏） -->
+    <nav class="vg-page-tabs" id="vgPageTabs" role="tablist" aria-label="功能分页">
+      <button type="button" class="vg-page-tab is-active" data-page="live" role="tab" aria-selected="true">
+        <svg class="vg-tab-ic" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M8 14.2s4.6-3.9 4.6-7.4a4.6 4.6 0 1 0-9.2 0c0 3.5 4.6 7.4 4.6 7.4Z"/>
+          <circle cx="8" cy="6.8" r="1.5"/>
+        </svg>
+        <span>寻位</span>
+      </button>
+      <button type="button" class="vg-page-tab" data-page="ai" role="tab" aria-selected="false">
+        <svg class="vg-tab-ic" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 6.5v3M6.2 3.8v8.4M9.6 5.2v5.6M12.8 6.6v2.8"/>
+        </svg>
+        <span>语音</span>
+      </button>
+      <button type="button" class="vg-page-tab" data-page="visitor" role="tab" aria-selected="false">
+        <svg class="vg-tab-ic" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2.2" y="3.6" width="11.6" height="8.8" rx="1.8"/>
+          <path d="M5.4 7.2h5.2M5.4 9.6h3.2"/>
+        </svg>
+        <span>通行</span>
+      </button>
+    </nav>
+
+    <!-- 右下角可随时贴边隐藏/唤起的极简双键浮窗胶囊（☀️ 今日动态 + 🎙️ 询问管家） -->
+    <div class="vg-float-dock" id="vgFloatWidgetDock" role="region" aria-label="快捷悬浮控件">
+      <div class="vg-float-pill" id="vgFloatPillBody">
+        <button type="button" id="vgFloatTodayBtn" class="vg-float-item" title="查看今日提醒与快到期通行码" aria-label="今日动态">
           <span class="vg-tab-ic-wrap">
-            <svg class="vg-tab-ic" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
-              <circle cx="8" cy="8" r="2.9"/>
-              <path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M12.4 3.6l-1.2 1.2M4.8 11.2l-1.2 1.2"/>
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+              <circle cx="8" cy="8" r="2.8"/>
+              <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.7 3.7l1.1 1.1M11.2 11.2l1.1 1.1M12.3 3.7l-1.1 1.1M4.8 11.2l-1.1 1.1"/>
             </svg>
             <em id="vgTodayTabBadge" class="vg-today-badge hidden">0</em>
           </span>
-          <span>今天</span>
+          <span>今日</span>
         </button>
-        <button type="button" class="vg-page-tab" data-page="visitor" role="tab" aria-selected="false">
-          <svg class="vg-tab-ic" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="2.2" y="3.6" width="11.6" height="8.8" rx="1.8"/>
-            <path d="M5.4 7.2h5.2M5.4 9.6h3.2"/>
+        <button type="button" id="vgCopilotOrbBtn" class="vg-copilot-orb" title="语音查空位或一句话发通行码" aria-label="询问管家">
+          <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M3.6 7.4v3.2M7 4.8v8.4M10.6 6v6M14 7.6v2.8"/>
           </svg>
-          <span>通行</span>
+          <span>管家</span>
         </button>
-        <button type="button" class="vg-page-tab vg-tab-ai-desktop" data-page="ai" role="tab" aria-selected="false">
-          <svg class="vg-tab-ic" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M3 6.5v3M6.2 3.8v8.4M9.6 5.2v5.6M12.8 6.6v2.8"/>
-          </svg>
-          <span>语音页</span>
-        </button>
-      </nav>
-      <button type="button" id="vgCopilotOrbBtn" class="vg-copilot-orb" title="唤醒语音管家：询问空位/今日动态，或一句话安排来访通行码" aria-label="唤醒语音管家询问与安排">
-        <span class="vg-copilot-orb-ring" aria-hidden="true">
-          <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <path d="M4.2 8.2v3.6M7.9 5.2v9.6M11.8 6.6v6.8M15.6 8.4v3.2"/>
-          </svg>
-        </span>
-        <span class="vg-copilot-orb-lbl">询问管家</span>
-      </button>
+        <button type="button" id="vgFloatCollapseBtn" class="vg-float-hide-btn" title="贴边隐藏悬浮条" aria-label="贴边隐藏">›</button>
+      </div>
+      <button type="button" id="vgFloatExpandBtn" class="vg-float-edge-tab hidden" title="展开快捷悬浮条" aria-label="展开快捷控件">‹</button>
     </div>
 
     <!-- 租客专属模式提示条（仅通过 ?tenant= 授权链接打开时显现） -->
@@ -286,63 +290,6 @@
         </div>
       </section>
     </main>
-
-    <!-- ==================== 分页 1.5：Today · 今日与未来七天关注源（借鉴 Outlook Mobile Today） ==================== -->
-    <section id="vgPageToday" class="vg-page hidden" role="tabpanel" aria-label="今日与未来七天关注">
-      <div class="vg-today-shell">
-        <div class="vg-card vg-today-hero">
-          <div class="vg-today-hero-top">
-            <div class="vg-today-title-group">
-              <span class="vg-today-sun-ic" aria-hidden="true">
-                <svg viewBox="0 0 18 18" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-                  <circle cx="9" cy="9" r="3.4"/>
-                  <path d="M9 1.8v2M9 14.2v2M1.8 9h2M14.2 9h2M3.9 3.9l1.4 1.4M12.7 12.7l1.4 1.4M14.1 3.9l-1.4 1.4M5.3 12.7l-1.4 1.4"/>
-                </svg>
-              </span>
-              <div style="min-width:0;">
-                <h2 id="vgTodayRoleTitle">今日与近7天</h2>
-                <span id="vgTodayDateSub" class="vg-today-date-sub">加载中…</span>
-              </div>
-            </div>
-            <div class="vg-today-hero-tools">
-              <button type="button" id="vgTodayPrefsBtn" class="vg-today-icon-btn" title="自定义“今天”关注偏好" aria-label="自定义今天偏好">
-                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="5.5" cy="4.5" r="1.4" fill="var(--card)"/><circle cx="10.5" cy="8" r="1.4" fill="var(--card)"/></svg>
-                <span>自定义</span>
-              </button>
-              <div style="position:relative;">
-                <button type="button" id="vgTodaySortBtn" class="vg-today-icon-btn" title="切换优先级/最新排序或刷新简报" aria-label="排序与刷新">
-                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M2.5 4.5h11M4.5 8h7M6.5 11.5h3"/></svg>
-                </button>
-                <div id="vgTodaySortMenu" class="vg-today-popmenu hidden" role="menu">
-                  <div class="vg-popmenu-lbl">排序方式</div>
-                  <button type="button" class="vg-popmenu-item is-selected" data-today-sort="priority">✓ 优先级</button>
-                  <button type="button" class="vg-popmenu-item" data-today-sort="latest">最新动态</button>
-                  <div class="vg-popmenu-sep"></div>
-                  <button type="button" class="vg-popmenu-item" id="vgTodayForceRefreshBtn">↻ 刷新今日简报</button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="vg-today-lead-box">
-            <p id="vgTodayLeadText" class="vg-today-lead">正在为您梳理今日车位、物业通知与通行到期安排…</p>
-            <div class="vg-today-lead-foot">
-              <span id="vgTodayLeadSourceTag" class="vg-today-src-pill">实时台账核验</span>
-              <div style="display:inline-flex;align-items:center;gap:6px;">
-                <button type="button" id="vgSpeakTodayBtn" class="vg-today-mini-btn">🔊 播报简报</button>
-                <button type="button" class="vg-today-fb-btn" data-today-fb="up" title="简报有帮助" aria-label="有帮助">👍</button>
-                <button type="button" class="vg-today-fb-btn" data-today-fb="down" title="反馈改进" aria-label="需改进">👎</button>
-              </div>
-            </div>
-          </div>
-
-          <div id="vgTodayKpiRow" class="vg-today-kpi-grid"></div>
-        </div>
-
-        <div id="vgTodayTopicChips" class="vg-today-topics" role="tablist" aria-label="按主题筛选今日动态"></div>
-        <div id="vgTodayCardsList" class="vg-today-feed-list"></div>
-      </div>
-    </section>
 
     <!-- ==================== 分页 2：自有大模型语音助手 ==================== -->
     <section id="vgPageAi" class="vg-page hidden" role="tabpanel" aria-label="智能语音问答助手">
@@ -674,16 +621,14 @@
             </div>
           </details>
 
-          <!-- 模块 B：门岗极简核验（独立可折叠 · 单键拍照/选图 + 拨轮咔嗒验码 + 低频固定相机收折） -->
+          <!-- 模块 B：门岗极简核验（单键拍照/选图 + 4位拨轮锁死垂直轨道 + 低频固定相机收折） -->
           <details class="ios-group vg-fold-panel" style="margin-top:10px;" open>
             <summary style="display:flex;justify-content:space-between;align-items:center;">
               <span>门岗通行核验 &amp; 识牌放行</span>
-              <span style="font-size:11px;color:var(--green);font-weight:700;">内存识牌即焚</span>
             </summary>
             <div style="padding:0 12px 12px;">
               <div class="vg-code-lock-bar">
-                <span class="vg-code-lock-lbl">拨轮验码<em>竖滑4位即验</em></span>
-                <div id="vgGuardCodeWheels" class="vg-drum-stage" role="group" aria-label="4位通行码竖向滚动密码锁">
+                <div id="vgGuardCodeWheels" class="vg-drum-stage" role="group" aria-label="4位通行码滚轮锁">
                   <div class="vg-drum-lens" aria-hidden="true"></div>
                   <div class="vg-drum-col" data-wheel="0" aria-label="第1位"></div>
                   <div class="vg-drum-col" data-wheel="1" aria-label="第2位"></div>
@@ -1047,7 +992,32 @@
     </div>
   </div>
 
-  <!-- 首次/每时段自动弹出的精美「今日简报卡」（骑手免打扰豁免，22:00-07:00 静默） -->
+  <!-- 极简清爽「今日动态」浮窗抽屉（去重零废话，随时唤起/关闭） -->
+  <div id="vgPageToday" class="vg-ad-modal hidden" role="dialog" aria-modal="true" aria-labelledby="vgTodayRoleTitle">
+    <div id="vgTodayQuickBackdrop" class="vg-ad-backdrop"></div>
+    <div class="vg-ad-sheet vg-today-quick-sheet">
+      <div class="vg-today-hero-top">
+        <div class="vg-today-title-group">
+          <span class="vg-today-sun-ic" aria-hidden="true">☀️</span>
+          <div style="min-width:0;">
+            <h2 id="vgTodayRoleTitle">今日动态</h2>
+            <span id="vgTodayDateSub" class="vg-today-date-sub"></span>
+          </div>
+        </div>
+        <div class="vg-today-hero-tools">
+          <button type="button" id="vgSpeakTodayBtn" class="vg-today-icon-btn" title="语音播报" aria-label="语音播报">🔊</button>
+          <button type="button" id="vgTodayPrefsBtn" class="vg-today-icon-btn" title="偏好设置">设置</button>
+          <button type="button" id="vgCloseTodayQuickBtn" class="vg-ad-close" aria-label="关闭">✕</button>
+        </div>
+      </div>
+      <p id="vgTodayLeadText" class="vg-today-lead" style="margin:6px 0 8px;"></p>
+      <div id="vgTodayKpiRow" class="vg-today-kpi-grid" style="margin-bottom:8px;"></div>
+      <div id="vgTodayTopicChips" class="vg-today-topics" role="tablist" aria-label="筛选分类"></div>
+      <div id="vgTodayCardsList" class="vg-today-feed-list" style="margin-top:6px;"></div>
+    </div>
+  </div>
+
+  <!-- 首次有重要待办时的轻量提醒卡（骑手免打扰，夜间静默） -->
   <div id="vgTodayPopupModal" class="vg-ad-modal hidden" role="dialog" aria-modal="true" aria-labelledby="vgTodayPopupTitle">
     <div id="vgTodayPopupBackdrop" class="vg-ad-backdrop"></div>
     <div class="vg-ad-sheet vg-today-popup-sheet">
@@ -1055,76 +1025,66 @@
         <div style="display:flex;align-items:center;gap:8px;min-width:0;">
           <span class="vg-today-sun-ic" aria-hidden="true">☀️</span>
           <div style="min-width:0;">
-            <strong id="vgTodayPopupTitle" style="display:block;font-size:15.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">早上好 · 今日关注</strong>
-            <span id="vgTodayPopupDate" style="display:block;font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">今日与接下来 7 天重点一览</span>
+            <strong id="vgTodayPopupTitle" style="display:block;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">今日关注</strong>
+            <span id="vgTodayPopupDate" style="display:block;font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></span>
           </div>
         </div>
-        <button type="button" id="vgCloseTodayPopupBtn" class="vg-ad-close" aria-label="关闭简报弹卡">✕</button>
+        <button type="button" id="vgCloseTodayPopupBtn" class="vg-ad-close" aria-label="关闭">✕</button>
       </div>
-      <div class="vg-ad-body" style="gap:10px;">
+      <div class="vg-ad-body" style="gap:9px;">
         <p id="vgTodayPopupLead" class="vg-today-lead" style="margin:0;"></p>
-        <div id="vgTodayPopupKpis" class="vg-today-kpi-grid"></div>
         <div id="vgTodayPopupHighlights" class="vg-tl-list"></div>
-        <div style="display:flex;gap:8px;margin-top:2px;flex-wrap:wrap;">
-          <button type="button" id="vgPopupOpenFullTodayBtn" class="vg-btn vg-btn-primary vg-btn-cta" style="flex:1.3 1 150px;">查看完整「今天」</button>
-          <button type="button" id="vgPopupSpeakBtn" class="vg-btn vg-btn-soft vg-btn-cta" style="flex:0.8 1 100px;">🔊 听播报</button>
+        <div style="display:flex;gap:8px;margin-top:2px;">
+          <button type="button" id="vgPopupOpenFullTodayBtn" class="vg-btn vg-btn-primary vg-btn-cta" style="flex:1;">查看详情</button>
+          <button type="button" id="vgPopupSpeakBtn" class="vg-btn vg-btn-soft vg-btn-cta" style="flex:0.7;">🔊 播报</button>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- 自定义“今天”偏好设置抽屉（借鉴 Outlook 自定义 Today） -->
+  <!-- 今日偏好设置抽屉 -->
   <div id="vgTodayPrefsModal" class="vg-ad-modal hidden" role="dialog" aria-modal="true" aria-labelledby="vgTodayPrefsTitle">
     <div id="vgTodayPrefsBackdrop" class="vg-ad-backdrop"></div>
     <div class="vg-ad-sheet">
       <div class="vg-ad-sheet-head">
-        <div>
-          <span class="vg-ad-adv">偏好决定简报与排序重点 · 本机隐私存储</span>
-          <strong id="vgTodayPrefsTitle" style="display:block;font-size:15px;margin-top:2px;">自定义“今天”</strong>
-        </div>
+        <strong id="vgTodayPrefsTitle" style="font-size:15px;">关注偏好</strong>
         <button type="button" id="vgCloseTodayPrefsBtn" class="vg-ad-close" aria-label="关闭">✕</button>
       </div>
-      <div class="vg-ad-body" style="gap:10px;">
+      <div class="vg-ad-body" style="gap:9px;">
         <label class="vg-pref-check-row">
           <input type="checkbox" id="vgPrefFocusEvChk" />
-          <span>优先关注<strong>新能源充电车位</strong>动态</span>
+          <span>优先关注新能源充电车位</span>
         </label>
         <label class="vg-pref-check-row">
           <input type="checkbox" id="vgPrefHideOffersChk" />
-          <span>不在“今天”展示周边合作商户礼遇</span>
+          <span>隐藏周边合作商户礼遇</span>
         </label>
-        <div class="vg-field-box">
-          <label for="vgPrefCustomNoteInp">您特别关心的楼栋、时段或提醒备注（选填）</label>
-          <input id="vgPrefCustomNoteInp" type="text" class="vg-input vg-input-sm" maxlength="48" placeholder="如：晚8点后回家、重点关注访客码到期…" />
-        </div>
-        <button type="button" id="vgSaveTodayPrefsBtn" class="vg-btn vg-btn-primary vg-btn-cta">保存并刷新“今天”</button>
+        <input id="vgPrefCustomNoteInp" type="text" class="vg-input vg-input-sm" maxlength="48" placeholder="自定义关注备注（选填）" />
+        <button type="button" id="vgSaveTodayPrefsBtn" class="vg-btn vg-btn-primary vg-btn-cta">保存</button>
       </div>
     </div>
   </div>
 
-  <!-- Outlook 风格随处可唤起「询问与安排」语音 Copilot 半屏抽屉 -->
+  <!-- 极简清爽「语音管家」浮窗（AI意图识别 + 7位油车/8位新能源分格防呆车牌点改器） -->
   <div id="vgCopilotSheetModal" class="vg-ad-modal hidden" role="dialog" aria-modal="true" aria-labelledby="vgCopilotSheetTitle">
     <div id="vgCopilotSheetBackdrop" class="vg-ad-backdrop"></div>
     <div class="vg-ad-sheet vg-copilot-sheet">
-      <div class="vg-ad-sheet-head">
+      <div class="vg-ad-sheet-head" style="padding-bottom:2px;">
         <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-          <img src="/brand/sonic-carplay-wave.svg" alt="" width="28" height="28" style="border-radius:8px;flex-shrink:0;" />
-          <div style="min-width:0;">
-            <strong id="vgCopilotSheetTitle" style="display:block;font-size:16px;">今天有什么想法？</strong>
-            <span style="font-size:11.5px;color:var(--muted);">可语音查空位、听今日待办，或一句话安排来访通行码</span>
-          </div>
+          <img src="/brand/sonic-carplay-wave.svg" alt="" width="24" height="24" style="border-radius:7px;flex-shrink:0;" />
+          <strong id="vgCopilotSheetTitle" style="font-size:15px;">语音管家</strong>
         </div>
         <button type="button" id="vgCloseCopilotSheetBtn" class="vg-ad-close" aria-label="关闭语音管家">✕</button>
       </div>
-      <div class="vg-ad-body" style="gap:11px;">
+      <div class="vg-ad-body" style="gap:9px;">
         <div id="vgCopilotStarters" class="vg-copilot-starters"></div>
         <div id="vgCopilotStage" class="vg-copilot-stage hidden" aria-live="polite"></div>
         <div class="vg-copilot-bar">
-          <button type="button" id="vgCopilotArrangeShortcutBtn" class="vg-copilot-plus" title="快捷切换到一句话安排来访码" aria-label="快捷发码">＋</button>
-          <input id="vgCopilotInput" type="text" class="vg-copilot-inp" maxlength="140" placeholder="询问车位、今日关注，或说“今天鄂A88990来访”…" autocomplete="off" />
+          <button type="button" id="vgCopilotArrangeShortcutBtn" class="vg-copilot-plus" title="快捷打开发访客码纠偏卡" aria-label="快捷发码">＋</button>
+          <input id="vgCopilotInput" type="text" class="vg-copilot-inp" maxlength="140" placeholder="问空位，或直接说“下午鄂A88990过来”…" autocomplete="off" />
           <button type="button" id="vgCopilotSendBtn" class="vg-copilot-send hidden">发送</button>
-          <button type="button" id="vgCopilotVoiceBtn" class="vg-copilot-mic-orb" title="点击开始说话（说完停顿自动识别并执行）" aria-label="语音输入">
-            <svg viewBox="0 0 18 18" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <button type="button" id="vgCopilotVoiceBtn" class="vg-copilot-mic-orb" title="点击开始说话" aria-label="语音输入">
+            <svg viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
               <path d="M3.5 7.5v3M6.8 4.8v8.4M10.2 3.6v10.8M13.5 6.2v5.6"/>
             </svg>
           </button>

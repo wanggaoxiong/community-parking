@@ -1617,39 +1617,11 @@ def build_role_today_briefing(
             }
         )
 
-    # 3) Live Parking & EV Charger Card (`parking`, with Outlook-style Twin Metric Sub-cards!)
+    # 3) Keep Today concise: top summary & KPIs ALREADY show live parking, so omit duplicate `parking_live` card!
     facts_for_ai.append(
         f"回 {u_name} 当前全院净余 {yard_free} 位"
         + (f"，优先推荐 {prim_name}（余 {prim_free} 位，步行 {prim_walk} 米）" if prim_z else "，院内车位暂满")
         + (f"，空闲充电车位 {ev_free_cnt} 个" if ev_free_cnt > 0 else "")
-    )
-    cards.append(
-        {
-            "card_id": f"parking_live_{eff_uid}",
-            "topic": "parking",
-            "priority": 86 if (yard_free <= 3 or focus_ev) else 78,
-            "ts": now - 10,
-            "time_ago": "实时感知",
-            "badge": f"{u_name} · 回家寻位",
-            "tone": "emerald" if prim_free > 0 else "amber",
-            "title": (
-                f"推荐停 {prim_name} · 步行回单元门约 {prim_walk}m"
-                if prim_z
-                else f"{u_name} 周边监测车位已满，建议留意临停引导"
-            ),
-            "body": (
-                f"全院当前净余 {yard_free} 个空位"
-                + (f"（含 {ev_free_cnt} 个空闲新能源充电位）" if ev_free_cnt > 0 else "")
-                + "，上车前点播报即可免看屏伴航。"
-            ),
-            "source_label": "源 · 实时车位感知台账",
-            "timeline": [],
-            "metrics": [
-                {"label": f"{prim_name[:8]}净余", "value": str(prim_free), "unit": "位"},
-                {"label": "距单元门步行", "value": str(prim_walk) if prim_z else "--", "unit": "米" if prim_z else ""},
-            ],
-            "copilot_action": {"type": "speak_live_brief", "label": "语音播报回本单元最优空位"},
-        }
     )
 
     # 4) Curated Community Perks (`perks` — obeys Stage 1/2/3 switches & `hide_offers` user customization!)
@@ -1767,13 +1739,14 @@ def build_role_today_briefing(
         post_fn=post_fn,
     )
 
+    short_u = re.sub(r"[（(].*?[）)]", "", u_name).strip() or eff_uid
     starters = [
-        {"label": "播报今日关注重点", "action": "speak_today"},
-        {"label": f"回{u_name}停哪最近", "action": "ask", "query": f"现在回{u_name}停哪排最近？还有几个空位？"},
-        {"label": "一句话安排亲友来访码", "action": "arrange_pass", "sample": f"今天下午鄂A88990来{u_name}探亲"},
+        {"label": "今日提醒", "action": "speak_today"},
+        {"label": f"回{short_u}停哪", "action": "ask", "query": f"现在回{short_u}停哪排最近？"},
+        {"label": "安排访客来访", "action": "arrange_pass", "sample": f"今天下午鄂A88990来{short_u}探亲"},
     ]
     if role == "tenant":
-        starters[2] = {"label": "一句话生成外卖寻楼码", "action": "arrange_pass", "sample": f"发一个{u_name}的外卖闪送码"}
+        starters[2] = {"label": "发外卖寻楼码", "action": "arrange_pass", "sample": f"发一个{short_u}的外卖闪送码"}
 
     # Auto-popup policy: only during 07:00-21:59 when there is at least 1 priority item (notice / expiring pass / lease / full lot)
     should_suppress_popup = (time_window == "quiet") or (priority_attention_cnt == 0 and yard_free > 0)
@@ -3412,162 +3385,68 @@ class VisitorPassManager:
             for r in rows
         ]
 
+    def _list_active_known_plates(self, limit: int = 80) -> List[str]:
+        ws_id = self._ws_id()
+        now = time.time()
+        plates: List[str] = []
+        with self._lock, self.db._connect() as conn:
+            rows = conn.execute(
+                "SELECT plate_number FROM visitor_passes WHERE workspace_id = ? AND status != 'REVOKED' AND valid_until > ? AND plate_number != '' ORDER BY created_at DESC LIMIT ?",
+                (ws_id, now - 7 * 86400.0, limit),
+            ).fetchall()
+            for r in rows:
+                p = str(r["plate_number"] or "").strip().upper()
+                if p and p not in plates:
+                    plates.append(p)
+            t_rows = conn.execute(
+                "SELECT plates_json FROM tenant_delegations WHERE workspace_id = ? AND status = 'ACTIVE' AND valid_until > ? LIMIT 40",
+                (ws_id, now),
+            ).fetchall()
+            for tr in t_rows:
+                try:
+                    for tp in json.loads(tr["plates_json"] or "[]"):
+                        tpu = str(tp or "").strip().upper()
+                        if tpu and tpu not in plates:
+                            plates.append(tpu)
+                except Exception:
+                    pass
+        return plates
+
     def recognize_plate_ram(
         self,
         raw_image_bytes: bytes,
         telemetry_store: Optional[Any] = None,
         post_fn: Optional[Callable[..., Any]] = None,
+        vision_pipeline: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
-        Decode & downscale camera photo strictly in RAM (`<=640px` JPEG), recognize CN license plate
-        and optional parking violation hint via `ai_mesh`, and IMMEDIATELY destroy raw bytes (`0` disk writes).
+        2-Tier RAM-Only Plate Recognizer (`OpenCV >= 0.90` instant fast-path -> `VLM Crop Verification` fallback):
+        Zero disk writes; enforces 7-char oil vs 8-char NEV Poka-Yoke rules.
         """
-        t0 = time.perf_counter()
-        if not raw_image_bytes:
-            return {"ok": False, "error": "未收到图片数据"}
-        if len(raw_image_bytes) > MAX_PLATE_IMAGE_BYTES:
-            return {"ok": False, "error": "图片超过 4MB 内存安全上限"}
+        from app.plate_recognizer import recognize_plate_hybrid_ram
 
-        b64_jpeg = ""
-        try:
-            buf = np.frombuffer(raw_image_bytes, dtype=np.uint8)
-            img = cv2.imdecode(buf, cv2.IMREAD_COLOR)
-            if img is None or img.size == 0:
-                return {"ok": False, "error": "无法解码车牌照片，请重拍清晰画面"}
-            h, w = img.shape[:2]
-            max_edge = max(h, w)
-            if max_edge > 640:
-                scale = 640.0 / float(max_edge)
-                img = cv2.resize(img, (max(16, int(w * scale)), max(16, int(h * scale))), interpolation=cv2.INTER_AREA)
-            ok_enc, enc = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
-            if not ok_enc:
-                return {"ok": False, "error": "内存图像压缩失败"}
-            b64_jpeg = base64.b64encode(enc.tobytes()).decode("ascii")
-            del img, buf, enc
-        finally:
-            del raw_image_bytes
-
-        cfg = config_manager.get()
-        vlm_cfg = cfg.get("vlm") or {}
-        ws_id = self._ws_id()
-        if str(vlm_cfg.get("mode") or "hybrid") == "local_only":
-            return {
-                "ok": True,
-                "ocr_available": False,
-                "plate": "",
-                "violation_hint": "none",
-                "raw_images_written_to_disk": 0,
-                "message": "当前为纯本地模式，可直接输入或语音报车牌/4位码",
-            }
-
-        nodes = ai_mesh.resolve_candidate_nodes(vlm_cfg, role="vlm")
-        if not nodes:
-            return {
-                "ok": True,
-                "ocr_available": False,
-                "plate": "",
-                "violation_hint": "none",
-                "raw_images_written_to_disk": 0,
-                "message": "尚未配置云端视觉密钥，可直接输入或语音报车牌/4位码",
-            }
-
-        has_budget, fin_st = config_manager.has_finops_headroom("vlm", cost_cny=0.006, workspace_id=ws_id)
-        if not has_budget:
-            return {
-                "ok": False,
-                "ocr_available": False,
-                "error": f"今日 AI 视觉预算已达上限 (¥{fin_st['daily_budget_cny']:.2f})，请手输或语音报码",
-            }
-
-        messages = [
-            {
-                "role": "system",
-                "content": (
-                    "你是小区门岗与巡检车牌识别助手。请从照片中提取中国机动车号牌（7位蓝/黄牌或8位绿牌），"
-                    "并判断是否存在明显违停（一车占多格 multi_stall、停在消防通道/草坪/禁停区 no_parking_zone、正常 none）。"
-                    '仅输出一行严格JSON：{"plate":"鄂A88990","violation_hint":"none","spot_free_est":0}，看不清车牌则 plate 填 ""。'
-                ),
-            },
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": "识别图中车牌与停车状态，仅输出JSON："},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_jpeg}", "detail": "low"}},
-                ],
-            },
-        ]
-        del b64_jpeg
-
-        http_post = post_fn or requests.post
-        cooldown_s = float(vlm_cfg.get("cooldown_seconds") or 60.0)
-        last_err = "车牌识别暂不可用"
-
-        for node in nodes[:3]:
-            nid = node["_mesh_id"]
-            url, _api_style, pri_h, fb_h = VisionPipeline.resolve_vlm_request_target(node)
-            host = (urlparse(url).hostname or "").lower()
-            is_loopback = host in ("127.0.0.1", "localhost", "::1")
-            if not is_loopback and not (pri_h or fb_h):
-                continue
-            payload = {"model": node.get("model", "gpt-4o"), "temperature": 0.0, "max_tokens": 90, "messages": messages}
+        res = recognize_plate_hybrid_ram(
+            raw_image_bytes=raw_image_bytes,
+            vision_pipeline=vision_pipeline,
+            known_plates=self._list_active_known_plates(),
+            telemetry_store=telemetry_store,
+            ws_id=self._ws_id(),
+            opencv_threshold=0.90,
+            post_fn=post_fn,
+        )
+        if telemetry_store is not None and res.get("engine") == "vlm_verified":
             try:
-                resp = http_post(url, headers=pri_h, json=payload, timeout=(1.5, 5.5))
-                if resp.status_code == 401 and fb_h and fb_h != pri_h:
-                    resp = http_post(url, headers=fb_h, json=payload, timeout=(1.5, 5.5))
-                if resp.status_code in (429, 500, 502, 503, 504):
-                    ai_mesh.mark_node_failure(nid, f"HTTP {resp.status_code}", cooldown_sec=cooldown_s)
-                    last_err = f"HTTP {resp.status_code}"
-                    continue
-                if not (200 <= resp.status_code < 300):
-                    last_err = f"HTTP {resp.status_code}"
-                    continue
-
-                data = resp.json()
-                raw_txt = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
-                m_json = re.search(r"\{.*\}", raw_txt, re.DOTALL)
-                parsed = json.loads(m_json.group(0)) if m_json else {}
-                plate_out = normalize_cn_plate(str(parsed.get("plate") or ""))
-                vio_hint = str(parsed.get("violation_hint") or "none").strip().lower()
-                if vio_hint not in ("none", "multi_stall", "no_parking_zone"):
-                    vio_hint = "none"
-
-                ai_mesh.mark_node_success(nid, (time.perf_counter() - t0) * 1000.0)
-                if not is_loopback:
-                    config_manager.check_and_consume_finops_budget("vlm", cost_cny=0.006, workspace_id=ws_id)
-                if telemetry_store is not None:
-                    try:
-                        usage = data.get("usage") or {}
-                        telemetry_store.record_ai_cost(
-                            feature_key="visitor_plate_ocr",
-                            model_name=str(node.get("model") or "gpt-4o"),
-                            prompt_tokens=int(usage.get("prompt_tokens") or 280),
-                            cached_tokens=0,
-                            completion_tokens=int(usage.get("completion_tokens") or 24),
-                            provider="azure_foundry_vlm",
-                        )
-                    except Exception:
-                        pass
-
-                return {
-                    "ok": True,
-                    "ocr_available": True,
-                    "plate": plate_out,
-                    "violation_hint": vio_hint,
-                    "raw_images_written_to_disk": 0,
-                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-                }
-            except Exception as exc:
-                ai_mesh.mark_node_failure(nid, str(exc), cooldown_sec=cooldown_s)
-                last_err = str(exc)[:120]
-
-        return {
-            "ok": True,
-            "ocr_available": False,
-            "plate": "",
-            "violation_hint": "none",
-            "raw_images_written_to_disk": 0,
-            "message": f"云端识别繁忙（{last_err}），可直接手输或语音报码",
-        }
+                telemetry_store.record_ai_cost(
+                    feature_key="visitor_plate_ocr",
+                    model_name=str((config_manager.get().get("vlm") or {}).get("model") or "gpt-4o"),
+                    prompt_tokens=320,
+                    cached_tokens=0,
+                    completion_tokens=28,
+                    provider="azure_foundry_vlm",
+                )
+            except Exception:
+                pass
+        return res
 
 
 def _decode_json_body(handler: Any, max_bytes: int = 5 * 1024 * 1024) -> Dict[str, Any]:
@@ -4031,6 +3910,7 @@ def try_handle_visitor_and_inspection_http(
 
     if path not in (
         "/api/today/briefing",
+        "/api/voice/intent-hub",
         "/api/owner/verify",
         "/api/admin/owner-roster/parse-preview",
         "/api/admin/owner-roster/import",
@@ -4067,6 +3947,25 @@ def try_handle_visitor_and_inspection_http(
         return True
 
     tok = _extract_any_token(qs, handler.headers, body)
+
+    if path == "/api/voice/intent-hub":
+        from app.plate_recognizer import classify_voice_intent_hub
+
+        inv_ih = str(body.get("invite_token") or "").strip()
+        ten_ih = str(body.get("tenant_token") or "").strip()
+        if not inv_ih and not ten_ih:
+            if not (ctx.verify_viewer_token(tok) or ctx.verify_patrol_token(tok)):
+                handler._send_json({"ok": False, "error": "请先验证访问口令"}, 401)
+                return True
+        hub_res = classify_voice_intent_hub(
+            raw_text=str(body.get("text") or body.get("question") or ""),
+            units=ctx.db.list_units(),
+            current_unit_id=str(body.get("unit_id") or ""),
+            known_plates=vp_mgr._list_active_known_plates(),
+            ws_id=ws_id,
+        )
+        handler._send_json(hub_res)
+        return True
 
     if path == "/api/today/briefing":
         inv_tb = str(body.get("invite_token") or (qs.get("invite_token") or qs.get("visit") or [""])[0]).strip()
@@ -4487,7 +4386,9 @@ def try_handle_visitor_and_inspection_http(
             if body.get("camera_id")
             else _decode_b64_img_bytes(str(body.get("image_base64") or ""))
         )
-        ocr_res = vp_mgr.recognize_plate_ram(img_bytes, telemetry_store=ctx.telemetry)
+        ocr_res = vp_mgr.recognize_plate_ram(
+            img_bytes, telemetry_store=ctx.telemetry, vision_pipeline=getattr(ctx, "vision", None)
+        )
         del img_bytes
         if ocr_res.get("plate"):
             ocr_res["gate_preview"] = vp_mgr.verify_or_admit_gate(
@@ -4501,26 +4402,40 @@ def try_handle_visitor_and_inspection_http(
 
     if path == "/api/patrol/verify-visitor":
         snap_plate = str(body.get("bind_plate") or "").strip()
-        if not snap_plate and (body.get("image_base64") or body.get("camera_id")):
+        ocr_r: Optional[Dict[str, Any]] = None
+        img_b64_in = str(body.get("image_base64") or body.get("plate_image_b64") or "")
+        has_img_upload = bool(img_b64_in or body.get("camera_id"))
+        if not snap_plate and has_img_upload:
             img_b = (
                 _read_camera_frame_ram(ctx, str(body.get("camera_id") or ""))
                 if body.get("camera_id")
-                else _decode_b64_img_bytes(str(body.get("image_base64") or ""))
+                else _decode_b64_img_bytes(img_b64_in)
             )
             if not img_b and body.get("camera_id"):
                 handler._send_json({"ok": False, "error": "所选入口摄像头暂无实时抓拍画面，请改用手机拍照或输码核验"}, 400)
                 return True
-            ocr_r = vp_mgr.recognize_plate_ram(img_b, telemetry_store=ctx.telemetry)
+            ocr_r = vp_mgr.recognize_plate_ram(
+                img_b, telemetry_store=ctx.telemetry, vision_pipeline=getattr(ctx, "vision", None)
+            )
             del img_b
             snap_plate = str(ocr_r.get("plate") or "")
         q_in = str(body.get("query") or "").strip()
+        if has_img_upload and not q_in and not snap_plate:
+            err_msg = str((ocr_r or {}).get("error") or (ocr_r or {}).get("message") or "未看清画面中的车牌，请对准车牌正拍或直接拨轮验码")
+            handler._send_json({"ok": False, "matched": False, "ocr": ocr_r, "error": err_msg}, 200)
+            return True
         res_v = vp_mgr.verify_or_admit_gate(
             query=q_in or snap_plate,
             bind_plate=snap_plate if q_in else "",
             visitor_phone=str(body.get("visitor_phone") or ""),
-            confirm_admit=bool(body.get("confirm_admit", False)),
-            method=str(body.get("method") or ("plate_ocr" if body.get("image_base64") else "code")),
+            confirm_admit=bool(body.get("confirm_admit", body.get("auto_admit", False))),
+            method=str(body.get("method") or ("plate_ocr" if img_b64_in else "code")),
         )
+        if ocr_r is not None:
+            res_v["ocr"] = ocr_r
+            res_v["plate_ocr"] = ocr_r
+            if snap_plate and not res_v.get("extracted_plate"):
+                res_v["extracted_plate"] = snap_plate
         # Attach live yard free-spot summary so guard can verbally tell visitor where to park!
         if res_v.get("matched") and isinstance(res_v.get("pass"), dict):
             rec_u = ctx.recommender.recommend(unit_id=res_v["pass"]["unit_id"], acquire_lock=bool(res_v.get("admitted")))
@@ -4605,7 +4520,9 @@ def try_handle_visitor_and_inspection_http(
         ocr_used = False
         if not plate_in and body.get("image_base64"):
             img_v = _decode_b64_img_bytes(str(body.get("image_base64") or ""))
-            ocr_v = vp_mgr.recognize_plate_ram(img_v, telemetry_store=ctx.telemetry)
+            ocr_v = vp_mgr.recognize_plate_ram(
+                img_v, telemetry_store=ctx.telemetry, vision_pipeline=getattr(ctx, "vision", None)
+            )
             del img_v
             plate_in = str(ocr_v.get("plate") or "")
             ocr_used = True

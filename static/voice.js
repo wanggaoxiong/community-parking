@@ -961,7 +961,12 @@
   }
 
   function switchPage(page) {
-    const target = page === "today" || page === "ai" || page === "visitor" ? page : "live";
+    if (page === "today") {
+      el("vgPageToday")?.classList.remove("hidden");
+      if (typeof state.refreshTodayFn === "function") state.refreshTodayFn(false, false);
+      return;
+    }
+    const target = page === "ai" || page === "visitor" ? page : "live";
     state.activePage = target;
     document.querySelectorAll("#vgPageTabs .vg-page-tab").forEach((btn) => {
       const active = btn.getAttribute("data-page") === target;
@@ -969,13 +974,10 @@
       btn.setAttribute("aria-selected", active ? "true" : "false");
     });
     el("vgPageLive")?.classList.toggle("hidden", target !== "live");
-    el("vgPageToday")?.classList.toggle("hidden", target !== "today");
     el("vgPageAi")?.classList.toggle("hidden", target !== "ai");
     el("vgPageVisitor")?.classList.toggle("hidden", target !== "visitor");
     if (target === "live" && state.mapOverview) {
       renderVoiceMapSvg();
-    } else if (target === "today" && typeof state.refreshTodayFn === "function") {
-      state.refreshTodayFn(false, false);
     }
   }
 
@@ -2219,6 +2221,10 @@
       el("vgAnswerText").textContent = state.latestAnswer;
       renderAiMatchedAdCard(data.matched_ad || null);
 
+      if (data.visitor_intent && typeof state.openCopilotWithIntent === "function") {
+        state.openCopilotWithIntent(data.visitor_intent);
+      }
+
       const eng = data.engine || data.source || "";
       const srcLabel =
         eng === "custom_llm"
@@ -3022,18 +3028,20 @@
         `🔊 打开即播离单元门最近空车位（支持新能源寻桩、车载免唤醒伴航与业主 3 秒生成访客码）：`,
         shareU.toString(),
       ].join("\n");
-      if (isWeChatBrowser()) {
-        // Must copy synchronously inside tap gesture in WeChat WebView!
-        copyToClipboard(cardText, "已复制分享卡片！可直接粘贴发给邻居，或点右上角 ··· 转发");
-        return;
-      }
-      if (navigator.share && /iphone|ipad|ipod|android/i.test(navigator.userAgent || "")) {
+      if (!isWeChatBrowser() && navigator.share) {
         try {
           await navigator.share({ title: `${comm} · 实时寻位与来访通行`, text: cardText, url: shareU.toString() });
           return;
-        } catch (_e) {}
+        } catch (err) {
+          if (err && err.name === "AbortError") return;
+        }
       }
-      copyToClipboard(cardText, "已复制小区专属微信分享卡片，可直接粘贴转发给邻居或业主群");
+      copyToClipboard(
+        cardText,
+        isWeChatBrowser()
+          ? "已复制分享卡片！可点右上角 ··· 发送给朋友"
+          : "已复制小区专属分享卡片，可直接粘贴发送"
+      );
     });
 
     // PWA "Add to Home Screen" Native App Icon Installer & WeChat/iOS/Android Guide
@@ -4396,7 +4404,7 @@
         const img = new Image();
         img.onerror = reject;
         img.onload = () => {
-          const maxE = 640;
+          const maxE = 1440;
           let w = img.width;
           let h = img.height;
           if (Math.max(w, h) > maxE) {
@@ -5682,21 +5690,19 @@
         state.actorRole = "courier";
         topTabs?.classList.add("hidden");
         el("vgFreeBadge")?.classList.add("hidden");
+        el("vgFloatTodayBtn")?.classList.add("hidden");
       } else {
         state.actorRole = "visitor";
         if (topTabs) {
-          topTabs.classList.remove("hidden", "is-two-tabs");
-          topTabs.classList.add("is-three-tabs");
+          topTabs.classList.remove("hidden");
+          topTabs.classList.add("is-two-tabs");
           const aiTab = topTabs.querySelector('[data-page="ai"]');
           const liveTab = topTabs.querySelector('[data-page="live"]');
-          const todayTab = topTabs.querySelector('[data-page="today"]');
           const visTab = topTabs.querySelector('[data-page="visitor"]');
           aiTab?.classList.add("hidden");
           const liveSpan = liveTab?.querySelector("span:last-child");
-          const todaySpan = todayTab?.querySelector("span:last-child");
           const visSpan = visTab?.querySelector("span:last-child");
           if (liveSpan) liveSpan.textContent = "开车寻位";
-          if (todaySpan) todaySpan.textContent = "今日行程";
           if (visSpan) visSpan.textContent = "通行证";
         }
         if (activeGuestPass) {
@@ -6581,13 +6587,9 @@
       if (!lastTodayBrief) return;
       const d = lastTodayBrief;
       const ackSet = loadAckSet();
-      if (el("vgTodayRoleTitle")) el("vgTodayRoleTitle").textContent = d.role_label || "今日与近7天";
-      if (el("vgTodayDateSub")) el("vgTodayDateSub").textContent = `${d.date_label || ""} · 实时合成`;
+      if (el("vgTodayRoleTitle")) el("vgTodayRoleTitle").textContent = d.role_label || "今日动态";
+      if (el("vgTodayDateSub")) el("vgTodayDateSub").textContent = d.date_label || "";
       if (el("vgTodayLeadText")) el("vgTodayLeadText").textContent = d.summary_lead || "";
-      if (el("vgTodayLeadSourceTag")) {
-        el("vgTodayLeadSourceTag").textContent =
-          d.summary_source === "ai_verified" ? "✨ AI 提炼 · 数字已核验" : "🔒 台账精确直出";
-      }
       if (el("vgTodayKpiRow")) {
         el("vgTodayKpiRow").innerHTML = renderKpiCardsHtml(d.kpis);
       }
@@ -6596,6 +6598,7 @@
       if (topicsBox) {
         const validTopics = d.topics || [{ id: "all", label: "全部", count: (d.cards || []).length }];
         if (!validTopics.some((t) => t.id === activeTodayTopic)) activeTodayTopic = "all";
+        topicsBox.classList.toggle("hidden", validTopics.length <= 1);
         topicsBox.innerHTML = validTopics
           .map(
             (t) =>
@@ -6614,7 +6617,7 @@
         (c) => activeTodayTopic === "all" || c.topic === activeTodayTopic
       );
       if (!filteredCards.length) {
-        feedBox.innerHTML = `<div class="vg-today-feed-card"><p class="vg-today-card-body">当前分类暂无待办事项，祝您今日出行顺心。</p></div>`;
+        feedBox.innerHTML = `<div style="padding:10px 12px;border-radius:12px;background:var(--surface-sub);font-size:12.5px;color:var(--muted);text-align:center;">✓ 今日通行与授权均正常，暂无待办事项</div>`;
         return;
       }
 
@@ -6900,17 +6903,47 @@
       if (lastTodayBrief?.summary_lead) speakText(lastTodayBrief.summary_lead);
     });
 
-    // ==================== Detached Copilot Voice & Action Sheet ("询问 + 安排") ====================
+    // Collapsible Floating Widget Dock (`[ ☀️ 今日 | 🎙️ 管家 | › ]` <-> `‹`)
+    const LS_FLOAT_COLLAPSED = `cp_voice_${WS_KEY_PREFIX}float_collapsed_v1`;
+    const applyFloatDockCollapsed = (collapsed) => {
+      el("vgFloatWidgetDock")?.classList.toggle("is-collapsed", Boolean(collapsed));
+      el("vgFloatPillBody")?.classList.toggle("hidden", Boolean(collapsed));
+      el("vgFloatExpandBtn")?.classList.toggle("hidden", !collapsed);
+    };
+    applyFloatDockCollapsed(localStorage.getItem(LS_FLOAT_COLLAPSED) === "1");
+    el("vgFloatCollapseBtn")?.addEventListener("click", () => {
+      localStorage.setItem(LS_FLOAT_COLLAPSED, "1");
+      applyFloatDockCollapsed(true);
+    });
+    el("vgFloatExpandBtn")?.addEventListener("click", () => {
+      localStorage.setItem(LS_FLOAT_COLLAPSED, "0");
+      applyFloatDockCollapsed(false);
+    });
+
+    const closeTodayQuickModal = () => el("vgPageToday")?.classList.add("hidden");
+    el("vgFloatTodayBtn")?.addEventListener("click", () => {
+      el("vgPageToday")?.classList.remove("hidden");
+      fetchAndRenderTodayBriefing(false, false);
+    });
+    el("vgCloseTodayQuickBtn")?.addEventListener("click", closeTodayQuickModal);
+    el("vgTodayQuickBackdrop")?.addEventListener("click", closeTodayQuickModal);
+
+    // ==================== Minimalist Copilot Sheet + 7-Oil / 8-NEV Poka-Yoke Plate Slot Editor ====================
+    const ALL_CN_PROVS = "鄂粤沪京浙苏川豫鲁湘皖闽赣渝陕冀津辽吉黑贵桂晋蒙甘青琼云藏宁新".split("");
+    const ALL_PLATE_LTRS = "ABCDEFGHJKLMNPQRSTUVWXYZ".split(""); // Strictly excludes I and O
+    const ALL_PLATE_DIGS = "0123456789".split("");
+
     const closeCopilotSheet = () => el("vgCopilotSheetModal")?.classList.add("hidden");
     const renderCopilotStarters = () => {
       const box = el("vgCopilotStarters");
       if (!box) return;
+      const shortU = String(state.unitId || "8-1");
       const list = lastTodayBrief?.copilot_starters?.length
         ? lastTodayBrief.copilot_starters
         : [
-            { label: "播报今日关注重点", action: "speak_today" },
-            { label: "现在停哪排走回家最近", action: "ask", query: "现在回本单元停哪排最近？" },
-            { label: "一句话安排亲友来访码", action: "arrange_pass", sample: `今天下午鄂A88990来${state.unitId || "8-1"}探亲` },
+            { label: "今日提醒", action: "speak_today" },
+            { label: `回${shortU}停哪`, action: "ask", query: `现在回${shortU}停哪排最近？` },
+            { label: "安排访客来访", action: "arrange_pass", sample: `今天下午鄂A88990来${shortU}探亲` },
           ];
       box.innerHTML = list
         .map(
@@ -6925,12 +6958,12 @@
         if (!item) return;
         if (item.action === "speak_today") {
           const d = lastTodayBrief || (await fetchAndRenderTodayBriefing(false, true));
-          const txt = d?.summary_lead || "今日暂无紧急待办，车位与通行正常。";
+          const txt = d?.summary_lead || "今日车位与通行正常。";
           const stg = el("vgCopilotStage");
           if (stg) {
             stg.classList.remove("hidden");
             stg.innerHTML = `<p class="vg-copilot-ans-body" style="margin:0;">${escHtmlAd(txt)}</p>
-              <div style="display:flex;gap:8px;"><button type="button" class="vg-today-mini-btn" id="vgCpGoTodayBtn">打开「今天」详情 ›</button></div>`;
+              <div style="display:flex;gap:8px;"><button type="button" class="vg-today-mini-btn" id="vgCpGoTodayBtn">查看详情 ›</button></div>`;
             el("vgCpGoTodayBtn")?.addEventListener("click", () => {
               closeCopilotSheet();
               switchPage("today");
@@ -6950,13 +6983,17 @@
           el("vgWayfindingCard")?.classList.remove("hidden");
           if (lastWfData) speakText(lastWfData.summary_instruction || lastWfData.headline_turn);
         } else if (item.action === "arrange_pass") {
-          const inp = el("vgCopilotInput");
-          if (inp) {
-            inp.value = item.sample || "";
-            inp.focus();
-            el("vgCopilotSendBtn")?.classList.remove("hidden");
-          }
-          await runCopilotIntent(item.sample || "安排访客今天来访");
+          renderInteractivePlateEditor({
+            intent: "arrange_visitor",
+            unit_id: state.unitId || "8-1",
+            pass_kind: "short_visit",
+            duration_key: "today",
+            plate: "",
+            energy_type: "oil_7",
+            prov_candidates: ["鄂", "粤", "沪", "京", "浙", "苏"],
+            letter_candidates: ["A", "B", "C", "D"],
+            alt_plates: [],
+          });
         } else if (item.query) {
           if (el("vgCopilotInput")) el("vgCopilotInput").value = item.query;
           await runCopilotIntent(item.query);
@@ -6964,10 +7001,265 @@
       };
     };
 
+    const renderInteractivePlateEditor = (hubData) => {
+      const stg = el("vgCopilotStage");
+      if (!stg) return;
+      stg.classList.remove("hidden");
+
+      let pKind = hubData.pass_kind || "short_visit";
+      let durKey = hubData.duration_key || (pKind === "courier" ? "45m" : "today");
+      let targetU = activeTenantInfo ? activeTenantInfo.unit_id : hubData.unit_id || state.unitId || "8-1";
+      let energyMode = hubData.energy_type === "nev_8" || (hubData.plate && hubData.plate.length === 8) ? "nev_8" : "oil_7";
+      let slotCount = energyMode === "nev_8" ? 8 : 7;
+      let slots = new Array(8).fill("");
+      const initP = String(hubData.plate || "").trim().toUpperCase();
+      for (let i = 0; i < Math.min(8, initP.length); i++) slots[i] = initP[i];
+      if (!slots[0] && pKind !== "courier") slots[0] = (hubData.prov_candidates && hubData.prov_candidates[0]) || "鄂";
+      if (!slots[1] && pKind !== "courier") slots[1] = (hubData.letter_candidates && hubData.letter_candidates[0]) || "A";
+      let activeSlot = initP.length >= 2 ? Math.min(slotCount - 1, initP.length) : 2;
+      let pickerOpenForSlot = hubData.plate_uncertain ? 0 : -1;
+
+      const unitOpts = (state.units || []).length
+        ? state.units
+            .map((u) => {
+              const shortLbl = String(u.name || u.unit_id).replace(/[（(].*?[）)]/g, "").trim();
+              return `<option value="${escHtmlAd(u.unit_id)}" ${u.unit_id === targetU ? "selected" : ""}>${escHtmlAd(shortLbl)}</option>`;
+            })
+            .join("")
+        : `<option value="${escHtmlAd(targetU)}">${escHtmlAd(targetU)}</option>`;
+
+      const rerenderCard = () => {
+        slotCount = energyMode === "nev_8" ? 8 : 7;
+        if (activeSlot >= slotCount) activeSlot = slotCount - 1;
+        const isCourier = pKind === "courier";
+
+        let pickerHtml = "";
+        if (!isCourier && pickerOpenForSlot >= 0) {
+          if (pickerOpenForSlot === 0) {
+            const topProvs = new Set((hubData.prov_candidates || []).slice(0, 4));
+            const orderedProvs = [
+              ...(hubData.prov_candidates || []).filter((p) => ALL_CN_PROVS.includes(p)),
+              ...ALL_CN_PROVS.filter((p) => !(hubData.prov_candidates || []).includes(p)),
+            ];
+            pickerHtml = `<div class="vg-plate-picker-grid">${orderedProvs
+              .map(
+                (p) =>
+                  `<button type="button" class="vg-plate-key-btn ${topProvs.has(p) ? "is-top-cand" : ""}" data-pick-ch="${p}">${p}</button>`
+              )
+              .join("")}</div>`;
+          } else if (pickerOpenForSlot === 1) {
+            const topLtrs = new Set((hubData.letter_candidates || []).slice(0, 4));
+            pickerHtml = `<div class="vg-plate-picker-grid">${ALL_PLATE_LTRS.map(
+              (l) =>
+                `<button type="button" class="vg-plate-key-btn ${topLtrs.has(l) ? "is-top-cand" : ""}" data-pick-ch="${l}">${l}</button>`
+            ).join("")}</div>`;
+          } else {
+            const keys = [...ALL_PLATE_DIGS, ...ALL_PLATE_LTRS];
+            pickerHtml = `<div class="vg-plate-picker-grid">${keys
+              .map((k) => `<button type="button" class="vg-plate-key-btn" data-pick-ch="${k}">${k}</button>`)
+              .join("")}<button type="button" class="vg-plate-key-btn" data-pick-del="1">⌫</button></div>`;
+          }
+        }
+
+        const altChipsHtml =
+          !isCourier && Array.isArray(hubData.alt_plates) && hubData.alt_plates.length
+            ? `<div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+                <span style="font-size:11px;color:var(--muted);">同音备选：</span>
+                ${hubData.alt_plates
+                  .map(
+                    (ap) =>
+                      `<button type="button" class="vg-today-mini-btn" data-alt-plate="${escHtmlAd(ap)}">${escHtmlAd(ap)}</button>`
+                  )
+                  .join("")}
+              </div>`
+            : "";
+
+        let slotsHtml = "";
+        if (!isCourier) {
+          const cells = [];
+          for (let i = 0; i < slotCount; i++) {
+            if (i === 2) cells.push(`<span class="vg-plate-slot-dot">·</span>`);
+            const isFoc = pickerOpenForSlot === i;
+            const isNev8 = i === 7;
+            cells.push(
+              `<button type="button" class="vg-plate-slot-cell ${isFoc ? "is-focused" : ""} ${
+                isNev8 ? "is-nev-slot" : ""
+              }" data-slot-idx="${i}">${escHtmlAd(slots[i] || (isNev8 ? "绿" : "·"))}</button>`
+            );
+          }
+          slotsHtml = `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <span style="font-size:12px;font-weight:700;color:var(--text);">点格核对车牌（选填）</span>
+              <div class="vg-plate-energy-seg" role="group" aria-label="切换油车7位或新能源8位">
+                <button type="button" class="vg-plate-energy-btn ${energyMode === "oil_7" ? "is-active" : ""}" data-energy="oil_7">油车 7位</button>
+                <button type="button" class="vg-plate-energy-btn is-nev ${energyMode === "nev_8" ? "is-active" : ""}" data-energy="nev_8">新能源 8位</button>
+              </div>
+            </div>
+            <div class="vg-plate-slot-row">${cells.join("")}</div>
+            ${altChipsHtml}
+            ${pickerHtml}
+          `;
+        }
+
+        stg.innerHTML = `<div style="display:flex;flex-direction:column;gap:8px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+            <select id="vgCpUnitSel" class="vg-sub-select" ${activeTenantInfo ? "disabled" : ""}>${unitOpts}</select>
+            <select id="vgCpKindDurSel" class="vg-sub-select">
+              <option value="short_visit:today" ${pKind === "short_visit" && durKey !== "4h" ? "selected" : ""}>亲友探访 · 今日有效</option>
+              <option value="short_visit:4h" ${pKind === "short_visit" && durKey === "4h" ? "selected" : ""}>亲友临停 · 4小时</option>
+              <option value="overnight:24h" ${pKind === "overnight" ? "selected" : ""}>亲友过夜 · 24小时</option>
+              <option value="family_long:7d" ${pKind === "family_long" ? "selected" : ""}>家人探亲 · 7天</option>
+              <option value="courier:45m" ${pKind === "courier" ? "selected" : ""}>外卖骑手 · 45分钟</option>
+            </select>
+          </div>
+          ${slotsHtml}
+          <p id="vgCpPokaHint" style="margin:0;font-size:11.5px;color:var(--muted);display:none;"></p>
+          <button type="button" id="vgCpConfirmIssueBtn" class="vg-btn vg-btn-primary vg-btn-cta">生成通行码</button>
+        </div>`;
+
+        el("vgCpUnitSel")?.addEventListener("change", (e) => {
+          targetU = e.target.value;
+        });
+        el("vgCpKindDurSel")?.addEventListener("change", (e) => {
+          const [k, d] = String(e.target.value || "short_visit:today").split(":");
+          pKind = k;
+          durKey = d;
+          rerenderCard();
+        });
+        stg.querySelectorAll("[data-energy]").forEach((b) => {
+          b.addEventListener("click", () => {
+            energyMode = b.getAttribute("data-energy") || "oil_7";
+            pickerOpenForSlot = energyMode === "nev_8" && !slots[7] ? 7 : pickerOpenForSlot;
+            rerenderCard();
+          });
+        });
+        stg.querySelectorAll("[data-slot-idx]").forEach((b) => {
+          b.addEventListener("click", () => {
+            const idx = Number(b.getAttribute("data-slot-idx"));
+            activeSlot = idx;
+            pickerOpenForSlot = pickerOpenForSlot === idx ? -1 : idx;
+            rerenderCard();
+          });
+        });
+        stg.querySelectorAll("[data-alt-plate]").forEach((b) => {
+          b.addEventListener("click", () => {
+            const ap = String(b.getAttribute("data-alt-plate") || "").toUpperCase();
+            energyMode = ap.length === 8 ? "nev_8" : "oil_7";
+            slots = new Array(8).fill("");
+            for (let i = 0; i < Math.min(8, ap.length); i++) slots[i] = ap[i];
+            pickerOpenForSlot = -1;
+            rerenderCard();
+          });
+        });
+        stg.querySelectorAll("[data-pick-ch]").forEach((b) => {
+          b.addEventListener("click", () => {
+            const ch = b.getAttribute("data-pick-ch") || "";
+            slots[pickerOpenForSlot] = ch;
+            if (pickerOpenForSlot < slotCount - 1) {
+              pickerOpenForSlot += 1;
+            } else {
+              pickerOpenForSlot = -1;
+            }
+            rerenderCard();
+          });
+        });
+        stg.querySelector("[data-pick-del]")?.addEventListener("click", () => {
+          slots[pickerOpenForSlot] = "";
+          if (pickerOpenForSlot > 2) pickerOpenForSlot -= 1;
+          rerenderCard();
+        });
+
+        const doIssueFromCopilot = async () => {
+          const tailFilled = slots.slice(2, slotCount).filter(Boolean).join("");
+          let plFinal = "";
+          if (pKind !== "courier" && tailFilled.length > 0) {
+            const needTail = slotCount - 2;
+            if (tailFilled.length !== needTail) {
+              const hintEl = el("vgCpPokaHint");
+              if (hintEl) {
+                hintEl.style.display = "block";
+                hintEl.style.color = "#dc2626";
+                hintEl.textContent =
+                  energyMode === "nev_8"
+                    ? "新能源绿牌需填满 8 位（若为普通油车请点右上「油车 7位」，或清空尾号免绑牌生成）"
+                    : "国内油车蓝牌需填满 7 位（若为新能源请点「新能源 8位」，或清空尾号免绑牌生成）";
+              }
+              return;
+            }
+            plFinal = slots.slice(0, slotCount).join("");
+          }
+
+          const btnI = el("vgCpConfirmIssueBtn");
+          if (btnI) btnI.disabled = true;
+          const unitVerifyTok = getHostVerifyTokenForUnit(targetU);
+          const uCreate = applyWsParam(new URL("/api/visitor/create", window.location.origin));
+          const rC = await fetch(uCreate.toString(), {
+            method: "POST",
+            headers: authHeaders({
+              "Content-Type": "application/json",
+              ...(unitVerifyTok ? { "X-Host-Verify-Token": unitVerifyTok } : {}),
+            }),
+            body: JSON.stringify({
+              unit_id: targetU,
+              pass_kind: pKind,
+              duration_key: durKey,
+              plate_number: plFinal,
+              tenant_token: activeTenantToken || "",
+            }),
+          });
+          const dC = await rC.json();
+          if (rC.status === 401 && dC.owner_verify_required) {
+            if (btnI) btnI.disabled = false;
+            openOwnerVerifyModal(targetU, doIssueFromCopilot);
+            return;
+          }
+          if (!rC.ok || !dC.ok) {
+            if (btnI) btnI.disabled = false;
+            showToast(dC.error || "生成失败");
+            return;
+          }
+          saveMyPassLocal(dC.pass);
+          const shareU = buildInviteShareUrl(dC.pass.invite_token);
+          const comm = (el("vgTitle")?.textContent || "本小区").split("·")[0].trim();
+          const shareCardTxt = `【${comm} · 来访通行证】\n受访：${dC.pass.unit_name}（通行码 ${dC.pass.pass_code} · ${dC.pass.duration_label}）\n路线与绑牌：${shareU}`;
+
+          stg.innerHTML = `<div style="text-align:center;padding:4px 0;display:flex;flex-direction:column;gap:6px;">
+            <span style="font-size:12px;color:var(--green);font-weight:700;">✅ 通行码已生成${
+              dC.pass.plate_number ? " · 已绑 " + escHtmlAd(dC.pass.plate_number) : ""
+            }</span>
+            <div class="vg-vp-code-hero" style="margin:2px 0;">${escHtmlAd(dC.pass.pass_code)}</div>
+            <div style="display:flex;gap:8px;justify-content:center;">
+              <button type="button" id="vgCpNativeSharePassBtn" class="vg-btn vg-btn-primary vg-btn-sm">发送给访客</button>
+            </div>
+          </div>`;
+          el("vgCpNativeSharePassBtn")?.addEventListener("click", async () => {
+            if (!isWeChatBrowser() && navigator.share) {
+              try {
+                await navigator.share({ title: `${comm} · 来访通行证`, text: shareCardTxt, url: shareU });
+                return;
+              } catch (err) {
+                if (err && err.name === "AbortError") return;
+              }
+            }
+            copyToClipboard(shareCardTxt, "已复制通行证链接，可直接粘贴发送");
+          });
+          copyToClipboard(shareCardTxt, `已生成 ${dC.pass.pass_code}，可点「发送给访客」选择应用分享`);
+          speakText(`已生成通行码 ${String(dC.pass.pass_code).split("").join(" ")}`);
+          fetchAndRenderTodayBriefing(false, true);
+        };
+        el("vgCpConfirmIssueBtn")?.addEventListener("click", doIssueFromCopilot);
+      };
+      rerenderCard();
+    };
+
     const openCopilotSheet = () => {
       renderCopilotStarters();
       el("vgCopilotSheetModal")?.classList.remove("hidden");
       if (!lastTodayBrief) fetchAndRenderTodayBriefing(false, false);
+    };
+    state.openCopilotWithIntent = (intentObj) => {
+      openCopilotSheet();
+      renderInteractivePlateEditor(intentObj);
     };
 
     el("vgCopilotOrbBtn")?.addEventListener("click", openCopilotSheet);
@@ -6979,21 +7271,18 @@
       el("vgCopilotSendBtn")?.classList.toggle("hidden", !hasTxt);
     });
     el("vgCopilotArrangeShortcutBtn")?.addEventListener("click", () => {
-      const inp = el("vgCopilotInput");
-      if (!inp) return;
-      inp.value = `今天下午鄂A88990来${state.unitId || "8-1"}探亲`;
-      el("vgCopilotSendBtn")?.classList.remove("hidden");
-      inp.focus();
+      renderInteractivePlateEditor({
+        intent: "arrange_visitor",
+        unit_id: state.unitId || "8-1",
+        pass_kind: "short_visit",
+        duration_key: "today",
+        plate: "",
+        energy_type: "oil_7",
+        prov_candidates: ["鄂", "粤", "沪", "京", "浙", "苏"],
+        letter_candidates: ["A", "B", "C", "D"],
+        alt_plates: [],
+      });
     });
-
-    const isPassArrangementIntent = (txt) => {
-      const s = String(txt || "").trim();
-      if (!s || activeInviteToken) return false;
-      if (/(怎么|如何|多少|几个|到期的吗|还剩)/.test(s) && !/(安排|发个|发一个|生成|开个|预约)/.test(s)) return false;
-      return /(安排.*来访|发.*(?:通行码|访客码|外卖码|闪送码|寻楼码)|生成.*(?:码|通行证)|来\s*\d+\s*[栋幢号].*(?:探亲|做客|来访|搬家|过夜)|[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼][A-Z][A-Z0-9]{5,6})/.test(
-        s
-      );
-    };
 
     const runCopilotIntent = async (rawText) => {
       const q = String(rawText || "").trim();
@@ -7001,112 +7290,48 @@
       const stg = el("vgCopilotStage");
       if (!stg) return;
       stg.classList.remove("hidden");
-      stg.innerHTML = `<span style="font-size:12.5px;color:var(--muted);">⏳ 正在理解并处理…</span>`;
+      stg.innerHTML = `<span style="font-size:12.5px;color:var(--muted);">正在识别意图…</span>`;
 
-      // 1) Today / Pending Expirations Query
-      if (/(今日关注|今天关注|待办事项|今天有什么|哪些快到期|简报)/.test(q)) {
-        const d = await fetchAndRenderTodayBriefing(false, true);
-        const txt = d?.summary_lead || "今日车位与通行一切正常。";
-        stg.innerHTML = `<p class="vg-copilot-ans-body" style="margin:0;">${escHtmlAd(txt)}</p>
-          <div style="display:flex;gap:8px;"><button type="button" class="vg-today-mini-btn" id="vgCpOpenToday2">进入「今天」全览 ›</button></div>`;
-        el("vgCpOpenToday2")?.addEventListener("click", () => {
-          closeCopilotSheet();
-          switchPage("today");
-        });
-        speakText(txt);
-        return;
-      }
-
-      // 2) 1-Sentence Visitor / Courier Pass Arrangement ("安排 + 一键签发")
-      if (isPassArrangementIntent(q)) {
+      // Step 1: AI + Phonetic Intent Hub (`/api/voice/intent-hub`) — prevents off-topic parking replies when guests are coming!
+      if (!activeInviteToken) {
         try {
-          const uParse = applyWsParam(new URL("/api/visitor/parse-speech", window.location.origin));
-          const rP = await fetch(uParse.toString(), {
+          const uHub = applyWsParam(new URL("/api/voice/intent-hub", window.location.origin));
+          const rH = await fetch(uHub.toString(), {
             method: "POST",
             headers: authHeaders({ "Content-Type": "application/json" }),
-            body: JSON.stringify({ text: q }),
+            body: JSON.stringify({
+              text: q,
+              unit_id: state.unitId || "8-1",
+              tenant_token: activeTenantToken || "",
+            }),
           });
-          const dP = await rP.json();
-          const targetU = activeTenantInfo ? activeTenantInfo.unit_id : dP.unit_id || state.unitId || "8-1";
-          const pKind = dP.pass_kind || "short_visit";
-          const durKey = dP.duration_key || (pKind === "courier" ? "45m" : "today");
-          const plateInit = dP.plate_number || "";
-          const kindNames = {
-            short_visit: "亲友短时探访",
-            overnight: "亲友过夜临停",
-            family_long: "家人常住亲情卡",
-            courier: "外卖/闪送人行码",
-          };
-          stg.innerHTML = `<div style="display:flex;flex-direction:column;gap:8px;">
-            <strong style="font-size:13.5px;color:var(--accent);">✨ 已为您拟好通行安排（核对无误点下方即刻签发）：</strong>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;font-size:12.5px;">
-              <span class="vg-subtle-tag">受访：${escHtmlAd(targetU)}</span>
-              <span class="vg-subtle-tag">${escHtmlAd(kindNames[pKind] || "亲友探访")}</span>
-            </div>
-            ${
-              pKind !== "courier"
-                ? `<input id="vgCpDraftPlateInp" type="text" class="vg-input vg-input-sm" value="${escHtmlAd(
-                    plateInit
-                  )}" placeholder="来访车牌（选填，如 鄂A88990）" />`
-                : ""
-            }
-            <button type="button" id="vgCpConfirmIssueBtn" class="vg-btn vg-btn-primary vg-btn-cta">立即生成并复制通行码</button>
-          </div>`;
-
-          const doIssueFromCopilot = async () => {
-            const btnI = el("vgCpConfirmIssueBtn");
-            if (btnI) btnI.disabled = true;
-            const plFinal = el("vgCpDraftPlateInp")?.value?.trim() || "";
-            const unitVerifyTok = getHostVerifyTokenForUnit(targetU);
-            const uCreate = applyWsParam(new URL("/api/visitor/create", window.location.origin));
-            const rC = await fetch(uCreate.toString(), {
-              method: "POST",
-              headers: authHeaders({
-                "Content-Type": "application/json",
-                ...(unitVerifyTok ? { "X-Host-Verify-Token": unitVerifyTok } : {}),
-              }),
-              body: JSON.stringify({
-                unit_id: targetU,
-                pass_kind: pKind,
-                duration_key: durKey,
-                plate_number: plFinal,
-                tenant_token: activeTenantToken || "",
-              }),
-            });
-            const dC = await rC.json();
-            if (rC.status === 401 && dC.owner_verify_required) {
-              if (btnI) btnI.disabled = false;
-              openOwnerVerifyModal(targetU, doIssueFromCopilot);
+          if (rH.ok) {
+            const dH = await rH.json();
+            if (dH.ok && dH.intent === "today_brief") {
+              const dT = await fetchAndRenderTodayBriefing(false, true);
+              const txt = dT?.summary_lead || "今日车位与通行正常。";
+              stg.innerHTML = `<p class="vg-copilot-ans-body" style="margin:0;">${escHtmlAd(txt)}</p>
+                <div style="display:flex;gap:8px;"><button type="button" class="vg-today-mini-btn" id="vgCpOpenToday2">查看详情 ›</button></div>`;
+              el("vgCpOpenToday2")?.addEventListener("click", () => {
+                closeCopilotSheet();
+                switchPage("today");
+              });
+              speakText(txt);
               return;
             }
-            if (!rC.ok || !dC.ok) {
-              if (btnI) btnI.disabled = false;
-              showToast(dC.error || "签发失败");
+            if (dH.ok && (dH.intent === "arrange_visitor" || dH.intent === "arrange_courier")) {
+              renderInteractivePlateEditor(dH);
+              const spokenHint = dH.plate
+                ? `已识别访客车牌 ${dH.plate}，请核对分格后点击生成通行码`
+                : "已为您打开来访通行卡，可点选车牌或直接生成通行码";
+              speakText(spokenHint);
               return;
             }
-            saveMyPassLocal(dC.pass);
-            const shareU = buildInviteShareUrl(dC.pass.invite_token);
-            const comm = (el("vgTitle")?.textContent || "本小区").split("·")[0].trim();
-            copyToClipboard(
-              `【${comm} · 来访数字通行证】\n受访单元：${dC.pass.unit_name}（通行码 ${dC.pass.pass_code} · ${dC.pass.duration_label}）\n点开绑车牌或看步行路线：${shareU}`,
-              `已签发 ${dC.pass.pass_code} 并复制微信分享卡`
-            );
-            stg.innerHTML = `<div style="text-align:center;padding:4px 0;">
-              <span style="font-size:12px;color:var(--green);font-weight:700;">✅ 已签发并复制微信分享卡片</span>
-              <div class="vg-vp-code-hero" style="margin:4px 0;">${escHtmlAd(dC.pass.pass_code)}</div>
-              <span style="font-size:12px;color:var(--muted);">${escHtmlAd(dC.pass.unit_name)} · ${escHtmlAd(
-              dC.pass.duration_label
-            )}</span>
-            </div>`;
-            speakText(`已为您安排好 ${dC.pass.unit_name} 通行码 ${String(dC.pass.pass_code).split("").join(" ")}`);
-            fetchAndRenderTodayBriefing(false, true);
-          };
-          el("vgCpConfirmIssueBtn")?.addEventListener("click", doIssueFromCopilot);
-          return;
+          }
         } catch (_) {}
       }
 
-      // 3) Live Parking / EV / Partner Q&A via `/api/voice/ask`
+      // Step 2: Live Parking / EV / Partner Q&A via `/api/voice/ask`
       try {
         const askU = applyWsParam(new URL("/api/voice/ask", window.location.origin));
         const rA = await fetch(askU.toString(), {

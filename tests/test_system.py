@@ -11041,8 +11041,248 @@ class CommunityParkingSystemTests(unittest.TestCase):
             self.assertIn('id="vgTodayPopupModal"', v_html)
             self.assertIn('id="vgCopilotOrbBtn"', v_html)
             self.assertIn('id="vgCopilotSheetModal"', v_html)
-            self.assertIn("isPassArrangementIntent", v_js)
+            self.assertIn("renderInteractivePlateEditor", v_js)
             self.assertIn('id="pTodayCard"', p_html)
+        finally:
+            reg.update_workspace("default", {"clear_patrol_token": True, "clear_access_token": True})
+            config_manager.update({"voice_gateway": orig_vg, "vlm": orig_vlm})
+            auth_shield.reset_all()
+            for s in (mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
+    def test_prod_council_round14_opencv_vlm_plate_ocr_phonetic_intent_hub_poka_yoke_and_clean_dock(self):
+        """
+        Round-14 permanent regression suite:
+          1) Domestic 7-char oil vs 8-char NEV Poka-Yoke (`validate_plate_poka_yoke`):
+             - Sanitizes `I->1`, `O->0`, slot-2 `0->D`, rejects 6-char / 9-char invalid lengths.
+          2) Spoken phonetic lattice + AI intent hub (`/api/voice/intent-hub` & `/api/voice/ask`):
+             - `"今天下午呃额13Q7X9汇过来。"` -> `intent="arrange_visitor"`, `plate="鄂A13Q7X9"` (`nev_8`),
+               `alt_plates` includes 7-char oil `"鄂A3Q7X9"`, and NEVER answers off-topic `"欢迎回家"`.
+          3) 2-Tier OpenCV (`>=90%` fast path) + VLM crop verification (`<90%` fallback):
+             - Clear 7-char blue plate (`沪C13Q7X`) and rotated 8-char green NEV plate (`粤BD23568`) hit `engine="opencv_fast"` (`>=0.90`) with `0` VLM calls.
+             - Occluded/blurry image (`<0.90`) escalates to VLM crop verification (`engine="vlm_verified"`) and surfaces clear diagnostics via `/api/patrol/verify-visitor`.
+          4) Clean 3-tab nav (`寻位 | 语音 | 通行`) + collapsible `[ ☀️ 今日 | 🎙️ 管家 | › ]` dock + locked 4-wheel vertical drums + deduplicated Today cards.
+        """
+        import io
+        import requests
+        from PIL import Image, ImageDraw, ImageFont
+        from app.plate_recognizer import (
+            decode_spoken_plate_phonetics,
+            recognize_plate_hybrid_ram,
+            validate_plate_poka_yoke,
+            _ensure_glyph_templates,
+        )
+        from app.patrol_console import render_patrol_guard_html
+        from app.server import ParkingAppContext, config_manager, create_mobile_http_server
+        from app.voice_gateway import create_voice_http_server
+        from app.security_shield import auth_shield
+
+        # 1) Poka-Yoke validation (7-char oil vs 8-char NEV)
+        pk_fix = validate_plate_poka_yoke("鄂0I2O45")
+        self.assertTrue(pk_fix["valid"])
+        self.assertEqual(pk_fix["plate"], "鄂D12045")
+        self.assertEqual(pk_fix["energy_type"], "oil_7")
+        self.assertTrue(any("1" in f for f in pk_fix["fixes"]))
+
+        pk_nev = validate_plate_poka_yoke("鄂A13Q7X9")
+        self.assertTrue(pk_nev["valid"])
+        self.assertEqual(pk_nev["energy_type"], "nev_8")
+
+        pk_short = validate_plate_poka_yoke("鄂A1234")
+        self.assertFalse(pk_short["valid"])
+        self.assertIn("7", pk_short["hint"])
+
+        # 2) Phonetic syllable lattice on exact user ASR failure (`"今天下午呃额13Q7X9汇过来。"`)
+        ph = decode_spoken_plate_phonetics("今天下午呃额13Q7X9汇过来。", default_prov="鄂")
+        self.assertTrue(ph["found"])
+        self.assertEqual(ph["best_plate"], "鄂A13Q7X9")
+        self.assertEqual(ph["energy_type"], "nev_8")
+        self.assertIn("鄂A3Q7X9", ph["alt_plates"])
+
+        # 3) Tier-1 OpenCV (`>=0.90` fast path, 0 VLM calls) vs Tier-2 VLM crop verification (`<0.90`)
+        _ensure_glyph_templates()
+        cjk_font = None
+        for fp in (
+            "/System/Library/Fonts/STHeiti Medium.ttc",
+            "/System/Library/Fonts/PingFang.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        ):
+            if os.path.exists(fp):
+                cjk_font = ImageFont.truetype(fp, 52)
+                break
+        self.assertIsNotNone(cjk_font, "CJK font required for plate rendering test")
+
+        def _make_car_plate_jpeg(plate_text: str, bg_rgb: tuple, text_rgb: tuple, angle_deg: float = 0.0) -> bytes:
+            car = Image.new("RGB", (960, 640), (62, 68, 76))
+            plate_img = Image.new("RGBA", (360, 114), bg_rgb + (255,))
+            d = ImageDraw.Draw(plate_img)
+            d.rectangle([5, 5, 354, 108], outline=text_rgb + (210,), width=2)
+            x_cur = 18
+            for idx_c, ch_c in enumerate(plate_text):
+                d.text((x_cur, 24), ch_c, fill=text_rgb + (255,), font=cjk_font)
+                x_cur += 52 if idx_c == 0 else (46 if idx_c == 1 else (36 if len(plate_text) == 8 else 42))
+                if idx_c == 1:
+                    d.ellipse([x_cur - 10, 52, x_cur - 4, 58], fill=text_rgb + (255,))
+            if abs(angle_deg) > 0.1:
+                plate_img = plate_img.rotate(angle_deg, expand=True, resample=Image.BICUBIC)
+            car.paste(plate_img, (290, 310), plate_img)
+            buf = io.BytesIO()
+            car.save(buf, format="JPEG", quality=92)
+            return buf.getvalue()
+
+        class _FailIfCalledVision:
+            def __init__(self):
+                self.calls = 0
+
+            def _post_vlm_completions(self, *args, **kwargs):
+                self.calls += 1
+                raise AssertionError("OpenCV >=90% fast path must NOT call VLM!")
+
+        guard_vision = _FailIfCalledVision()
+        blue_res = recognize_plate_hybrid_ram(
+            _make_car_plate_jpeg("沪C13Q7X", (16, 68, 178), (246, 248, 252), 0.0),
+            vision_pipeline=guard_vision,
+            opencv_threshold=0.90,
+        )
+        self.assertEqual(blue_res["plate"], "沪C13Q7X")
+        self.assertEqual(blue_res["engine"], "opencv_fast")
+        self.assertEqual(blue_res["energy_type"], "oil_7")
+        self.assertGreaterEqual(blue_res["confidence"], 0.90)
+        self.assertEqual(guard_vision.calls, 0)
+
+        green_res = recognize_plate_hybrid_ram(
+            _make_car_plate_jpeg("粤BD23568", (38, 182, 92), (18, 22, 24), -4.0),
+            vision_pipeline=guard_vision,
+            opencv_threshold=0.90,
+        )
+        self.assertEqual(green_res["plate"], "粤BD23568")
+        self.assertEqual(green_res["engine"], "opencv_fast")
+        self.assertEqual(green_res["energy_type"], "nev_8")
+        self.assertGreaterEqual(green_res["confidence"], 0.90)
+        self.assertEqual(guard_vision.calls, 0)
+
+        # Blurry / blank image (`<0.90`) escalates to VLM crop verification
+        class _MockVlmFallback:
+            def __init__(self):
+                self.calls = 0
+
+            def _post_vlm_completions(self, vlm_cfg, prompt_text="", image_data_uri=None, **kwargs):
+                self.calls += 1
+                return '{"plate":"鄂AF19283","energy_type":"nev_8","violation_hint":"none"}', None, "http://mock"
+
+        blank_buf = io.BytesIO()
+        Image.new("RGB", (640, 480), (90, 95, 102)).save(blank_buf, format="JPEG")
+        orig_vg = dict(config_manager.get().get("voice_gateway") or {})
+        orig_vlm = dict(config_manager.get().get("vlm") or {})
+        config_manager.update({"vlm": {**orig_vlm, "mode": "hybrid", "api_key": "sk-mock"}})
+        vlm_fb = _MockVlmFallback()
+        fb_res = recognize_plate_hybrid_ram(blank_buf.getvalue(), vision_pipeline=vlm_fb, opencv_threshold=0.90)
+        self.assertEqual(fb_res["plate"], "鄂AF19283")
+        self.assertEqual(fb_res["engine"], "vlm_verified")
+        self.assertEqual(fb_res["energy_type"], "nev_8")
+        self.assertEqual(vlm_fb.calls, 1)
+
+        # 4) Live HTTP gates: `/api/voice/intent-hub`, `/api/voice/ask` anti-off-topic intercept,
+        #    deduplicated Today briefing (`0` `parking_live_` cards), and `/api/patrol/verify-visitor` OCR diagnostics
+        pat_tok = "r14-patrol-tok-8899"
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace("default", {"patrol_token": pat_tok, "clear_access_token": True})
+        auth_shield.reset_all()
+
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        mp = mob_srv.server_address[1]
+        vp = voice_srv.server_address[1]
+        for s in (mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+
+        try:
+            config_manager.update(
+                {
+                    "voice_gateway": {**orig_vg, "access_token": "", "llm_api_key": ""},
+                    "vlm": {**orig_vlm, "mode": "local_only", "api_key": ""},
+                }
+            )
+
+            # `/api/voice/intent-hub` decodes `"今天下午呃额13Q7X9汇过来。"` -> `arrange_visitor` + `鄂A13Q7X9`
+            ih = requests.post(
+                f"http://127.0.0.1:{vp}/api/voice/intent-hub",
+                json={"question": "今天下午呃额13Q7X9汇过来。"},
+                timeout=4,
+            ).json()
+            self.assertTrue(ih["ok"])
+            self.assertEqual(ih["intent"], "arrange_visitor")
+            self.assertEqual(ih["plate"], "鄂A13Q7X9")
+            self.assertEqual(ih["energy_type"], "nev_8")
+            self.assertIn("鄂A3Q7X9", ih["alt_plates"])
+
+            # `/api/voice/ask` with `"今天下午有访客过来"` NEVER replies `"欢迎回家"`!
+            ask_vis = requests.post(
+                f"http://127.0.0.1:{vp}/api/voice/ask",
+                json={"question": "今天下午有访客过来"},
+                timeout=4,
+            ).json()
+            self.assertTrue(ask_vis["ok"])
+            self.assertEqual(ask_vis["intent"], "arrange_visitor")
+            self.assertNotIn("欢迎回家", ask_vis["speech_text"])
+            self.assertIn("访客", ask_vis["speech_text"])
+
+            # `/api/today/briefing` no longer duplicates live parking counts inside Today cards
+            tb = requests.post(
+                f"http://127.0.0.1:{vp}/api/today/briefing",
+                json={"unit_id": "3-1", "use_ai_lead": False},
+                timeout=4,
+            ).json()
+            self.assertFalse(any(str(c.get("card_id", "")).startswith("parking_live") for c in tb["cards"]))
+
+            # `/api/patrol/verify-visitor` with live blue plate JPEG succeeds via `opencv_fast` and returns `extracted_plate`!
+            b64_blue = base64.b64encode(
+                _make_car_plate_jpeg("沪C13Q7X", (16, 68, 178), (246, 248, 252), 0.0)
+            ).decode("ascii")
+            pv_ok = requests.post(
+                f"http://127.0.0.1:{mp}/api/patrol/verify-visitor",
+                headers={"X-Workspace-Admin-Token": pat_tok},
+                json={"image_base64": f"data:image/jpeg;base64,{b64_blue}", "confirm_admit": True},
+                timeout=5,
+            ).json()
+            self.assertEqual(pv_ok["extracted_plate"], "沪C13Q7X")
+            self.assertEqual(pv_ok["plate_ocr"]["engine"], "opencv_fast")
+
+            # `/api/patrol/verify-visitor` with blank/non-plate image returns explicit OCR failure instead of `"请输入4位码"`!
+            b64_blank = base64.b64encode(blank_buf.getvalue()).decode("ascii")
+            pv_empty = requests.post(
+                f"http://127.0.0.1:{mp}/api/patrol/verify-visitor",
+                headers={"X-Workspace-Admin-Token": pat_tok},
+                json={"image_base64": f"data:image/jpeg;base64,{b64_blank}"},
+                timeout=5,
+            ).json()
+            self.assertFalse(pv_empty["ok"])
+            self.assertTrue("未看清" in pv_empty["error"] or "本地模式" in pv_empty["error"])
+            self.assertNotIn("请输入 4 位通行码", pv_empty["error"])
+
+            # 5) Clean 3-tab nav + collapsible floating dock + horizontal drum lock + patrol sticker removal
+            root_dir = Path(__file__).resolve().parents[1]
+            v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+            v_css = (root_dir / "static" / "voice.css").read_text(encoding="utf-8")
+            p_html = render_patrol_guard_html("万科锦程.邻里公益寻位")
+
+            # Main tab bar has 3 tabs (`map`, `voice`, `pass`), NOT `today`
+            self.assertNotIn('data-tab="today"', v_html)
+            self.assertIn('id="vgFloatWidgetDock"', v_html)
+            self.assertIn('id="vgFloatCollapseBtn"', v_html)
+            self.assertIn('id="vgFloatExpandBtn"', v_html)
+            # Horizontal jiggle lock on 4-wheel drums
+            self.assertIn("overflow-x: hidden;", v_css)
+            self.assertIn("touch-action: pan-y;", v_css)
+            self.assertIn("overflow-x:hidden;overflow-y:scroll", p_html)
+            # Patrol sticker bloat & `大图` button removed
+            self.assertNotIn('id="pFullMapLink"', p_html)
+            self.assertNotIn("竖滑4位业主锁屏口令", p_html)
+            self.assertNotIn("识牌即焚", p_html)
         finally:
             reg.update_workspace("default", {"clear_patrol_token": True, "clear_access_token": True})
             config_manager.update({"voice_gateway": orig_vg, "vlm": orig_vlm})

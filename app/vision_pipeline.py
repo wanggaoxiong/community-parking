@@ -4908,7 +4908,7 @@ class VisionPipeline:
                     active_headers = primary_headers
 
                 if resp.status_code == 400:
-                    err_txt = resp.text
+                    err_txt = getattr(resp, "text", "") or ""
                     if api_style == "responses" and "reasoning" in err_txt:
                         compat_payload = dict(payload)
                         compat_payload.pop("reasoning", None)
@@ -4924,12 +4924,14 @@ class VisionPipeline:
                         resp = _single_post(active_headers, compat_payload)
 
                 if resp.status_code in (429, 500, 502, 503, 504):
+                    err_snip = (getattr(resp, "text", "") or "")[:160].replace(chr(10), " ")
                     ai_mesh.mark_node_failure(nid, f"HTTP {resp.status_code}", cooldown_sec=cooldown_s)
-                    last_err = f"HTTP {resp.status_code}: {resp.text[:160].replace(chr(10), ' ')}"
+                    last_err = f"HTTP {resp.status_code}: {err_snip}"
                     continue
 
-                if not resp.ok:
-                    snippet = resp.text[:200].replace("\n", " ")
+                is_resp_ok = getattr(resp, "ok", 200 <= int(getattr(resp, "status_code", 0) or 0) < 300)
+                if not is_resp_ok:
+                    snippet = (getattr(resp, "text", "") or "")[:200].replace("\n", " ")
                     last_err = f"HTTP {resp.status_code}: {snippet}"
                     return None, last_err, url
 

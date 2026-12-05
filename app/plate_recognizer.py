@@ -472,6 +472,7 @@ def _render_tight_glyph(
     thickness: int = 2,
     out_size: Tuple[int, int] = (24, 44),
     dilate_px: int = 0,
+    keep_grayscale: bool = False,
 ) -> Optional[np.ndarray]:
     if pil_font is not None:
         canvas = Image.new("L", (96, 96), 0)
@@ -483,11 +484,13 @@ def _render_tight_glyph(
         cv2.putText(arr, text, (14, 72), cv_font or cv2.FONT_HERSHEY_SIMPLEX, 2.0, 255, thickness, cv2.LINE_AA)
     if dilate_px > 0:
         arr = cv2.dilate(arr, np.ones((dilate_px + 1, dilate_px + 1), dtype=np.uint8), iterations=1)
-    ys, xs = np.where(arr > 90)
+    ys, xs = np.where(arr > (60 if keep_grayscale else 90))
     if len(xs) < 8:
         return None
     crop = arr[max(0, int(ys.min()) - 1) : int(ys.max()) + 2, max(0, int(xs.min()) - 1) : int(xs.max()) + 2]
     norm = cv2.resize(crop, out_size, interpolation=cv2.INTER_AREA)
+    if keep_grayscale:
+        return norm
     _, bw = cv2.threshold(norm, 105, 255, cv2.THRESH_BINARY)
     return bw
 
@@ -532,7 +535,9 @@ def _ensure_glyph_templates() -> None:
                 p_vars: List[np.ndarray] = []
                 for pf in loaded_pil_fonts:
                     for dp in (0, 1):
-                        g_prov = _render_tight_glyph(pch, pil_font=pf, out_size=(32, 48), dilate_px=dp)
+                        g_prov = _render_tight_glyph(
+                            pch, pil_font=pf, out_size=(32, 48), dilate_px=dp, keep_grayscale=True
+                        )
                         if g_prov is not None:
                             p_vars.append(g_prov)
                 if p_vars:
@@ -569,15 +574,16 @@ def _match_single_glyph(
 
     # CJK 31-Province Slot (`enforce_holes == False`):
     # Use ±2px shift-invariant zero-mean Pearson correlation (`cv2.matchTemplate(..., TM_CCOEFF_NORMED)`)
-    # on (3,3) Gaussian-smoothed 32x48 glyphs so ±4° rotation bounding-box jitter & font differences stay 31/31!
+    # on anti-aliased (5,5) Gaussian-smoothed 32x48 grayscale glyphs (preserves thin internal CJK strokes!).
     if not enforce_holes:
-        obs_blur = cv2.GaussianBlur(bw_char, (3, 3), 0.7).astype(np.float32)
-        obs_pad = cv2.copyMakeBorder(obs_blur, 2, 2, 2, 2, cv2.BORDER_CONSTANT, value=0.0)
+        obs_blur = cv2.GaussianBlur(bw_char, (5, 5), 1.1).astype(np.float32)
+        bg_val = float(np.percentile(obs_blur, 10))
+        obs_pad = cv2.copyMakeBorder(obs_blur, 2, 2, 2, 2, cv2.BORDER_CONSTANT, value=bg_val)
         prov_scored: List[Tuple[float, str]] = []
         for ch, t_list in templates_map.items():
             best_ncc = -1.0
             for tpl in t_list:
-                tp_blur = cv2.GaussianBlur(tpl, (3, 3), 0.7).astype(np.float32)
+                tp_blur = cv2.GaussianBlur(tpl, (5, 5), 1.1).astype(np.float32)
                 ncc = float(cv2.matchTemplate(obs_pad, tp_blur, cv2.TM_CCOEFF_NORMED).max())
                 if ncc > best_ncc:
                     best_ncc = ncc
@@ -586,8 +592,8 @@ def _match_single_glyph(
         top_ncc, top_p = prov_scored[0]
         sec_ncc = prov_scored[1][0] if len(prov_scored) > 1 else 0.0
         p_margin = max(0.0, top_ncc - sec_ncc)
-        p_conf = min(0.99, max(0.0, top_ncc * 1.18 + p_margin * 1.15))
-        if top_ncc < 0.52 or p_margin < 0.012:
+        p_conf = min(0.99, max(0.0, top_ncc * 1.06 + p_margin * 0.90))
+        if top_ncc < 0.55 or p_margin < 0.03:
             p_conf = min(p_conf, 0.74)
         return top_p, p_conf, [c for _, c in prov_scored[:3]]
 
@@ -854,10 +860,25 @@ def _read_rectified_plate_opencv(
     if len(boxes) != expected_len:
         return "", 0.0, "nev_8" if expected_len == 8 else "oil_7"
 
+    # Recover thin 2~3px horizontal stroke overhangs on CJK slot 0 (`粤`, `京`, `宁`, `晋`, `豫`) clipped by `col_counts >= 4`!
+    b0_x, b0_y, b0_w, b0_h = boxes[0]
+    scan_x0 = max(13, b0_x - 8)
+    scan_x1 = min(boxes[1][0] - 2, b0_x + b0_w + 8)
+    if scan_x1 > scan_x0:
+        ys_p0, xs_p0 = np.where(bw[y_top:y_bot, scan_x0:scan_x1] > 0)
+        if len(xs_p0) >= 12:
+            boxes[0] = (
+                scan_x0 + int(xs_p0.min()),
+                y_top + int(ys_p0.min()),
+                int(xs_p0.max()) - int(xs_p0.min()) + 1,
+                int(ys_p0.max()) - int(ys_p0.min()) + 1,
+            )
+
     actual_len = expected_len
     energy_type = "nev_8" if actual_len == 8 else "oil_7"
     letter_templates = {k: v for k, v in _ALNUM_TEMPLATES.items() if k in VALID_PLATE_LETTERS}
 
+    fg_gray = eq if plate_color == "blue_7" else (255 - eq)
     chars_out: List[str] = []
     confs: List[float] = []
     for idx, (x, y, w, h) in enumerate(boxes):
@@ -869,9 +890,9 @@ def _read_rectified_plate_opencv(
             continue
         if idx == 0:
             if _PROV_TEMPLATES:
-                norm_p = cv2.resize(raw_crop, (32, 48), interpolation=cv2.INTER_AREA)
-                _, norm_p_bw = cv2.threshold(norm_p, 105, 255, cv2.THRESH_BINARY)
-                pch, pconf, _ = _match_single_glyph(norm_p_bw, _PROV_TEMPLATES, enforce_holes=False)
+                gray_crop0 = fg_gray[y : y + h, x : x + w]
+                norm_p = cv2.resize(gray_crop0, (32, 48), interpolation=cv2.INTER_AREA)
+                pch, pconf, _ = _match_single_glyph(norm_p, _PROV_TEMPLATES, enforce_holes=False)
                 chars_out.append(pch or "鄂")
                 confs.append(pconf)
             else:

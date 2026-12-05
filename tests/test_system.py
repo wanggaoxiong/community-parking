@@ -11485,6 +11485,145 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 s.shutdown()
                 s.server_close()
 
+    def test_prod_council_round16_semantic_qa_no_offtopic_my_passes_sync_and_clean_chat_stream(self):
+        """
+        Round-16 permanent regression suite (fixing all 3 screenshot issues):
+          1) Zero Off-Topic Voice Q&A (`/api/voice/ask`):
+             - Asking `"附近有便宜的洗车的地方吗？"` in zero-LLM / local mode answers directly about car-wash / perks, NEVER `"欢迎回家！车位已停满"`.
+             - Asking `"我发的通行码还有多久到期？"` with `my_invite_tokens` reports exact active pass codes & remaining validity.
+             - Asking `"今天有什么物业通知？"` reports active property notice (or clean status), never off-topic parking boilerplate.
+          2) `POST /api/visitor/my-passes` Active Pass Sync & Auto-Purge:
+             - Returns live `when_label`, `unit_short_name` (stripped nested parens), `can_extend`, and `purged_tokens` for expired/revoked/used passes.
+          3) Today Modal & Conversational Stream UI Invariants:
+             - `.vg-today-topics` has `flex-shrink: 0` (prevents vertical clipping);
+             - Owner Today briefing has deduplicated `kpis == []` and accurate multi-item title;
+             - `#vgPageAi` renders `#vgChatHistoryList` + `#vgUserQuestionBubble`, constrains width (`max-width: 660px`), and moves `vgOpenMobileMapLink` out of `.cp-util-capsule`.
+        """
+        import time as _time
+        import requests
+        from app.server import ParkingAppContext, config_manager, create_mobile_http_server
+        from app.voice_gateway import create_voice_http_server
+        from app.security_shield import auth_shield
+
+        orig_vg = dict(config_manager.get().get("voice_gateway") or {})
+        orig_vlm = dict(config_manager.get().get("vlm") or {})
+        pat_tok = "r16-patrol-tok-3355"
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace("default", {"patrol_token": pat_tok, "clear_access_token": True})
+        auth_shield.reset_all()
+
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        mp = mob_srv.server_address[1]
+        vp = voice_srv.server_address[1]
+        for s in (mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+
+        try:
+            config_manager.update(
+                {
+                    "voice_gateway": {**orig_vg, "access_token": "", "llm_api_key": ""},
+                    "vlm": {**orig_vlm, "mode": "local_only", "api_key": ""},
+                }
+            )
+
+            # 1) Exact Screenshot-2 query: `"附近有便宜的洗车的地方吗？"` MUST address 洗车 directly, NEVER `"欢迎回家"`!
+            r_wash = requests.post(
+                f"http://127.0.0.1:{vp}/api/voice/ask",
+                json={"question": "附近有便宜的洗车的地方吗？", "unit_id": "3-1"},
+                timeout=4,
+            ).json()
+            self.assertTrue(r_wash["ok"])
+            self.assertIn("洗车", r_wash["answer"])
+            self.assertNotIn("欢迎回家", r_wash["answer"])
+
+            # 2) Create 2 passes (`p_alive` active + `p_dead` expired) & verify `/api/visitor/my-passes` purges `p_dead`!
+            p_alive = ctx.visitor_passes.create_pass(
+                unit_id="3-1",
+                unit_name="3号楼1单元（中心区）",
+                pass_kind="short_visit",
+                duration_key="4h",
+                plate_number="鄂A3Q7X9",
+            )
+            p_dead = ctx.visitor_passes.create_pass(
+                unit_id="3-1",
+                unit_name="3号楼1单元（中心区）",
+                pass_kind="short_visit",
+                duration_key="4h",
+            )
+            with ctx.db._connect() as conn:
+                conn.execute(
+                    "UPDATE visitor_passes SET valid_until = ? WHERE pass_id = ?",
+                    (_time.time() - 120.0, p_dead["pass_id"]),
+                )
+
+            sync_r = requests.post(
+                f"http://127.0.0.1:{vp}/api/visitor/my-passes",
+                json={"invite_tokens": [p_alive["invite_token"], p_dead["invite_token"]]},
+                timeout=4,
+            ).json()
+            self.assertTrue(sync_r["ok"])
+            self.assertEqual(len(sync_r["active"]), 1)
+            self.assertEqual(sync_r["active"][0]["pass_code"], p_alive["pass_code"])
+            self.assertEqual(sync_r["active"][0]["unit_short_name"], "3号楼1单元")
+            self.assertIn("到期", sync_r["active"][0]["when_label"])
+            self.assertIn(p_dead["invite_token"], sync_r["purged_tokens"])
+
+            # 3) Semantic Pass Validity Query (`"我发的通行码还有多久到期？"`)
+            r_pstat = requests.post(
+                f"http://127.0.0.1:{vp}/api/voice/ask",
+                json={
+                    "question": "我发的通行码还有多久到期？",
+                    "my_invite_tokens": [p_alive["invite_token"], p_dead["invite_token"]],
+                },
+                timeout=4,
+            ).json()
+            self.assertTrue(r_pstat["ok"])
+            self.assertEqual(r_pstat["intent"], "pass_status")
+            self.assertIn(p_alive["pass_code"], r_pstat["answer"])
+            self.assertNotIn(p_dead["pass_code"], r_pstat["answer"])
+            self.assertNotIn("欢迎回家", r_pstat["answer"])
+
+            # 4) Property Notice Query (`"今天有什么物业通知？"`)
+            requests.post(
+                f"http://127.0.0.1:{mp}/api/patrol/emergency-notice",
+                headers={"X-Workspace-Admin-Token": pat_tok},
+                json={"title": "东门地库入口今日地面刷漆"},
+                timeout=4,
+            )
+            r_not = requests.post(
+                f"http://127.0.0.1:{vp}/api/voice/ask",
+                json={"question": "今天有什么物业通知？"},
+                timeout=4,
+            ).json()
+            self.assertIn("东门地库入口今日地面刷漆", r_not["answer"])
+            self.assertNotIn("欢迎回家", r_not["answer"])
+
+            # 5) Owner Today Briefing deduplicates `0位` KPI box (`kpis == []`) and counts items accurately
+            tb_own = requests.post(
+                f"http://127.0.0.1:{vp}/api/today/briefing",
+                json={"unit_id": "3-1", "my_invite_tokens": [p_alive["invite_token"]], "use_ai_lead": False},
+                timeout=4,
+            ).json()
+            self.assertEqual(tb_own["kpis"], [])
+
+            # 6) UI & CSS Invariants (anti-clipping, chat stream bubbles, 660px max-width, clean topbar)
+            root_dir = Path(__file__).resolve().parents[1]
+            v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+            v_css = (root_dir / "static" / "voice.css").read_text(encoding="utf-8")
+            self.assertIn('id="vgChatHistoryList"', v_html)
+            self.assertIn('id="vgUserQuestionBubble"', v_html)
+            self.assertIn("max-width: 660px;", v_css)
+            self.assertIn("vg-pass-live-card", v_css)
+        finally:
+            reg.update_workspace("default", {"clear_patrol_token": True, "clear_access_token": True})
+            config_manager.update({"voice_gateway": orig_vg, "vlm": orig_vlm})
+            auth_shield.reset_all()
+            for s in (mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

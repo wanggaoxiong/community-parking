@@ -976,8 +976,13 @@
     el("vgPageLive")?.classList.toggle("hidden", target !== "live");
     el("vgPageAi")?.classList.toggle("hidden", target !== "ai");
     el("vgPageVisitor")?.classList.toggle("hidden", target !== "visitor");
+    // Avoid duplicate voice entry when already inside the dedicated Voice (`ai`) tab!
+    el("vgCopilotOrbBtn")?.classList.toggle("hidden", target === "ai");
     if (target === "live" && state.mapOverview) {
       renderVoiceMapSvg();
+    }
+    if (target === "visitor" && typeof state.syncMyPassesFn === "function") {
+      state.syncMyPassesFn();
     }
   }
 
@@ -1981,19 +1986,17 @@
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR && state.asrConfigured) {
       btn.classList.add("is-cloud");
-      btn.textContent = `☁️ ${state.asrModelName || "gpt-4o-transcribe"}`;
+      btn.textContent = "☁️ 云端听写";
       return;
     }
     if (state.asrMode === "cloud" && state.asrConfigured) {
       btn.classList.add("is-cloud");
-      btn.textContent = `☁️ 云端高准听写`;
-    } else if (!state.asrConfigured) {
-      btn.textContent = state.localDictationNote ? "🎙️ 键盘/本地听写" : "⚡ 本地极速听写";
-    } else if (state.asrMode === "browser") {
-      btn.textContent = "⚡ 纯本地听写";
+      btn.textContent = "☁️ 云端听写";
+    } else if (!state.asrConfigured || state.asrMode === "browser") {
+      btn.textContent = "🎙️ 语音听写";
     } else {
       btn.classList.add("is-hybrid");
-      btn.textContent = "🎙️ 混合双擎听写";
+      btn.textContent = "🎙️ 智能听写";
     }
   }
 
@@ -2163,18 +2166,62 @@
     }
   }
 
+  const chatTurns = [];
+
+  function escapeChatHtml(s) {
+    return String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function renderChatHistoryUI() {
+    const box = el("vgChatHistoryList");
+    if (!box) return;
+    box.innerHTML = chatTurns
+      .map(
+        (t) => `<div class="vg-chat-user-row"><div class="vg-chat-user-bubble">${escapeChatHtml(t.q)}</div></div>
+        <div class="vg-answer-bubble"><p class="vg-answer-body">${escapeChatHtml(t.a)}</p></div>`
+      )
+      .join("");
+  }
+
   async function askGateway(questionText) {
     const q = String(questionText || "").trim();
     if (!q) {
       showToast("请先说话或输入问题");
       return;
     }
+    // Archive previous visible Q&A turn into conversation history before showing the new question!
+    const prevQ = el("vgUserQuestionBubble")?.textContent || "";
+    const prevA = el("vgAnswerText")?.textContent || "";
+    if (prevQ && prevA && !el("vgAnswerCard")?.classList.contains("hidden")) {
+      chatTurns.push({ q: prevQ, a: prevA });
+      while (chatTurns.length > 5) chatTurns.shift();
+      renderChatHistoryUI();
+    }
+
     state.lastAskedQuestion = q;
+    el("vgAiEmptyHint")?.classList.add("hidden");
+    if (el("vgUserQuestionBubble")) el("vgUserQuestionBubble").textContent = q;
+    el("vgUserQuestionRow")?.classList.remove("hidden");
+    if (el("vgAskInput")) el("vgAskInput").value = "";
+
     const sendBtn = el("vgAskSendBtn");
     sendBtn.disabled = true;
     sendBtn.textContent = "思考…";
 
     try {
+      let myInviteToks = [];
+      try {
+        const rawSaved = JSON.parse(localStorage.getItem(LS_MY_PASSES) || "[]");
+        if (Array.isArray(rawSaved)) myInviteToks = rawSaved.map((x) => x && x.invite_token).filter(Boolean);
+      } catch (_) {}
+      if (Array.isArray(state.myInviteTokensCache) && state.myInviteTokensCache.length) {
+        myInviteToks = state.myInviteTokensCache;
+      }
+
       const askUrl = applyWsParam(new URL("/api/voice/ask", window.location.origin));
       const res = await fetch(askUrl.toString(), {
         method: "POST",
@@ -2185,6 +2232,7 @@
           vehicle_type: state.vehicle,
           tag_filter: state.tagFilter || undefined,
           voice_lang: state.voiceLang || "zh-CN",
+          my_invite_tokens: myInviteToks,
         }),
       });
       const data = await res.json();
@@ -2233,6 +2281,12 @@
           ? "📌 已切单元"
           : "⚡ 实时播报";
       el("vgAnswerSource").textContent = srcLabel;
+      const stgChat = el("vgAiChatStage");
+      if (stgChat) {
+        requestAnimationFrame(() => {
+          stgChat.scrollTop = stgChat.scrollHeight;
+        });
+      }
 
       if (data.unit_id && data.unit_id !== state.unitId) {
         state.unitId = data.unit_id;
@@ -4995,13 +5049,50 @@
       syncDurationOptions();
     });
 
+    const formatLocalPassCountdown = (validUntilSec) => {
+      const vSec = Number(validUntilSec || 0);
+      if (!vSec) return { label: "有效中", urgent: false, expired: false };
+      const nowSec = Date.now() / 1000;
+      const diff = vSec - nowSec;
+      if (diff <= 0) return { label: "已到期失效", urgent: true, expired: true };
+      const dt = new Date(vSec * 1000);
+      const nowDt = new Date();
+      const hm = `${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}`;
+      const sameDay = dt.toDateString() === nowDt.toDateString();
+      const hrs = diff / 3600;
+      if (hrs <= 1) {
+        const mins = Math.max(1, Math.round(diff / 60));
+        return { label: `今日 ${hm} 到期 · 剩 ${mins} 分钟`, urgent: true, expired: false };
+      }
+      if (sameDay) {
+        return { label: `今日 ${hm} 到期 · 剩 ${Math.round(hrs)} 小时`, urgent: hrs <= 4, expired: false };
+      }
+      const days = Math.max(1, Math.ceil(diff / 86400));
+      return { label: `${dt.getMonth() + 1}月${dt.getDate()}日 到期 · 剩 ${days} 天`, urgent: days <= 2, expired: false };
+    };
+
+    const stripNestedUnitParens = (uName) =>
+      String(uName || "")
+        .replace(/[（(].*?[）)]/g, "")
+        .trim();
+
     const loadMySavedPasses = () => {
       try {
-        return JSON.parse(localStorage.getItem(LS_MY_PASSES) || "[]");
+        const raw = JSON.parse(localStorage.getItem(LS_MY_PASSES) || "[]");
+        if (!Array.isArray(raw)) return [];
+        const nowSec = Date.now() / 1000;
+        // Immediately purge locally known expired items so stale passes NEVER sit around!
+        const alive = raw.filter((x) => x && x.pass_id && (!x.valid_until || Number(x.valid_until) > nowSec));
+        if (alive.length !== raw.length) {
+          localStorage.setItem(LS_MY_PASSES, JSON.stringify(alive));
+        }
+        state.myInviteTokensCache = alive.map((x) => x.invite_token).filter(Boolean);
+        return alive;
       } catch (_e) {
         return [];
       }
     };
+
     const saveMyPassLocal = (p) => {
       const cur = loadMySavedPasses().filter((x) => x.pass_id !== p.pass_id);
       cur.unshift({
@@ -5009,13 +5100,24 @@
         pass_code: p.pass_code,
         invite_token: p.invite_token,
         unit_name: p.unit_name,
+        unit_short_name: p.unit_short_name || stripNestedUnitParens(p.unit_name),
         pass_kind_label: p.pass_kind_label,
         duration_label: p.duration_label,
+        plate_masked: p.plate_masked || p.plate_number || "",
+        pedestrian_only: Boolean(p.pedestrian_only),
+        multi_entry: p.multi_entry !== false,
+        entry_count: Number(p.entry_count || 0),
+        status: p.status || "ACTIVE",
+        valid_until: Number(p.valid_until || 0),
+        when_label: p.when_label || "",
       });
-      localStorage.setItem(LS_MY_PASSES, JSON.stringify(cur.slice(0, 8)));
-      renderMyPassesList();
+      const trimmed = cur.slice(0, 10);
+      localStorage.setItem(LS_MY_PASSES, JSON.stringify(trimmed));
+      state.myInviteTokensCache = trimmed.map((x) => x.invite_token).filter(Boolean);
+      renderMyPassesList(true);
     };
-    const renderMyPassesList = () => {
+
+    const renderMyPassesList = (autoOpenIfNonEmpty = false) => {
       const list = loadMySavedPasses();
       const wrap = el("vgMyPassesWrap");
       const box = el("vgMyPassesList");
@@ -5026,19 +5128,131 @@
         pillBtn.classList.toggle("hidden", list.length === 0);
       }
       if (!wrap || !box) return;
-      if (list.length === 0) wrap.classList.add("hidden");
+      if (list.length === 0) {
+        wrap.classList.add("hidden");
+        box.innerHTML = "";
+        return;
+      }
+      if (autoOpenIfNonEmpty) wrap.classList.remove("hidden");
       box.innerHTML = list
-        .map(
-          (p) => `<div class="ios-group" style="padding:8px 11px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
-            <div style="font-size:12.5px;"><strong>${escHtmlAd(p.pass_code)}</strong> · ${escHtmlAd(p.pass_kind_label)} (${escHtmlAd(p.unit_name)})</div>
-            <button type="button" class="vg-btn vg-btn-soft vg-btn-sm" data-revoke-pid="${escHtmlAd(p.pass_id)}" data-revoke-tok="${escHtmlAd(p.invite_token || "")}">作废</button>
-          </div>`
-        )
+        .map((p) => {
+          const cd = formatLocalPassCountdown(p.valid_until);
+          const uShort = p.unit_short_name || stripNestedUnitParens(p.unit_name);
+          const cleanKind = String(p.pass_kind_label || "来访码").replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+\s*/, "");
+          const plateBit = p.plate_masked
+            ? ` · ${escHtmlAd(p.plate_masked)}`
+            : p.pedestrian_only
+            ? " · 单次骑手"
+            : " · 多次进出";
+          const entryBit = Number(p.entry_count || 0) > 0 ? ` · 已入园${p.entry_count}次` : "";
+          const expTxt = p.status === "USED" ? "🛵 已核销单次入园" : `${cd.urgent ? "⏰ " : "🟢 "}${p.when_label || cd.label}${entryBit}`;
+          const canExt = !p.pedestrian_only && p.status !== "USED" && p.invite_token;
+          return `<div class="vg-pass-live-card ${cd.urgent ? "is-urgent" : ""}">
+            <div class="vg-pass-live-main">
+              <div class="vg-pass-live-top">
+                <strong class="vg-pass-code-mono">${escHtmlAd(p.status === "USED" ? "已核销" : p.pass_code)}</strong>
+                <span>${escHtmlAd(cleanKind)} · ${escHtmlAd(uShort)}${plateBit}</span>
+              </div>
+              <span class="vg-pass-exp-line">${escHtmlAd(expTxt)}</span>
+            </div>
+            <div class="vg-pass-live-acts">
+              ${
+                p.status !== "USED" && p.invite_token
+                  ? `<button type="button" class="vg-today-mini-btn" data-share-tok="${escHtmlAd(p.invite_token)}" data-share-code="${escHtmlAd(p.pass_code)}" data-share-unit="${escHtmlAd(uShort)}" data-share-ped="${p.pedestrian_only ? "1" : "0"}">分享</button>`
+                  : ""
+              }
+              ${
+                canExt
+                  ? `<button type="button" class="vg-today-mini-btn" data-ext-tok="${escHtmlAd(p.invite_token)}">+4h</button>`
+                  : ""
+              }
+              <button type="button" class="vg-today-mini-btn" style="color:#dc2626;" data-revoke-pid="${escHtmlAd(p.pass_id)}" data-revoke-tok="${escHtmlAd(p.invite_token || "")}">作废</button>
+            </div>
+          </div>`;
+        })
         .join("");
     };
-    renderMyPassesList();
+
+    const syncMyPassesFromServer = async () => {
+      const localList = loadMySavedPasses();
+      const toks = localList.map((x) => x.invite_token).filter(Boolean);
+      if (!toks.length) {
+        renderMyPassesList(false);
+        return;
+      }
+      try {
+        const u = applyWsParam(new URL("/api/visitor/my-passes", window.location.origin));
+        const r = await fetch(u.toString(), {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ invite_tokens: toks }),
+        });
+        if (!r.ok) return;
+        const d = await r.json();
+        if (!d.ok || !Array.isArray(d.active)) return;
+        const synced = d.active.map((p) => ({
+          pass_id: p.pass_id,
+          pass_code: p.pass_code,
+          invite_token: p.invite_token,
+          unit_name: p.unit_name,
+          unit_short_name: p.unit_short_name || stripNestedUnitParens(p.unit_name),
+          pass_kind_label: p.pass_kind_label,
+          duration_label: p.duration_label,
+          plate_masked: p.plate_masked || "",
+          pedestrian_only: Boolean(p.pedestrian_only),
+          multi_entry: p.multi_entry !== false,
+          entry_count: Number(p.entry_count || 0),
+          status: p.status || "ACTIVE",
+          valid_until: Number(p.valid_until || 0),
+          when_label: p.when_label || "",
+        }));
+        localStorage.setItem(LS_MY_PASSES, JSON.stringify(synced));
+        state.myInviteTokensCache = synced.map((x) => x.invite_token).filter(Boolean);
+        renderMyPassesList(synced.length > 0);
+      } catch (_) {}
+    };
+    state.syncMyPassesFn = syncMyPassesFromServer;
+
+    renderMyPassesList(true);
+    syncMyPassesFromServer();
+    setInterval(syncMyPassesFromServer, 30000);
 
     el("vgMyPassesList")?.addEventListener("click", async (ev) => {
+      const shareBtn = ev.target.closest("[data-share-tok]");
+      if (shareBtn) {
+        const itok = shareBtn.getAttribute("data-share-tok");
+        const code = shareBtn.getAttribute("data-share-code");
+        const uShort = shareBtn.getAttribute("data-share-unit");
+        const isPed = shareBtn.getAttribute("data-share-ped") === "1";
+        const shareUrl = buildInviteShareUrl(itok);
+        const comm = (el("vgTitle")?.textContent || "本小区").split("·")[0].trim();
+        const txt = isPed
+          ? `【${comm} · 骑手单次寻楼卡】送达 ${uShort}（口令 ${code} · 单次核销有效），点开看单元门路线：`
+          : `【${comm} · 来访通行证】受访 ${uShort}（通行码 ${code} · 有效期内可多次进出），点开绑车牌与看路线：`;
+        shareOrCopyText(`${comm} · 通行码 ${code}`, txt, shareUrl, `已复制 ${code} 分享链接`);
+        return;
+      }
+      const extBtn = ev.target.closest("[data-ext-tok]");
+      if (extBtn) {
+        const itok = extBtn.getAttribute("data-ext-tok");
+        extBtn.disabled = true;
+        const u = applyWsParam(new URL("/api/visitor/extend", window.location.origin));
+        const r = await fetch(u.toString(), {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ invite_token: itok, add_hours: 4 }),
+        }).catch(() => null);
+        const d = r ? await r.json().catch(() => ({})) : {};
+        if (r && r.ok && d.ok) {
+          saveMyPassLocal(d.pass);
+          await syncMyPassesFromServer();
+          showToast(`✅ 通行码 ${d.pass.pass_code} 已顺延 4 小时`);
+        } else {
+          extBtn.disabled = false;
+          showToast(d.error || "顺延失败");
+        }
+        return;
+      }
       const btn = ev.target.closest("[data-revoke-pid]");
       if (!btn) return;
       const pid = btn.getAttribute("data-revoke-pid");
@@ -5052,8 +5266,10 @@
       }).catch(() => {});
       const rem = loadMySavedPasses().filter((x) => x.pass_id !== pid);
       localStorage.setItem(LS_MY_PASSES, JSON.stringify(rem));
-      renderMyPassesList();
-      showToast("🗑️ 已作废该访客通行码");
+      state.myInviteTokensCache = rem.map((x) => x.invite_token).filter(Boolean);
+      renderMyPassesList(false);
+      fetchAndRenderTodayBriefing(false, true);
+      showToast("🗑️ 已作废并清理该通行码");
     });
 
     const buildInviteShareUrl = (invTok) => {
@@ -6637,7 +6853,8 @@
       if (topicsBox) {
         const validTopics = d.topics || [{ id: "all", label: "全部", count: (d.cards || []).length }];
         if (!validTopics.some((t) => t.id === activeTodayTopic)) activeTodayTopic = "all";
-        topicsBox.classList.toggle("hidden", validTopics.length <= 1);
+        // Hide topic filter strip when there is only 1 category (`全部` + 1 single category)!
+        topicsBox.classList.toggle("hidden", validTopics.length <= 2);
         topicsBox.innerHTML = validTopics
           .map(
             (t) =>
@@ -7445,8 +7662,9 @@
         } catch (_) {}
       }
 
-      // Step 2: Live Parking / EV / Partner Q&A via `/api/voice/ask`
+      // Step 2: Live Parking / EV / Partner / My-Passes Q&A via `/api/voice/ask`
       try {
+        const myToksCp = loadMySavedPasses().map((x) => x.invite_token).filter(Boolean);
         const askU = applyWsParam(new URL("/api/voice/ask", window.location.origin));
         const rA = await fetch(askU.toString(), {
           method: "POST",
@@ -7457,6 +7675,7 @@
             vehicle_type: state.vehicle,
             tag_filter: state.tagFilter || undefined,
             voice_lang: state.voiceLang || "zh-CN",
+            my_invite_tokens: myToksCp,
           }),
         });
         const dA = await rA.json();

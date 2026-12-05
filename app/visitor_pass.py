@@ -1570,7 +1570,7 @@ def build_role_today_briefing(
             priority_attention_cnt += 1
             if not extendable_tok and not mp.get("pedestrian_only"):
                 extendable_tok = str(mp["invite_token"])
-        pl_disp = mp.get("plate_masked") or ("人行寻楼" if mp.get("pedestrian_only") else "待绑车牌")
+        pl_disp = mp.get("plate_masked") or ("单次寻楼" if mp.get("pedestrian_only") else "免绑牌凭证")
         timeline_items.append(
             {
                 "when": when_mp,
@@ -1578,6 +1578,7 @@ def build_role_today_briefing(
                 "urgent": urg_mp,
                 "invite_token": mp["invite_token"],
                 "can_extend": not bool(mp.get("pedestrian_only")),
+                "action_type": "extend_pass" if not bool(mp.get("pedestrian_only")) else "",
             }
         )
     if my_passes:
@@ -1585,20 +1586,21 @@ def build_role_today_briefing(
         urg_p_cnt = sum(1 for x in timeline_items if x.get("urgent") and x.get("invite_token"))
         allowed_nums.append(urg_p_cnt)
         facts_for_ai.append(
-            f"您名下有 {len(my_passes)} 张近期来访通行码"
+            f"您名下有 {len(my_passes)} 张来访通行码"
             + (f"，其中 {urg_p_cnt} 张即将或刚到期" if urg_p_cnt else "")
         )
 
     if timeline_items:
         urg_total = sum(1 for x in timeline_items if x.get("urgent"))
+        has_inline_extend = any(x.get("can_extend") for x in timeline_items)
         if role == "tenant" and tenant_rec and int(tenant_rec.get("remaining_days") or 99) <= 7:
             act_obj: Optional[Dict[str, Any]] = {"type": "copy_lease_renew", "label": "复制续期提醒发给房东"}
         elif role == "tenant" and tenant_rec and (not tenant_rec.get("plates") or not tenant_rec.get("has_phone")):
             act_obj = {"type": "open_tenant_self", "label": "补充我的车牌与挪车电话"}
-        elif extendable_tok:
-            act_obj = {"type": "extend_pass", "label": "一键顺延快到期访客码 4 小时", "invite_token": extendable_tok}
+        elif extendable_tok and not has_inline_extend:
+            act_obj = {"type": "extend_pass", "label": "顺延访客码 4 小时", "invite_token": extendable_tok}
         else:
-            act_obj = {"type": "jump_visitor_tab", "label": "管理来访与亲情卡授权"}
+            act_obj = None
 
         cards.append(
             {
@@ -1607,16 +1609,16 @@ def build_role_today_briefing(
                 "priority": 92 if urg_total > 0 else 72,
                 "ts": now - 30,
                 "time_ago": "今日与近7天",
-                "badge": "通行与租约日程",
+                "badge": "本户通行与授权",
                 "tone": "amber" if urg_total > 0 else "accent",
                 "title": (
-                    f"{urg_total} 项通行或授权即将到期，请留意顺延"
+                    f"{len(timeline_items)} 项通行安排（{urg_total} 项即将到期）"
                     if urg_total > 0
-                    else f"本户共有 {len(timeline_items)} 项生效中的通行与授权安排"
+                    else f"{len(timeline_items)} 项通行与授权生效中"
                 ),
-                "body": "按时间先后为您梳理今日及接下来一周的到期节点，避免亲友到岗被拦或授权中断。",
-                "source_label": f"源 · 本户通行与租约台账 · {len(timeline_items)}",
-                "timeline": timeline_items[:4],
+                "body": "",
+                "source_label": f"源 · 本机凭证台账 · {len(timeline_items)} 项",
+                "timeline": timeline_items[:5],
                 "metrics": [],
                 "copilot_action": act_obj,
             }
@@ -1686,22 +1688,8 @@ def build_role_today_briefing(
         if tid == "all" or cnt > 0:
             topics_out.append({"id": tid, "label": tlbl, "count": cnt})
 
-    kpis = [
-        {
-            "label": f"{u_name} 推荐余位",
-            "value": str(prim_free if prim_z else yard_free),
-            "unit": "位",
-            "sub": f"{prim_name} · 步{prim_walk}m" if prim_z else "当前院内暂满",
-            "tone": "emerald" if (prim_free > 0 or yard_free > 0) else "amber",
-        },
-        {
-            "label": "今日与近7天关注",
-            "value": str(priority_attention_cnt),
-            "unit": "项",
-            "sub": "含置顶通知或快到期凭证" if priority_attention_cnt > 0 else "通行与授权一切正常",
-            "tone": "amber" if priority_attention_cnt > 0 else "accent",
-        },
-    ]
+    # Omit redundant giant KPI boxes on Owner/Tenant (top bar already shows `余 X` and cards show exact items!)
+    kpis = []
 
     if custom_note:
         facts_for_ai.append(f"住户个人关注偏好：{custom_note}")
@@ -2912,6 +2900,53 @@ class VisitorPassManager:
         proj["invite_token"] = updated["invite_token"]
         return proj
 
+    def sync_caller_active_passes(self, tokens: List[str], now_ts: Optional[float] = None) -> Dict[str, Any]:
+        """
+        Sync strictly caller-possessed `invite_token` passes (Redline #3: zero neighbor enumeration):
+        - Sweeps expired passes to `EXPIRED` in SQLite.
+        - Returns ONLY active passes (`valid_until > now`, `status` not `EXPIRED`/`REVOKED`, and `USED` courier passes only within 10m grace).
+        - Returns `purged_tokens` so frontend `localStorage` immediately evicts expired/revoked/used passes!
+        """
+        now = float(now_ts if now_ts is not None else time.time())
+        clean_toks: List[str] = []
+        seen_t = set()
+        for t in (tokens or [])[:24]:
+            ct = str(t or "").strip()
+            if 8 <= len(ct) <= 48 and ct not in seen_t:
+                seen_t.add(ct)
+                clean_toks.append(ct)
+        if not clean_toks:
+            return {"active": [], "purged_tokens": []}
+        ws_id = self._ws_id()
+        placeholders = ",".join("?" for _ in clean_toks)
+        with self._lock, self.db._connect() as conn:
+            self._sweep_expired_passes(conn, ws_id, now)
+            rows = conn.execute(
+                f"SELECT * FROM visitor_passes WHERE workspace_id = ? AND invite_token IN ({placeholders}) ORDER BY valid_until ASC",
+                [ws_id, *clean_toks],
+            ).fetchall()
+        active_list: List[Dict[str, Any]] = []
+        active_tok_set = set()
+        for r in rows:
+            rd = dict(r)
+            proj = self._project_pass(rd, include_patrol_pii=False, now_ts=now)
+            st = str(proj.get("status") or "")
+            if st in ("REVOKED", "EXPIRED") or float(proj.get("valid_until") or 0.0) <= now:
+                continue
+            if st == "USED" and (now - float(proj.get("last_entered_at") or 0.0)) > 600.0:
+                continue
+            when_lbl, is_urg = _format_rel_time_cn(float(proj["valid_until"]), now)
+            u_short = re.sub(r"[（(].*?[）)]", "", str(proj.get("unit_name") or "")).strip() or str(proj.get("unit_id") or "")
+            proj["invite_token"] = rd["invite_token"]
+            proj["when_label"] = "单次入园已核销" if st == "USED" else when_lbl
+            proj["urgent"] = bool(is_urg) and st != "USED"
+            proj["unit_short_name"] = u_short
+            proj["can_extend"] = not bool(proj.get("pedestrian_only")) and st != "USED"
+            active_list.append(proj)
+            active_tok_set.add(rd["invite_token"])
+        purged = [t for t in clean_toks if t not in active_tok_set]
+        return {"active": active_list, "purged_tokens": purged}
+
     def get_passes_by_invite_tokens(self, tokens: List[str], now_ts: Optional[float] = None) -> List[Dict[str, Any]]:
         """Fetch strictly caller-possessed `invite_token` passes (zero cross-household enumeration!)."""
         now = float(now_ts if now_ts is not None else time.time())
@@ -2927,6 +2962,7 @@ class VisitorPassManager:
         ws_id = self._ws_id()
         placeholders = ",".join("?" for _ in clean_toks)
         with self._lock, self.db._connect() as conn:
+            self._sweep_expired_passes(conn, ws_id, now)
             rows = conn.execute(
                 f"SELECT * FROM visitor_passes WHERE workspace_id = ? AND invite_token IN ({placeholders}) ORDER BY valid_until ASC",
                 [ws_id, *clean_toks],
@@ -2934,10 +2970,10 @@ class VisitorPassManager:
         out = []
         for r in rows:
             rd = dict(r)
-            if rd.get("status") == "REVOKED":
+            if rd.get("status") in ("REVOKED", "USED"):
                 continue
-            # Keep active passes or passes that expired within the last 4 hours (so owner can 1-tap extend!)
-            if float(rd.get("valid_until") or 0.0) < now - 4.0 * 3600.0:
+            # Keep active passes or passes that expired within the last 2 hours (so owner can 1-tap extend in Today!)
+            if float(rd.get("valid_until") or 0.0) < now - 2.0 * 3600.0:
                 continue
             proj = self._project_pass(rd, include_patrol_pii=False, now_ts=now)
             proj["invite_token"] = rd["invite_token"]
@@ -4019,6 +4055,7 @@ def try_handle_visitor_and_inspection_http(
         "/api/patrol/global-presets",
         "/api/patrol/clear-emergency-notice",
         "/api/visitor/create",
+        "/api/visitor/my-passes",
         "/api/visitor/extend",
         "/api/visitor/parse-speech",
         "/api/visitor/bind-plate",
@@ -4047,6 +4084,14 @@ def try_handle_visitor_and_inspection_http(
         return True
 
     tok = _extract_any_token(qs, handler.headers, body)
+
+    if path == "/api/visitor/my-passes":
+        raw_toks = body.get("invite_tokens") or []
+        if not isinstance(raw_toks, list):
+            raw_toks = []
+        sync_res = vp_mgr.sync_caller_active_passes([str(x) for x in raw_toks[:24]])
+        handler._send_json({"ok": True, **sync_res})
+        return True
 
     if path == "/api/voice/intent-hub":
         from app.plate_recognizer import classify_voice_intent_hub

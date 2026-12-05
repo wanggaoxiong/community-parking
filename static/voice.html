@@ -44,12 +44,6 @@
             </svg>
             <span class="vg-util-lbl">装桌面</span>
           </button>
-          <a id="vgOpenMobileMapLink" class="cp-util-btn vg-map-hop" href="#" title="切换到全屏手势平面图端（双指缩放查全院细节）" aria-label="切换到全屏大图">
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M9.8 2.5h3.7v3.7M13.3 2.7 9.2 6.8M6.2 13.5H2.5V9.8M2.7 13.3l4.1-4.1"/>
-            </svg>
-            <span class="vg-util-lbl">大图</span>
-          </a>
         </div>
         <div class="vg-net-pill" id="vgFreeBadge">
           <span>余</span>
@@ -276,6 +270,11 @@
                 <path d="M3.2 8a4.8 4.8 0 1 1 1.2 3.2"/><path d="M3 4.6v3.2h3.2"/>
               </svg>
             </button>
+            <a id="vgOpenMobileMapLink" class="vg-tool-btn vg-map-hop" href="#" title="切换到全屏大图" aria-label="切换到全屏大图">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9.8 2.5h3.7v3.7M13.3 2.7 9.2 6.8M6.2 13.5H2.5V9.8M2.7 13.3l4.1-4.1"/>
+              </svg>
+            </a>
           </div>
 
           <div class="vg-map-toast hidden" id="vgMapSpotToast"></div>
@@ -292,27 +291,26 @@
     </main>
 
     <!-- ==================== 分页 2：自有大模型语音助手 ==================== -->
+    <!-- ==================== 分页 2：智能语音问答助手 ==================== -->
     <section id="vgPageAi" class="vg-page hidden" role="tabpanel" aria-label="智能语音问答助手">
       <div class="vg-card vg-ai-shell">
         <div class="vg-ai-head">
           <div>
-            <h2>智能语音寻位与车主服务管家</h2>
-            <p><span id="vgLlmBadge" class="vg-engine-inline">⚡ 本地极速引擎</span> · 开口即播最近空位、充电桩与专属车主礼遇</p>
+            <h2>语音寻位与生活管家</h2>
+            <p>问空位、充电桩、周边洗车礼遇，或一句话查/发通行码<span id="vgLlmBadge" class="vg-sr-only"></span></p>
           </div>
-          <button type="button" id="vgAsrModeBtn" class="vg-asr-pill" title="切换语音听写引擎（本地零延迟 / 云端 gpt-4o-transcribe 方言抗噪）">🎙️ 混合听写</button>
+          <button type="button" id="vgAsrModeBtn" class="vg-asr-pill" title="切换语音听写模式">听写</button>
         </div>
 
         <div class="vg-quick-chips" id="vgQuickChipsRow">
-          <button type="button" class="vg-chip" data-q="现在停哪栋旁边走回家最近？还有几个空位？">哪栋旁最好停</button>
+          <button type="button" class="vg-chip" data-q="现在停哪栋旁边走回家最近？还有几个空位？">哪栋旁好停</button>
           <button type="button" class="vg-chip vg-chip-ev" data-q="现在新能源充电车位还有空位吗？停哪最近？">充电桩空位</button>
-          <button type="button" class="vg-chip" data-q="我是大型SUV，现在哪排宽敞好倒车？">大型SUV宽位</button>
-          <button type="button" class="vg-chip" data-q="小区周边现在有什么车主洗车、充电或满位临停福利？">车主专属福利</button>
-          <button type="button" class="vg-chip" data-q="小区现在有哪些对外招租或错峰共享车位？">错峰共享车位</button>
-          <button type="button" class="vg-chip" data-go-visitor="1">发访客通行码</button>
+          <button type="button" class="vg-chip" data-q="我是大型SUV，现在哪排宽敞好倒车？">SUV宽位</button>
+          <button type="button" class="vg-chip" data-q="附近有什么洗车优惠或满位临停福利？">周边礼遇</button>
+          <button type="button" class="vg-chip" data-q="我发的通行码还有多久到期？">我的有效码</button>
+          <button type="button" class="vg-chip" data-go-visitor="1">发通行码</button>
           <span id="vgCustomChipsList" class="vg-custom-chips-inline"></span>
-          <button type="button" id="vgToggleAddChipBtn" class="vg-chip vg-chip-add" title="添加自定义常用问题">
-            ＋ 常用
-          </button>
+          <button type="button" id="vgToggleAddChipBtn" class="vg-chip vg-chip-add" title="添加自定义常用问题">＋ 常用</button>
         </div>
 
         <div id="vgCustomChipEditor" class="vg-custom-chip-editor hidden">
@@ -321,28 +319,30 @@
             type="text"
             class="vg-input vg-input-sm"
             maxlength="120"
-            placeholder="输入您常问的问题（如：回9栋2单元从北门进停哪最近？）"
+            placeholder="输入常问问题（如：回9栋从北门进停哪最近？）"
           />
           <button type="button" id="vgSaveCustomChipBtn" class="vg-btn vg-btn-primary vg-btn-sm">保存</button>
-          <button type="button" id="vgCancelCustomChipBtn" type="button" class="vg-btn vg-btn-soft vg-btn-sm">取消</button>
+          <button type="button" id="vgCancelCustomChipBtn" class="vg-btn vg-btn-soft vg-btn-sm">取消</button>
         </div>
 
-        <div class="vg-ai-stage">
+        <div class="vg-ai-stage" id="vgAiChatStage">
           <div id="vgAiEmptyHint" class="vg-ai-welcome">
             <div class="vg-ai-welcome-head">
-              <span class="vg-ai-wave" aria-hidden="true">🔊</span>
+              <span class="vg-ai-wave" aria-hidden="true">🎙️</span>
               <div>
-                <strong>全程真语音播报 · 免看屏幕</strong>
-                <p>自动结合您的楼栋、车型（新能源/SUV）与社区合作权益给出定制语音导引</p>
+                <strong>直接说话或点上方标签提问</strong>
+                <p>支持查空位、问周边洗车/临停、查通行码有效期及一句话发码</p>
               </div>
-              <button type="button" id="vgTryDemoVoiceBtn" class="vg-btn vg-btn-soft vg-btn-sm">试听播报</button>
-            </div>
-            <div class="vg-ai-sample-grid">
-              <span>🗣️ “回 5 栋停哪最近？”</span>
-              <span>🗣️ “用粤语播报充电车位”</span>
-              <span>🗣️ “附近洗车有什么优惠？”</span>
+              <button type="button" id="vgTryDemoVoiceBtn" class="vg-btn vg-btn-soft vg-btn-sm">试听</button>
             </div>
           </div>
+
+          <div id="vgChatHistoryList" class="vg-chat-history"></div>
+
+          <div id="vgUserQuestionRow" class="vg-chat-user-row hidden">
+            <div id="vgUserQuestionBubble" class="vg-chat-user-bubble"></div>
+          </div>
+
           <div id="vgAnswerCard" class="vg-answer-bubble hidden">
             <div class="vg-answer-meta">
               <span id="vgAnswerSource" class="vg-answer-tag">AI 解答</span>
@@ -473,10 +473,13 @@
             </div>
           </div>
 
-          <!-- 已生效通行码折叠抽屉（默认收折在顶部「有效码 N ›」胶囊后） -->
+          <!-- 已生效通行码列表（有生效码时自动展开，实时显示剩余有效期，到期自动清理） -->
           <div id="vgMyPassesWrap" class="vg-my-passes hidden">
-            <div style="font-size:12px;font-weight:700;color:var(--muted);margin:6px 0;">本机有效通行码</div>
-            <div id="vgMyPassesList" style="display:flex;flex-direction:column;gap:6px;"></div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0;">
+              <span style="font-size:12px;font-weight:700;color:var(--muted);">本机生效通行码</span>
+              <span style="font-size:11px;color:var(--caption);">到期或核销自动清理</span>
+            </div>
+            <div id="vgMyPassesList" style="display:flex;flex-direction:column;gap:7px;"></div>
           </div>
 
           <div class="vg-role-quiet-foot" id="vgPatrolQuietFoot">

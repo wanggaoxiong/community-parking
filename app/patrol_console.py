@@ -709,8 +709,11 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
       : `<span style="font-size:11.5px;color:#d97706;font-weight:700;">[${{esc(p.host_display_name ? "自填：" + p.host_display_name : "未核名册")}}]</span>`;
     const guideTxt = d.parking_guide?.primary ? `推荐停：${{d.parking_guide.primary.zone_name}}（余${{d.parking_guide.primary.effective_free}}位）` : "";
     if (d.admitted) {{
+      const usageNote = p.multi_entry === false
+        ? " · 一次性码已核销（防转发二次使用）"
+        : ` · 有效期内可多次进出(第${{p.entry_count || 1}}次)`;
       box.innerHTML = `<div style="padding:11px;border-radius:11px;background:rgba(5,150,105,0.12);color:var(--green);font-weight:700;">
-        ✅ 已核验放行：${{esc(p.pass_kind_label)}} · 访问 ${{esc(p.unit_name)}} ${{hostBadge}} ${{p.plate_number ? "· 车牌 " + esc(p.plate_number) : ""}}<br/>
+        ✅ 已核验放行：${{esc(p.pass_kind_label)}} · 访问 ${{esc(p.unit_name)}} ${{hostBadge}} ${{p.plate_number ? "· 车牌 " + esc(p.plate_number) : ""}}${{esc(usageNote)}}<br/>
         <span style="font-size:12px;">${{esc(guideTxt)}}</span>
       </div>`;
       return;

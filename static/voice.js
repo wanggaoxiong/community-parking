@@ -2228,10 +2228,10 @@
       const eng = data.engine || data.source || "";
       const srcLabel =
         eng === "custom_llm"
-          ? `✨ 自有大模型 · ${data.elapsed_ms || 0}ms`
+          ? "✨ AI解答"
           : eng === "fast_bind" || eng === "command_bind"
-          ? "📌 已切换目的单元"
-          : `⚡ 极速引擎 · ${data.elapsed_ms || 0}ms`;
+          ? "📌 已切单元"
+          : "⚡ 实时播报";
       el("vgAnswerSource").textContent = srcLabel;
 
       if (data.unit_id && data.unit_id !== state.unitId) {
@@ -5124,10 +5124,12 @@
         el("vgCreatedValidTag").textContent = `${d.pass.unit_name} · ${d.pass.duration_label}`;
         el("vgCreatedPassCode").textContent = d.pass.pass_code;
         el("vgCreatedPassSub").textContent = d.pass.pedestrian_only
-          ? "发给骑手即可看到【进门左转/右转】第一视角寻楼图（纯人行码，禁抬汽车杆）"
+          ? "🛵 一次性骑手寻楼码：门岗核验入园一次后即刻核销，转发他人无效"
           : d.pass.has_plate
-          ? `已绑定车牌 ${d.pass.plate_number || d.pass.plate_masked} · 门岗拍车牌自动放行`
-          : "门岗报此 4 位码即可通行；点击下方复制链接发给访客绑车牌与看单元门路线";
+          ? `已绑车牌 ${d.pass.plate_number || d.pass.plate_masked} · 有效期内可多次进出，到期自动失效`
+          : "有效期内亲友可多次进出，到期自动失效；点下方发给访客绑车牌与看路线";
+        el("vgShowCreatedQrBtn")?.classList.remove("hidden");
+        el("vgCopyInviteWechatBtn")?.classList.remove("hidden");
         el("vgCreatedPassBox")?.classList.remove("hidden");
         const spokenCode = String(d.pass.pass_code || "").split("").join(" ");
         const confirmVoice = d.pass.pedestrian_only
@@ -5191,8 +5193,31 @@
         body: JSON.stringify({ pass_id: activeCreatedPass.pass_id, invite_token: activeCreatedPass.invite_token }),
       }).catch(() => {});
       el("vgCreatedPassBox")?.classList.add("hidden");
+      activeCreatedPass = null;
       showToast("🗑️ 已作废该访客通行码");
     });
+
+    // Live Client Auto-Expiration Watcher: flip open pass cards to EXPIRED the moment `valid_until` passes!
+    setInterval(() => {
+      const nowSec = Date.now() / 1000;
+      if (activeCreatedPass && Number(activeCreatedPass.valid_until || 0) > 0 && nowSec >= Number(activeCreatedPass.valid_until)) {
+        if (el("vgCreatedPassCode") && el("vgCreatedPassCode").textContent !== "已过期") {
+          el("vgCreatedPassCode").textContent = "已过期";
+          if (el("vgCreatedPassSub")) el("vgCreatedPassSub").textContent = "⏰ 该通行码已到期自动失效，如需继续使用请重新生成";
+          el("vgShowCreatedQrBtn")?.classList.add("hidden");
+          el("vgCopyInviteWechatBtn")?.classList.add("hidden");
+        }
+      }
+      if (activeGuestPass && Number(activeGuestPass.valid_until || 0) > 0 && nowSec >= Number(activeGuestPass.valid_until)) {
+        if (el("vgGuestPassCode") && el("vgGuestPassCode").textContent !== "已过期") {
+          el("vgGuestPassCode").textContent = "已过期";
+          if (el("vgGuestStatusPill")) el("vgGuestStatusPill").textContent = "⏰ 已到期失效";
+          if (el("vgGuestParkingHint")) el("vgGuestParkingHint").textContent = "该来访通行证已过有效期自动失效，请联系受访业主重新发放。";
+          el("vgGuestShowQrBtn")?.classList.add("hidden");
+          el("vgWayfindingCard")?.classList.add("hidden");
+        }
+      }
+    }, 15000);
 
     // Host 1-Sentence Voice Invitation Auto-Fill + Inline Editable Bar + Province Quick Chips
     const syncProvQuickChipsActive = (val) => {
@@ -5754,10 +5779,11 @@
           } catch (_) {}
         }
       } catch (_netErr) {
-        // 0-bar gate / underground basement offline fallback!
+        // 0-bar gate / underground basement offline fallback — NEVER revive an expired pass!
         try {
           const cachedInv = JSON.parse(localStorage.getItem(LS_INV_LKG) || "null");
-          if (cachedInv && cachedInv.payload && cachedInv.payload.pass) {
+          const cachedPass = cachedInv && cachedInv.payload && cachedInv.payload.pass;
+          if (cachedPass && Number(cachedPass.valid_until || 0) > Date.now() / 1000) {
             d = cachedInv.payload;
             resOk = true;
             showToast("弱网环境 · 已加载本机缓存通行码与寻楼图");
@@ -5765,13 +5791,20 @@
         } catch (_) {}
       }
       if (!resOk || !d || !d.ok) {
+        try {
+          localStorage.removeItem(LS_INV_LKG);
+        } catch (_) {}
         if (isDedicatedShareLink) {
           try {
             sessionStorage.removeItem(SS_LOCKED_VISIT);
           } catch (_) {}
           state.visitToken = "";
         }
-        showToast((d && d.error) || "来访邀约链接无效或已过期");
+        if (el("vgGuestEmptyBox")) {
+          el("vgGuestEmptyBox").classList.remove("hidden");
+          el("vgGuestPassCard")?.classList.add("hidden");
+        }
+        showToast((d && d.error) || "来访通行码已到期或已核销失效");
         return;
       }
       if (isDedicatedShareLink) {
@@ -5791,6 +5824,7 @@
       el("vgGuestPassCard")?.classList.remove("hidden");
 
       const isCourier = Boolean(p.pedestrian_only);
+      const isUsedOnce = p.status === "USED" || p.pass_code === "已核销";
       // Switch topbar & favicon SVG brand mark to match exact Visitor vs Courier role!
       setBrandSceneLogo(isCourier ? "express-arrow-pin" : "vip-shield-pass");
       if (isDedicatedShareLink) {
@@ -5798,25 +5832,30 @@
       }
       if (el("vgGuestCrest")) {
         el("vgGuestCrest").textContent = isCourier
-          ? "EXPRESS WAYFINDING · 骑手极速寻楼卡"
+          ? "EXPRESS WAYFINDING · 骑手单次寻楼卡"
           : "VIP VISITOR PASS · 贵宾通行证";
       }
       el("vgGuestUnitTitle").textContent = isCourier
         ? `送达目标：${p.unit_name}`
         : `尊贵的 ${p.unit_name} 访客 (${p.duration_label})`;
       el("vgGuestPassCode").textContent = p.pass_code;
-      el("vgGuestStatusPill").textContent = isCourier
-        ? `🛵 ${p.duration_label}`
+      el("vgGuestStatusPill").textContent = isUsedOnce
+        ? "🛵 已核销（转发无效）"
+        : isCourier
+        ? `🛵 单次有效 · ${p.duration_label}`
         : p.plate_number
-        ? `✅ 已绑 ${p.plate_number}`
-        : "待绑车牌";
+        ? `✅ 已绑 ${p.plate_number} · 多次有效`
+        : "有效期内可多次进出";
+      el("vgGuestShowQrBtn")?.classList.toggle("hidden", isUsedOnce);
       el("vgGuestVehicleFields")?.classList.toggle("hidden", isCourier);
       el("vgGuestGoIndoorMapBtn")?.classList.toggle("hidden", isCourier);
       el("vgGuestToggleWayfindingBtn")?.classList.toggle("hidden", isCourier);
       if (p.plate_number && el("vgGuestPlateInput")) el("vgGuestPlateInput").value = p.plate_number;
 
       if (isCourier) {
-        el("vgGuestParkingHint").textContent = "向门岗出示上方 4 位码即可步行/骑行入园，下方为第一视角单元门路线：";
+        el("vgGuestParkingHint").textContent = isUsedOnce
+          ? "单次入园口令已核销（转发他人无效），请按下方步行路线送达单元门："
+          : "向门岗出示上方 4 位码单次入园（核销即焚防转发），下方为单元门路线：";
         if (d.wayfinding) renderWayfindingCard(d.wayfinding);
       } else {
         const pk = d.parking_recommendation;
@@ -7009,15 +7048,27 @@
       let pKind = hubData.pass_kind || "short_visit";
       let durKey = hubData.duration_key || (pKind === "courier" ? "45m" : "today");
       let targetU = activeTenantInfo ? activeTenantInfo.unit_id : hubData.unit_id || state.unitId || "8-1";
-      let energyMode = hubData.energy_type === "nev_8" || (hubData.plate && hubData.plate.length === 8) ? "nev_8" : "oil_7";
-      let slotCount = energyMode === "nev_8" ? 8 : 7;
       let slots = new Array(8).fill("");
       const initP = String(hubData.plate || "").trim().toUpperCase();
-      for (let i = 0; i < Math.min(8, initP.length); i++) slots[i] = initP[i];
-      if (!slots[0] && pKind !== "courier") slots[0] = (hubData.prov_candidates && hubData.prov_candidates[0]) || "鄂";
-      if (!slots[1] && pKind !== "courier") slots[1] = (hubData.letter_candidates && hubData.letter_candidates[0]) || "A";
-      let activeSlot = initP.length >= 2 ? Math.min(slotCount - 1, initP.length) : 2;
-      let pickerOpenForSlot = hubData.plate_uncertain ? 0 : -1;
+      const partialArr = Array.isArray(hubData.partial_slots) ? hubData.partial_slots : [];
+      if (initP.length >= 2) {
+        for (let i = 0; i < Math.min(8, initP.length); i++) slots[i] = initP[i];
+      } else if (partialArr.length > 0) {
+        for (let i = 0; i < Math.min(8, partialArr.length); i++) {
+          slots[i] = String(partialArr[i] || "").toUpperCase();
+        }
+      }
+      const hadInitialSpeechChars = slots.some(Boolean);
+      let pickerOpenForSlot =
+        pKind === "courier"
+          ? -1
+          : hubData.province_missing || (hadInitialSpeechChars && !slots[0])
+          ? 0
+          : hubData.plate_uncertain && hadInitialSpeechChars
+          ? 0
+          : -1;
+      let pokaMsg = String(hubData.phonetic_hint || "");
+      let pokaIsWarn = Boolean(hubData.province_missing);
 
       const unitOpts = (state.units || []).length
         ? state.units
@@ -7028,10 +7079,19 @@
             .join("")
         : `<option value="${escHtmlAd(targetU)}">${escHtmlAd(targetU)}</option>`;
 
+      const computePlateState = () => {
+        const anyFilled = slots.some(Boolean);
+        const first7Full = slots.slice(0, 7).every(Boolean);
+        const slot8Full = Boolean(slots[7]);
+        const missingProv = !slots[0] && slots.slice(1).some(Boolean);
+        const missingLtr = Boolean(slots[0]) && !slots[1] && slots.slice(2).some(Boolean);
+        const fullPlate = first7Full ? slots.slice(0, slot8Full ? 8 : 7).join("") : "";
+        return { anyFilled, first7Full, slot8Full, missingProv, missingLtr, fullPlate };
+      };
+
       const rerenderCard = () => {
-        slotCount = energyMode === "nev_8" ? 8 : 7;
-        if (activeSlot >= slotCount) activeSlot = slotCount - 1;
         const isCourier = pKind === "courier";
+        const pst = computePlateState();
 
         let pickerHtml = "";
         if (!isCourier && pickerOpenForSlot >= 0) {
@@ -7076,44 +7136,76 @@
 
         let slotsHtml = "";
         if (!isCourier) {
+          let rightMeta = `<span style="font-size:11.5px;color:var(--muted);">选填 · 按位数自动识油/电</span>`;
+          if (pst.missingProv) {
+            rightMeta = `<span style="font-size:11.5px;color:#d97706;font-weight:700;">请补全第1格省简称</span>`;
+          } else if (pst.first7Full && pst.slot8Full) {
+            rightMeta = `<span style="font-size:11.5px;color:var(--green);font-weight:700;">⚡ 8位新能源</span>`;
+          } else if (pst.first7Full) {
+            rightMeta = `<span style="font-size:11.5px;color:var(--accent);font-weight:700;">7位油车</span>`;
+          }
+          const clearBtn = pst.anyFilled
+            ? `<button type="button" id="vgCpClearPlateBtn" style="border:none;background:transparent;color:var(--muted);font-size:11.5px;padding:0 2px;cursor:pointer;">清空</button>`
+            : "";
+
           const cells = [];
-          for (let i = 0; i < slotCount; i++) {
+          for (let i = 0; i < 8; i++) {
             if (i === 2) cells.push(`<span class="vg-plate-slot-dot">·</span>`);
             const isFoc = pickerOpenForSlot === i;
-            const isNev8 = i === 7;
+            const val = slots[i];
+            let cls = "vg-plate-slot-cell";
+            let disp = val;
+            if (!val) {
+              if (i === 0 && pst.missingProv) {
+                cls += " is-missing-prov";
+                disp = "省?";
+              } else if (i === 0) {
+                cls += " is-placeholder";
+                disp = "省";
+              } else if (i === 7) {
+                cls += " is-nev-optional";
+                disp = "+绿";
+              } else {
+                cls += " is-placeholder";
+                disp = "·";
+              }
+            } else if (i === 7) {
+              cls += " is-nev-slot";
+            }
+            if (isFoc) cls += " is-focused";
             cells.push(
-              `<button type="button" class="vg-plate-slot-cell ${isFoc ? "is-focused" : ""} ${
-                isNev8 ? "is-nev-slot" : ""
-              }" data-slot-idx="${i}">${escHtmlAd(slots[i] || (isNev8 ? "绿" : "·"))}</button>`
+              `<button type="button" class="${cls}" data-slot-idx="${i}" title="${
+                i === 0 ? "第1格：省份简称" : i === 7 ? "第8格：新能源专用（7位油车留空即可）" : ""
+              }">${escHtmlAd(disp)}</button>`
             );
           }
           slotsHtml = `
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-              <span style="font-size:12px;font-weight:700;color:var(--text);">点格核对车牌（选填）</span>
-              <div class="vg-plate-energy-seg" role="group" aria-label="切换油车7位或新能源8位">
-                <button type="button" class="vg-plate-energy-btn ${energyMode === "oil_7" ? "is-active" : ""}" data-energy="oil_7">油车 7位</button>
-                <button type="button" class="vg-plate-energy-btn is-nev ${energyMode === "nev_8" ? "is-active" : ""}" data-energy="nev_8">新能源 8位</button>
-              </div>
+              <span style="font-size:12px;font-weight:700;color:var(--text);">点格核对车牌</span>
+              <span style="display:inline-flex;align-items:center;gap:6px;">${rightMeta}${clearBtn}</span>
             </div>
             <div class="vg-plate-slot-row">${cells.join("")}</div>
             ${altChipsHtml}
             ${pickerHtml}
           `;
+        } else {
+          slotsHtml = `<div style="font-size:12px;color:var(--muted);padding:2px 0;">🛵 外卖码仅限骑手单次核销入园，转发他人无效</div>`;
         }
 
+        const hintColor = pokaIsWarn ? "#d97706" : "var(--muted)";
         stg.innerHTML = `<div style="display:flex;flex-direction:column;gap:8px;">
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
             <select id="vgCpUnitSel" class="vg-sub-select" ${activeTenantInfo ? "disabled" : ""}>${unitOpts}</select>
             <select id="vgCpKindDurSel" class="vg-sub-select">
-              <option value="short_visit:today" ${pKind === "short_visit" && durKey !== "4h" ? "selected" : ""}>亲友探访 · 今日有效</option>
+              <option value="short_visit:today" ${pKind === "short_visit" && durKey !== "4h" ? "selected" : ""}>亲友探访 · 今日多次</option>
               <option value="short_visit:4h" ${pKind === "short_visit" && durKey === "4h" ? "selected" : ""}>亲友临停 · 4小时</option>
               <option value="overnight:24h" ${pKind === "overnight" ? "selected" : ""}>亲友过夜 · 24小时</option>
               <option value="family_long:7d" ${pKind === "family_long" ? "selected" : ""}>家人探亲 · 7天</option>
-              <option value="courier:45m" ${pKind === "courier" ? "selected" : ""}>外卖骑手 · 45分钟</option>
+              <option value="courier:45m" ${pKind === "courier" ? "selected" : ""}>外卖骑手 · 单次45分</option>
             </select>
           </div>
           ${slotsHtml}
-          <p id="vgCpPokaHint" style="margin:0;font-size:11.5px;color:var(--muted);display:none;"></p>
+          <p id="vgCpPokaHint" style="margin:0;font-size:11.5px;color:${hintColor};display:${pokaMsg ? "block" : "none"};">${escHtmlAd(pokaMsg)}</p>
           <button type="button" id="vgCpConfirmIssueBtn" class="vg-btn vg-btn-primary vg-btn-cta">生成通行码</button>
         </div>`;
 
@@ -7126,17 +7218,16 @@
           durKey = d;
           rerenderCard();
         });
-        stg.querySelectorAll("[data-energy]").forEach((b) => {
-          b.addEventListener("click", () => {
-            energyMode = b.getAttribute("data-energy") || "oil_7";
-            pickerOpenForSlot = energyMode === "nev_8" && !slots[7] ? 7 : pickerOpenForSlot;
-            rerenderCard();
-          });
+        el("vgCpClearPlateBtn")?.addEventListener("click", () => {
+          slots = new Array(8).fill("");
+          pokaMsg = "";
+          pokaIsWarn = false;
+          pickerOpenForSlot = -1;
+          rerenderCard();
         });
         stg.querySelectorAll("[data-slot-idx]").forEach((b) => {
           b.addEventListener("click", () => {
             const idx = Number(b.getAttribute("data-slot-idx"));
-            activeSlot = idx;
             pickerOpenForSlot = pickerOpenForSlot === idx ? -1 : idx;
             rerenderCard();
           });
@@ -7144,9 +7235,10 @@
         stg.querySelectorAll("[data-alt-plate]").forEach((b) => {
           b.addEventListener("click", () => {
             const ap = String(b.getAttribute("data-alt-plate") || "").toUpperCase();
-            energyMode = ap.length === 8 ? "nev_8" : "oil_7";
             slots = new Array(8).fill("");
             for (let i = 0; i < Math.min(8, ap.length); i++) slots[i] = ap[i];
+            pokaMsg = "";
+            pokaIsWarn = false;
             pickerOpenForSlot = -1;
             rerenderCard();
           });
@@ -7154,9 +7246,15 @@
         stg.querySelectorAll("[data-pick-ch]").forEach((b) => {
           b.addEventListener("click", () => {
             const ch = b.getAttribute("data-pick-ch") || "";
-            slots[pickerOpenForSlot] = ch;
-            if (pickerOpenForSlot < slotCount - 1) {
-              pickerOpenForSlot += 1;
+            const cur = pickerOpenForSlot;
+            slots[cur] = ch;
+            pokaMsg = "";
+            pokaIsWarn = false;
+            // Advance automatically through slots 0..6; once 7 chars are complete, close keyboard unless user tapped slot 7!
+            if (cur === 0 && slots.slice(1, 7).every(Boolean)) {
+              pickerOpenForSlot = -1;
+            } else if (cur < 6) {
+              pickerOpenForSlot = cur + 1;
             } else {
               pickerOpenForSlot = -1;
             }
@@ -7165,28 +7263,41 @@
         });
         stg.querySelector("[data-pick-del]")?.addEventListener("click", () => {
           slots[pickerOpenForSlot] = "";
-          if (pickerOpenForSlot > 2) pickerOpenForSlot -= 1;
+          if (pickerOpenForSlot === 7) {
+            pickerOpenForSlot = -1;
+          } else if (pickerOpenForSlot > 2) {
+            pickerOpenForSlot -= 1;
+          }
           rerenderCard();
         });
 
         const doIssueFromCopilot = async () => {
-          const tailFilled = slots.slice(2, slotCount).filter(Boolean).join("");
+          const curSt = computePlateState();
           let plFinal = "";
-          if (pKind !== "courier" && tailFilled.length > 0) {
-            const needTail = slotCount - 2;
-            if (tailFilled.length !== needTail) {
-              const hintEl = el("vgCpPokaHint");
-              if (hintEl) {
-                hintEl.style.display = "block";
-                hintEl.style.color = "#dc2626";
-                hintEl.textContent =
-                  energyMode === "nev_8"
-                    ? "新能源绿牌需填满 8 位（若为普通油车请点右上「油车 7位」，或清空尾号免绑牌生成）"
-                    : "国内油车蓝牌需填满 7 位（若为新能源请点「新能源 8位」，或清空尾号免绑牌生成）";
-              }
+          if (pKind !== "courier" && curSt.anyFilled) {
+            if (!slots[0]) {
+              pokaMsg = "请先点选第 1 格补全省份简称（或点「清空」免绑车牌直接生成）";
+              pokaIsWarn = true;
+              pickerOpenForSlot = 0;
+              rerenderCard();
               return;
             }
-            plFinal = slots.slice(0, slotCount).join("");
+            if (!slots[1]) {
+              pokaMsg = "请点选第 2 格补全发牌字母";
+              pokaIsWarn = true;
+              pickerOpenForSlot = 1;
+              rerenderCard();
+              return;
+            }
+            if (!curSt.first7Full) {
+              const firstEmpty = slots.findIndex((v, idx) => idx < 7 && !v);
+              pokaMsg = "车牌尚未填满（油车 7 位、新能源 8 位；也可点「清空」免绑牌生成）";
+              pokaIsWarn = true;
+              pickerOpenForSlot = firstEmpty >= 0 ? firstEmpty : 2;
+              rerenderCard();
+              return;
+            }
+            plFinal = curSt.fullPlate;
           }
 
           const btnI = el("vgCpConfirmIssueBtn");
@@ -7221,11 +7332,12 @@
           saveMyPassLocal(dC.pass);
           const shareU = buildInviteShareUrl(dC.pass.invite_token);
           const comm = (el("vgTitle")?.textContent || "本小区").split("·")[0].trim();
-          const shareCardTxt = `【${comm} · 来访通行证】\n受访：${dC.pass.unit_name}（通行码 ${dC.pass.pass_code} · ${dC.pass.duration_label}）\n路线与绑牌：${shareU}`;
+          const ruleHint = dC.pass.multi_entry === false ? "单次入园有效·转发无效" : "有效期内可多次进出";
+          const shareCardTxt = `【${comm} · 来访通行证】\n受访：${dC.pass.unit_name}（通行码 ${dC.pass.pass_code} · ${dC.pass.duration_label} · ${ruleHint}）\n路线与绑牌：${shareU}`;
 
           stg.innerHTML = `<div style="text-align:center;padding:4px 0;display:flex;flex-direction:column;gap:6px;">
-            <span style="font-size:12px;color:var(--green);font-weight:700;">✅ 通行码已生成${
-              dC.pass.plate_number ? " · 已绑 " + escHtmlAd(dC.pass.plate_number) : ""
+            <span style="font-size:12px;color:var(--green);font-weight:700;">✅ 通行码已生成 · ${escHtmlAd(ruleHint)}${
+              dC.pass.plate_number ? " · " + escHtmlAd(dC.pass.plate_number) : ""
             }</span>
             <div class="vg-vp-code-hero" style="margin:2px 0;">${escHtmlAd(dC.pass.pass_code)}</div>
             <div style="display:flex;gap:8px;justify-content:center;">
@@ -7321,8 +7433,10 @@
             }
             if (dH.ok && (dH.intent === "arrange_visitor" || dH.intent === "arrange_courier")) {
               renderInteractivePlateEditor(dH);
-              const spokenHint = dH.plate
-                ? `已识别访客车牌 ${dH.plate}，请核对分格后点击生成通行码`
+              const spokenHint = dH.province_missing
+                ? "已识别来访车牌后几位，请点选第一格补全省份简称后生成通行码"
+                : dH.plate
+                ? `已识别访客车牌 ${dH.plate}，请核对后生成通行码`
                 : "已为您打开来访通行卡，可点选车牌或直接生成通行码";
               speakText(spokenHint);
               return;
@@ -7353,9 +7467,9 @@
         const ans = dA.answer || dA.speech_text || "";
         state.latestAnswer = ans;
         stg.innerHTML = `<p class="vg-copilot-ans-body" style="margin:0;">${escHtmlAd(ans)}</p>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;gap:8px;flex-wrap:nowrap;">
             <button type="button" class="vg-today-mini-btn" id="vgCpReplayAnsBtn">🔊 重播</button>
-            <button type="button" class="vg-today-mini-btn" id="vgCpSeeMapBtn">🗺️ 图上查看</button>
+            <button type="button" class="vg-today-mini-btn" id="vgCpSeeMapBtn">🗺️ 看图</button>
           </div>`;
         el("vgCpReplayAnsBtn")?.addEventListener("click", () => speakText(ans));
         el("vgCpSeeMapBtn")?.addEventListener("click", () => {

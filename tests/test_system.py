@@ -11291,6 +11291,200 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 s.shutdown()
                 s.server_close()
 
+    def test_prod_council_round15_spoken_2A_homophone_missing_prov_auto_length_pass_expiry_and_single_use_courier(self):
+        """
+        Round-15 permanent regression suite:
+          1) Exact user screenshot bug (`"今天亲戚过来，他的车牌号是2A3Q7X9。"`):
+             - Decodes `2` (`èr` ≈ `è`) before `A3Q7X9` as `鄂A3Q7X9` (7-char oil), NEVER shifting to `鄂A2A3Q7X` or dropping `9`!
+          2) Missing province reminder (`"今天亲戚过来，车牌是A3Q7X9。"`):
+             - Sets `province_missing=True`, `plate=""`, `partial_slots=['', 'A', '3', 'Q', '7', 'X', '9']` instead of silently inventing `鄂`.
+          3) Unified 8-box (`7 + +绿`) auto-length plate editor (no redundant `油车 7位 | 新能源 8位` toggle) & single-row `🗺️ 看图 / ☆ 常用 / 🔊 重播` toolbar.
+          4) Pass Auto-Expiration (`valid_until <= now`):
+             - Eagerly marks SQLite status `EXPIRED`, returns `410` on `/api/visitor/invite` (zero code leak), and blocks gate entry with explicit expiry reason.
+          5) Multi-entry Friends/Family (`short_visit` admits 2+ times within validity) vs One-Time Single-Use Courier (`courier` flips to `USED` on 1st admit, redacts `pass_code`, and blocks forwarded 2nd gate use!).
+        """
+        import time as _time
+        import requests
+        from app.plate_recognizer import decode_spoken_plate_phonetics
+        from app.server import ParkingAppContext, config_manager, create_mobile_http_server
+        from app.voice_gateway import create_voice_http_server
+        from app.security_shield import auth_shield
+
+        # 1) Exact screenshot input: `2A3Q7X9` -> `鄂A3Q7X9` (all 7 chars preserved!)
+        ph_2a = decode_spoken_plate_phonetics("今天亲戚过来，他的车牌号是2A3Q7X9。", default_prov="鄂")
+        self.assertTrue(ph_2a["found"])
+        self.assertFalse(ph_2a["province_missing"])
+        self.assertEqual(ph_2a["best_plate"], "鄂A3Q7X9")
+        self.assertEqual(ph_2a["energy_type"], "oil_7")
+        self.assertNotIn("鄂AA3Q7X", ph_2a["alt_plates"])
+        self.assertNotIn("鄂A2A3Q7", ph_2a["alt_plates"])
+
+        # 2) Omitted province: `车牌是A3Q7X9` -> `province_missing=True`, `best_plate=""`, `partial_slots=['', 'A', '3', 'Q', '7', 'X', '9']`
+        ph_miss = decode_spoken_plate_phonetics("今天亲戚过来，车牌是A3Q7X9。", default_prov="鄂")
+        self.assertTrue(ph_miss["found"])
+        self.assertTrue(ph_miss["province_missing"])
+        self.assertEqual(ph_miss["best_plate"], "")
+        self.assertEqual(ph_miss["partial_slots"], ["", "A", "3", "Q", "7", "X", "9"])
+        self.assertIn("第 1 格", ph_miss["phonetic_hint"])
+
+        # 3) Live HTTP lifecycle: multi-entry visitor vs single-use courier + automatic expiration
+        orig_vg = dict(config_manager.get().get("voice_gateway") or {})
+        orig_vlm = dict(config_manager.get().get("vlm") or {})
+        pat_tok = "r15-patrol-tok-9911"
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace("default", {"patrol_token": pat_tok, "clear_access_token": True})
+        auth_shield.reset_all()
+
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        mp = mob_srv.server_address[1]
+        vp = voice_srv.server_address[1]
+        for s in (mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+
+        try:
+            config_manager.update(
+                {
+                    "voice_gateway": {**orig_vg, "access_token": "", "llm_api_key": ""},
+                    "vlm": {**orig_vlm, "mode": "local_only", "api_key": ""},
+                }
+            )
+
+            # `/api/voice/intent-hub` for both `2A3Q7X9` and missing-province `A3Q7X9`
+            ih_2a = requests.post(
+                f"http://127.0.0.1:{vp}/api/voice/intent-hub",
+                json={"question": "今天亲戚过来，他的车牌号是2A3Q7X9。"},
+                timeout=4,
+            ).json()
+            self.assertEqual(ih_2a["plate"], "鄂A3Q7X9")
+            self.assertFalse(ih_2a["province_missing"])
+
+            ih_miss = requests.post(
+                f"http://127.0.0.1:{vp}/api/voice/intent-hub",
+                json={"question": "今天亲戚过来，车牌是A3Q7X9。"},
+                timeout=4,
+            ).json()
+            self.assertTrue(ih_miss["province_missing"])
+            self.assertEqual(ih_miss["plate"], "")
+            self.assertEqual(ih_miss["partial_slots"], ["", "A", "3", "Q", "7", "X", "9"])
+
+            # A) Friends/Family (`short_visit`) allows MULTIPLE gate admissions within validity!
+            vis_p = ctx.visitor_passes.create_pass(
+                unit_id="3-1",
+                unit_name="3号楼1单元",
+                pass_kind="short_visit",
+                duration_key="4h",
+                plate_number="鄂A3Q7X9",
+            )
+            self.assertTrue(vis_p["multi_entry"])
+            adm1 = requests.post(
+                f"http://127.0.0.1:{mp}/api/patrol/verify-visitor",
+                headers={"X-Workspace-Admin-Token": pat_tok},
+                json={"query": vis_p["pass_code"], "confirm_admit": True},
+                timeout=4,
+            ).json()
+            self.assertTrue(adm1["ok"] and adm1["admitted"])
+            self.assertEqual(adm1["pass"]["entry_count"], 1)
+            self.assertEqual(adm1["pass"]["status"], "ENTERED")
+
+            adm2 = requests.post(
+                f"http://127.0.0.1:{mp}/api/patrol/verify-visitor",
+                headers={"X-Workspace-Admin-Token": pat_tok},
+                json={"query": "鄂A3Q7X9", "confirm_admit": True},
+                timeout=4,
+            ).json()
+            self.assertTrue(adm2["ok"] and adm2["admitted"])
+            self.assertEqual(adm2["pass"]["entry_count"], 2)
+            self.assertEqual(adm2["pass"]["status"], "ENTERED")
+
+            # B) Courier (`courier`) is ONE-TIME SINGLE-USE: 1st admit marks `USED` + redacts `pass_code`; 2nd admit BLOCKED!
+            cour_p = ctx.visitor_passes.create_pass(
+                unit_id="3-1",
+                unit_name="3号楼1单元",
+                pass_kind="courier",
+                duration_key="45m",
+            )
+            self.assertFalse(cour_p["multi_entry"])
+            c_adm1 = requests.post(
+                f"http://127.0.0.1:{mp}/api/patrol/verify-visitor",
+                headers={"X-Workspace-Admin-Token": pat_tok},
+                json={"query": cour_p["pass_code"], "confirm_admit": True},
+                timeout=4,
+            ).json()
+            self.assertTrue(c_adm1["ok"] and c_adm1["admitted"])
+            self.assertEqual(c_adm1["pass"]["status"], "USED")
+
+            # Forwarded `/api/visitor/invite` link immediately redacts 4-digit `pass_code` (`已核销`)!
+            inv_used = requests.get(
+                f"http://127.0.0.1:{vp}/api/visitor/invite?invite_token={cour_p['invite_token']}",
+                timeout=4,
+            ).json()
+            self.assertTrue(inv_used["ok"])
+            self.assertEqual(inv_used["pass"]["pass_code"], "已核销")
+
+            # Forwarded 2nd gate attempt with the same 4-digit code within 45m MUST be rejected (`already_used=True`)!
+            c_adm2 = requests.post(
+                f"http://127.0.0.1:{mp}/api/patrol/verify-visitor",
+                headers={"X-Workspace-Admin-Token": pat_tok},
+                json={"query": cour_p["pass_code"], "confirm_admit": True},
+                timeout=4,
+            ).json()
+            self.assertFalse(c_adm2["ok"])
+            self.assertTrue(c_adm2.get("already_used"))
+            self.assertIn("一次性", c_adm2["error"])
+
+            # C) Auto-Expiration: once `valid_until <= now`, SQLite flips to `EXPIRED`, `/api/visitor/invite` returns `410`, and gate blocks!
+            past_ts = _time.time() - 60.0
+            with ctx.db._connect() as conn:
+                conn.execute(
+                    "UPDATE visitor_passes SET valid_until = ? WHERE pass_id = ?",
+                    (past_ts, vis_p["pass_id"]),
+                )
+
+            inv_exp = requests.get(
+                f"http://127.0.0.1:{vp}/api/visitor/invite?invite_token={vis_p['invite_token']}",
+                timeout=4,
+            )
+            self.assertEqual(inv_exp.status_code, 410)
+            self.assertTrue(inv_exp.json().get("expired"))
+            self.assertNotIn(vis_p["pass_code"], inv_exp.text)
+
+            gate_exp = requests.post(
+                f"http://127.0.0.1:{mp}/api/patrol/verify-visitor",
+                headers={"X-Workspace-Admin-Token": pat_tok},
+                json={"query": vis_p["pass_code"], "confirm_admit": True},
+                timeout=4,
+            ).json()
+            self.assertFalse(gate_exp["ok"])
+            self.assertTrue(gate_exp.get("expired"))
+            self.assertIn("到期", gate_exp["error"])
+
+            # Verify SQLite row itself was eagerly updated to `EXPIRED`
+            with ctx.db._connect() as conn:
+                db_st = conn.execute(
+                    "SELECT status FROM visitor_passes WHERE pass_id = ?", (vis_p["pass_id"],)
+                ).fetchone()["status"]
+            self.assertEqual(db_st, "EXPIRED")
+
+            # D) UI Minimalism invariants: no `vg-plate-energy-seg` toggle, compact single-line chat actions
+            root_dir = Path(__file__).resolve().parents[1]
+            v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+            v_css = (root_dir / "static" / "voice.css").read_text(encoding="utf-8")
+            v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+            self.assertNotIn("vg-plate-energy-seg", v_css)
+            self.assertNotIn("vg-plate-energy-seg", v_js)
+            self.assertIn("🗺️ 看图", v_html)
+            self.assertIn("☆ 常用", v_html)
+            self.assertNotIn("极速引擎 ·", v_js)
+        finally:
+            reg.update_workspace("default", {"clear_patrol_token": True, "clear_access_token": True})
+            config_manager.update({"voice_gateway": orig_vg, "vlm": orig_vlm})
+            auth_shield.reset_all()
+            for s in (mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

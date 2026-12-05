@@ -52,6 +52,7 @@ VISITOR_PASS_KINDS: Dict[str, Dict[str, Any]] = {
         ],
         "require_plate_for_entry": False,
         "pedestrian_only": False,
+        "multi_entry": True,
         "unit_active_cap": 6,
     },
     "courier": {
@@ -63,6 +64,7 @@ VISITOR_PASS_KINDS: Dict[str, Dict[str, Any]] = {
         ],
         "require_plate_for_entry": False,
         "pedestrian_only": True,
+        "multi_entry": False,
         "unit_active_cap": 8,
     },
     "overnight": {
@@ -74,6 +76,7 @@ VISITOR_PASS_KINDS: Dict[str, Dict[str, Any]] = {
         ],
         "require_plate_for_entry": False,
         "pedestrian_only": False,
+        "multi_entry": True,
         "unit_active_cap": 4,
     },
     "service": {
@@ -85,6 +88,7 @@ VISITOR_PASS_KINDS: Dict[str, Dict[str, Any]] = {
         ],
         "require_plate_for_entry": False,
         "pedestrian_only": False,
+        "multi_entry": True,
         "unit_active_cap": 4,
     },
     "family_long": {
@@ -97,6 +101,7 @@ VISITOR_PASS_KINDS: Dict[str, Dict[str, Any]] = {
         ],
         "require_plate_for_entry": True,
         "pedestrian_only": False,
+        "multi_entry": True,
         "unit_active_cap": 2,
     },
 }
@@ -2642,6 +2647,13 @@ class VisitorPassManager:
                 )
             return len(rows)
 
+    def _sweep_expired_passes(self, conn: Any, ws_id: str, now_ts: float) -> None:
+        """Eagerly flip elapsed active/entered passes to `EXPIRED` in SQLite on every read/verify."""
+        conn.execute(
+            "UPDATE visitor_passes SET status = 'EXPIRED' WHERE workspace_id = ? AND valid_until <= ? AND status IN ('PENDING_PLATE', 'ACTIVE', 'ENTERED')",
+            (ws_id, float(now_ts)),
+        )
+
     def _project_pass(self, row_dict: Dict[str, Any], include_patrol_pii: bool = False, now_ts: Optional[float] = None) -> Dict[str, Any]:
         now = float(now_ts if now_ts is not None else time.time())
         st = str(row_dict.get("status") or "PENDING_PLATE")
@@ -2650,6 +2662,7 @@ class VisitorPassManager:
             st = "EXPIRED"
         k_code = str(row_dict.get("pass_kind") or "short_visit")
         k_info = VISITOR_PASS_KINDS.get(k_code) or VISITOR_PASS_KINDS["short_visit"]
+        is_multi = bool(row_dict.get("multi_entry", 1)) and bool(k_info.get("multi_entry", True))
         plate_raw = str(row_dict.get("plate_number") or "")
         phone_raw = str(row_dict.get("visitor_phone") or "")
         out = {
@@ -2664,6 +2677,7 @@ class VisitorPassManager:
             "duration_label": row_dict.get("duration_label") or "",
             "require_plate_for_entry": bool(k_info.get("require_plate_for_entry", False)),
             "pedestrian_only": bool(k_info.get("pedestrian_only", False)),
+            "multi_entry": is_multi,
             "delegated_by_tenant": bool(row_dict.get("delegated_by_id")),
             "host_verified": bool(row_dict.get("host_verified")),
             "host_display_name": str(row_dict.get("host_display_name") or ""),
@@ -2671,9 +2685,10 @@ class VisitorPassManager:
             "plate_masked": mask_plate_public(plate_raw),
             "status": st,
             "entry_count": int(row_dict.get("entry_count") or 0),
+            "last_entered_at": float(row_dict.get("last_entered_at") or 0.0),
             "created_at": float(row_dict.get("created_at") or now),
             "valid_until": valid_until,
-            "remaining_minutes": max(0, int((valid_until - now) // 60)),
+            "remaining_minutes": 0 if st in ("EXPIRED", "REVOKED", "USED") else max(0, int((valid_until - now) // 60)),
             "note": row_dict.get("note") or "",
         }
         if include_patrol_pii:
@@ -2741,6 +2756,7 @@ class VisitorPassManager:
             invite_token = secrets.token_urlsafe(12)[:16]
             pass_code = self._mint_unique_4digit_code(conn, ws_id, now)
             init_status = "ACTIVE" if (norm_plate or k_meta.get("pedestrian_only")) else "PENDING_PLATE"
+            allow_multi = 1 if k_meta.get("multi_entry", True) else 0
 
             conn.execute(
                 """
@@ -2749,7 +2765,7 @@ class VisitorPassManager:
                     pass_kind, duration_key, duration_label, plate_number, visitor_phone,
                     note, status, multi_entry, entry_count, created_at, valid_until, pii_scrubbed,
                     delegated_by_id, host_display_name, host_verified
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, 0, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?)
                 """,
                 (
                     pass_id,
@@ -2765,6 +2781,7 @@ class VisitorPassManager:
                     clean_phone,
                     clean_note,
                     init_status,
+                    allow_multi,
                     now,
                     valid_until,
                     str(delegated_by_id or "")[:32],
@@ -2784,8 +2801,10 @@ class VisitorPassManager:
         tok = str(invite_token or "").strip()
         if len(tok) < 8:
             return None
+        now = float(now_ts if now_ts is not None else time.time())
         ws_id = self._ws_id()
         with self._lock, self.db._connect() as conn:
+            self._sweep_expired_passes(conn, ws_id, now)
             row = conn.execute(
                 "SELECT * FROM visitor_passes WHERE workspace_id = ? AND invite_token = ?",
                 (ws_id, tok),
@@ -2793,7 +2812,7 @@ class VisitorPassManager:
             if not row:
                 return None
             rdict = dict(row)
-        proj = self._project_pass(rdict, include_patrol_pii=False, now_ts=now_ts)
+        proj = self._project_pass(rdict, include_patrol_pii=False, now_ts=now)
         proj["plate_number"] = rdict.get("plate_number") or ""
         proj["has_phone"] = bool(rdict.get("visitor_phone"))
         return proj
@@ -2949,6 +2968,7 @@ class VisitorPassManager:
         ws_id = self._ws_id()
         now = time.time()
         with self._lock, self.db._connect() as conn:
+            self._sweep_expired_passes(conn, ws_id, now)
             rows = conn.execute(
                 "SELECT * FROM visitor_passes WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?",
                 (ws_id, max(1, min(100, int(limit)))),
@@ -2966,8 +2986,9 @@ class VisitorPassManager:
     ) -> Dict[str, Any]:
         """
         Guard gate lookup & admission by 4-digit code, spoken text, or license plate:
-        - Supports `bind_plate` so an unbound short-visit code (`8392`) can bind a snapped plate + admit in 1 step!
-        - Enforces `require_plate_for_entry` on `family_long` passes unless `bind_plate` is supplied right now.
+        - Eagerly sweeps expired passes (`valid_until <= now` -> `EXPIRED`).
+        - Family/friends passes (`multi_entry=True`) support unlimited re-entries within `valid_until`.
+        - Courier passes (`multi_entry=False`) transition to `USED` on 1st admission and block forwarding/re-use!
         """
         now = float(now_ts if now_ts is not None else time.time())
         ws_id = self._ws_id()
@@ -2981,6 +3002,7 @@ class VisitorPassManager:
             return {"ok": False, "matched": False, "error": "请输入 4 位通行码、车牌号或直接拍照/语音识别"}
 
         with self._lock, self.db._connect() as conn:
+            self._sweep_expired_passes(conn, ws_id, now)
             candidates = [
                 dict(r)
                 for r in conn.execute(
@@ -2989,25 +3011,60 @@ class VisitorPassManager:
                 ).fetchall()
             ]
 
-            matched_row: Optional[Dict[str, Any]] = None
-            fuzzy_used = False
-            for r in candidates:
-                if float(r["valid_until"]) <= now:
-                    continue
+            def _row_matches_query(r: Dict[str, Any]) -> Tuple[bool, bool]:
                 if code_q and str(r["pass_code"]) == code_q:
-                    matched_row = r
-                    break
+                    return True, False
                 r_plate = str(r.get("plate_number") or "")
                 if plate_q and r_plate:
                     if r_plate == plate_q or (len(plate_q) >= 5 and r_plate.endswith(plate_q)):
-                        matched_row = r
-                        break
+                        return True, False
                     if plates_fuzzy_equivalent(r_plate, plate_q):
-                        matched_row = r
-                        fuzzy_used = True
-                        break
+                        return True, True
+                return False, False
+
+            matched_row: Optional[Dict[str, Any]] = None
+            stale_row: Optional[Dict[str, Any]] = None
+            fuzzy_used = False
+            for r in candidates:
+                hit, is_fuz = _row_matches_query(r)
+                if not hit:
+                    continue
+                r_st = str(r.get("status") or "")
+                if float(r["valid_until"]) > now and r_st not in ("EXPIRED", "USED", "REVOKED"):
+                    matched_row = r
+                    fuzzy_used = is_fuz
+                    break
+                if stale_row is None:
+                    stale_row = r
 
             if not matched_row:
+                if stale_row is not None:
+                    st_proj = self._project_pass(stale_row, include_patrol_pii=True, now_ts=now)
+                    if stale_row.get("status") == "USED" or (not st_proj.get("multi_entry") and int(stale_row.get("entry_count") or 0) >= 1):
+                        used_hm = (
+                            datetime.datetime.fromtimestamp(float(stale_row.get("last_entered_at") or now)).strftime("%H:%M")
+                            if stale_row.get("last_entered_at")
+                            else "刚才"
+                        )
+                        return {
+                            "ok": False,
+                            "matched": True,
+                            "already_used": True,
+                            "extracted_code": code_q,
+                            "extracted_plate": plate_q,
+                            "error": f"🚫 该外卖/闪送码为一次性凭证，已于 {used_hm} 核销入园，严禁转发二次使用",
+                            "pass": st_proj,
+                        }
+                    exp_hm = datetime.datetime.fromtimestamp(float(stale_row["valid_until"])).strftime("%H:%M")
+                    return {
+                        "ok": False,
+                        "matched": True,
+                        "expired": True,
+                        "extracted_code": code_q,
+                        "extracted_plate": plate_q,
+                        "error": f"⏰ 该通行码已于 {exp_hm} 到期自动失效，请勿放行（需业主重新发放或顺延）",
+                        "pass": st_proj,
+                    }
                 return {
                     "ok": True,
                     "matched": False,
@@ -3019,12 +3076,21 @@ class VisitorPassManager:
             eff_plate = norm_bind_plate or str(matched_row.get("plate_number") or "")
             k_meta = VISITOR_PASS_KINDS.get(matched_row["pass_kind"]) or VISITOR_PASS_KINDS["short_visit"]
             is_ped_only = bool(k_meta.get("pedestrian_only", False))
+            is_multi = bool(matched_row.get("multi_entry", 1)) and bool(k_meta.get("multi_entry", True))
             if is_ped_only and (norm_bind_plate or method in ("plate_ocr", "snap_bind")):
                 return {
                     "ok": False,
                     "matched": True,
                     "pedestrian_only": True,
                     "error": "🛵 该码为外卖/闪送人行寻楼码，仅限骑行或步行入园，不可用于机动车抬杆放行",
+                    "pass": self._project_pass(matched_row, include_patrol_pii=True, now_ts=now),
+                }
+            if not is_multi and int(matched_row.get("entry_count") or 0) >= 1:
+                return {
+                    "ok": False,
+                    "matched": True,
+                    "already_used": True,
+                    "error": "🚫 该外卖/闪送码为一次性凭证，已核销入园，不可转发重复使用",
                     "pass": self._project_pass(matched_row, include_patrol_pii=True, now_ts=now),
                 }
             needs_plate = bool(k_meta.get("require_plate_for_entry", False)) and not eff_plate
@@ -3051,16 +3117,20 @@ class VisitorPassManager:
                         "pass": self._project_pass(matched_row, include_patrol_pii=True, now_ts=now),
                     }
                 new_cnt = int(matched_row.get("entry_count") or 0) + 1
+                # Multi-entry passes (`short_visit`/`overnight`/`family_long`/`service`) stay `ENTERED` for repeat entry;
+                # One-time courier passes (`multi_entry=False`) immediately transition to `USED` (`一次性核销即焚`)!
+                admit_status = "ENTERED" if is_multi else "USED"
                 conn.execute(
                     """
                     UPDATE visitor_passes
-                    SET status = 'ENTERED', entry_count = ?, last_entered_at = ?, verified_by = ?
+                    SET status = ?, entry_count = ?, last_entered_at = ?, verified_by = ?
                     WHERE pass_id = ?
                     """,
-                    (new_cnt, now, str(method or "code")[:24], matched_row["pass_id"]),
+                    (admit_status, new_cnt, now, str(method or "code")[:24], matched_row["pass_id"]),
                 )
-                matched_row["status"] = "ENTERED"
+                matched_row["status"] = admit_status
                 matched_row["entry_count"] = new_cnt
+                matched_row["last_entered_at"] = now
                 admitted_now = True
 
         proj = self._project_pass(matched_row, include_patrol_pii=True, now_ts=now)
@@ -3638,10 +3708,32 @@ def try_handle_visitor_and_inspection_http(
 
         if path == "/api/visitor/invite":
             inv_tok = str((qs.get("invite_token") or qs.get("visit") or [""])[0]).strip()
-            rec = vp_mgr.get_by_invite_token(inv_tok)
+            now_inv = time.time()
+            rec = vp_mgr.get_by_invite_token(inv_tok, now_ts=now_inv)
             if not rec:
                 handler._send_json({"ok": False, "error": "来访邀约链接无效或已失效"}, 404)
                 return True
+            st_inv = str(rec.get("status") or "")
+            if st_inv == "REVOKED":
+                handler._send_json({"ok": False, "revoked": True, "error": "该来访通行码已被业主作废"}, 410)
+                return True
+            if st_inv == "EXPIRED":
+                handler._send_json({"ok": False, "expired": True, "error": "该通行码已到期自动失效，请联系业主重新发放"}, 410)
+                return True
+            if st_inv == "USED":
+                # One-time courier pass already scanned at gate:
+                # Immediately wipe 4-digit gate code so forwarding to another person CANNOT pass the gate;
+                # keep indoor walking map for 10m so the admitted rider can finish delivering to the unit door!
+                entered_ago = now_inv - float(rec.get("last_entered_at") or 0.0)
+                if entered_ago > 600.0:
+                    handler._send_json(
+                        {"ok": False, "used": True, "error": "该外卖寻楼码已完成单次入园核销并失效，无法再次使用"},
+                        410,
+                    )
+                    return True
+                rec = dict(rec)
+                rec["pass_code"] = "已核销"
+
             ws_pub = ctx.get_public_workspace_profile(include_templates=False)
             is_ped = bool(rec.get("pedestrian_only"))
             wayfinding = build_sanitized_wayfinding_payload(
@@ -3650,7 +3742,11 @@ def try_handle_visitor_and_inspection_http(
                 pedestrian_only=is_ped,
             )
             if is_ped:
-                welcome_txt = f"骑手您好，送往{rec['unit_name']}：{wayfinding['summary_instruction']}。"
+                welcome_txt = (
+                    f"单次入园码已核销（转发无效），送往{rec['unit_name']}：{wayfinding['summary_instruction']}。"
+                    if st_inv == "USED"
+                    else f"骑手您好，送往{rec['unit_name']}：{wayfinding['summary_instruction']}。"
+                )
                 rec_park_out = {"total_effective_free": 0, "primary": None, "voice_text": welcome_txt}
             else:
                 rec_park = ctx.recommender.recommend(
@@ -3694,9 +3790,13 @@ def try_handle_visitor_and_inspection_http(
             target_uid = str((qs.get("unit_id") or [""])[0]).strip()
 
             if inv_tok:
-                rec_w = vp_mgr.get_by_invite_token(inv_tok)
+                now_wf = time.time()
+                rec_w = vp_mgr.get_by_invite_token(inv_tok, now_ts=now_wf)
                 if not rec_w or rec_w.get("status") in ("REVOKED", "EXPIRED"):
                     handler._send_json({"ok": False, "error": "通行证已失效"}, 404)
+                    return True
+                if rec_w.get("status") == "USED" and (now_wf - float(rec_w.get("last_entered_at") or 0.0)) > 600.0:
+                    handler._send_json({"ok": False, "error": "一次性寻楼码已完成配送失效"}, 410)
                     return True
                 target_uid = rec_w["unit_id"]
                 ped_only = ped_only or bool(rec_w.get("pedestrian_only"))

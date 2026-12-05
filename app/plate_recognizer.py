@@ -224,11 +224,25 @@ def decode_spoken_plate_phonetics(
 ) -> Dict[str, Any]:
     """
     Syllable-lattice phonetic plate decoder for noisy Mandarin/dialect ASR transcripts:
-    Recovers `鄂A13Q7X9` (8-char NEV) & `鄂A3Q7X9` (7-char oil) from transcripts like `'今天下午呃额13Q7X9汇过来。'`.
+    - Recovers `鄂A3Q7X9` from `'今天亲戚过来，他的车牌号是2A3Q7X9。'` (ASR heard `'鄂'` `è` as `'2'` `èr` before `A3Q7X9`!).
+    - Recovers `鄂A13Q7X9` & `鄂A3Q7X9` from `'今天下午呃额13Q7X9汇过来。'`.
+    - Detects omitted province (`'车牌是A3Q7X9'`) -> `province_missing=True`, `partial_slots=['', 'A', '3', 'Q', '7', 'X', '9']`
+      so the UI highlights Slot 1 (`省?`) and prompts the user to pick the province instead of silently inventing one!
     """
     s0 = str(raw_speech or "").strip()
     if not s0:
-        return {"found": False, "best_plate": "", "energy_type": "oil_7", "uncertain": False, "prov_candidates": [], "letter_candidates": [], "alt_plates": []}
+        return {
+            "found": False,
+            "best_plate": "",
+            "energy_type": "oil_7",
+            "uncertain": False,
+            "province_missing": False,
+            "partial_slots": [],
+            "phonetic_hint": "",
+            "prov_candidates": [],
+            "letter_candidates": [],
+            "alt_plates": [],
+        }
 
     # Strip trailing time/visitor verbs before scanning plate tokens so '3栋' or '4小时' isn't glued into the plate
     s_work = re.sub(r"(\d+)\s*(?:号楼|栋|幢|座|单元|室|小时|分钟|天)", " ", s0)
@@ -245,21 +259,33 @@ def decode_spoken_plate_phonetics(
                 "best_plate": p,
                 "energy_type": chk["energy_type"],
                 "uncertain": False,
-                "prov_candidates": [p[0], default_prov, "粤", "沪", "浙"],
-                "letter_candidates": [p[1], "A", "B", "C", "D"],
+                "province_missing": False,
+                "partial_slots": list(p),
+                "phonetic_hint": "",
+                "prov_candidates": list(dict.fromkeys([p[0], default_prov, "粤", "沪", "浙", "京", "苏", "川"])),
+                "letter_candidates": list(dict.fromkeys([p[1], "A", "B", "C", "D"])),
                 "alt_plates": [],
             }
 
-    # Build phonetic normalized stream:
-    # Step 1: Detect double-syllable `[Province Homophone][Letter Homophone][5~6 alnum]` (e.g. `呃额13Q7X9` -> `鄂` + `A` + `13Q7X9`!)
     detected_prov = ""
     detected_letter = ""
     tail_raw = ""
+    phonetic_hint = ""
+    matched_homophone_char = ""
 
     prov_lookup: Dict[str, str] = {}
     for real_p, homos in PROVINCE_PHONETIC_CLUSTERS:
         for h in homos:
             prov_lookup.setdefault(h, real_p)
+
+    # Digit-to-province ASR homophone table ONLY when followed immediately by `[CityLetter][5~6 alnum]` (e.g. `2A3Q7X9` -> `鄂A3Q7X9`!)
+    digit_prov_homophones: Dict[str, str] = {
+        "2": "鄂",  # èr ≈ è (most common ASR error for 鄂!)
+        "4": "川",  # sì -> 四川
+        "6": "鲁",  # liù ≈ lǔ
+        "7": "青",  # qī ≈ qīng
+        "9": "津",  # jiǔ ≈ jīn
+    }
 
     # Multi-char letter tokens first (`艾弗`->`F`, etc.), then 1-char letter homophones ONLY right after a province char/homophone
     s_letters = s_work
@@ -268,7 +294,6 @@ def decode_spoken_plate_phonetics(
             if len(tok) >= 2 and tok in s_letters:
                 s_letters = s_letters.replace(tok, ltr)
 
-    # Scan every position for `[prov_homophone] + optional [letter_homophone] + [alnum/spoken_digits]{4,7}`
     s_digits = s_letters.translate(SPOKEN_DIGIT_MAP)
     letter_1char: Dict[str, str] = {}
     for single_toks, ltr in LETTER_PHONETIC_TOKENS:
@@ -276,49 +301,106 @@ def decode_spoken_plate_phonetics(
             if len(tok) == 1:
                 letter_1char.setdefault(tok, ltr)
 
-    best_span_score = -1
-    for i, ch in enumerate(s_digits):
-        p_cand = prov_lookup.get(ch, "")
-        if not p_cand or i + 1 >= len(s_digits):
-            continue
-        nxt = s_digits[i + 1]
-        l_cand = ""
-        rest_start = i + 1
-        if nxt.upper() in VALID_PLATE_LETTERS:
-            l_cand = nxt.upper()
-            rest_start = i + 2
-        elif nxt in letter_1char:
-            l_cand = letter_1char[nxt]
-            rest_start = i + 2
-        elif nxt in ("1", "2") and i + 7 <= len(s_digits):
-            # e.g. `饿13Q7X9` where ASR heard `A` as `1`
-            l_cand = "A"
-            rest_start = i + 2
+    # Step 1A: Check `[ASR-digit-homophone][ValidLetter][5~6 alnum]` (e.g. `2A3Q7X9` or `2AD3Q7X9`)!
+    m_dig_prov = re.search(r"(?<![A-Za-z0-9])([24679])([A-HJ-NP-Za-hj-np-z])([A-Za-z0-9]{5,6})(?![A-Za-z0-9])", s_digits)
+    if m_dig_prov:
+        d_ch, l_ch, t_part = m_dig_prov.group(1), m_dig_prov.group(2).upper(), m_dig_prov.group(3).upper()
+        if any(c.isdigit() for c in t_part):
+            detected_prov = digit_prov_homophones.get(d_ch, default_prov)
+            detected_letter = l_ch
+            tail_raw = t_part.replace("I", "1").replace("O", "0")
+            matched_homophone_char = d_ch
+            phonetic_hint = f"语音首字「{d_ch}」已匹配省简称「{detected_prov}」，如有误请点第 1 格修改"
 
-        m_tail = re.match(r"([A-Za-z0-9]{4,7})", s_digits[rest_start:])
-        if m_tail:
-            t_str = m_tail.group(1).upper()
-            # Clean I->1, O->0 in tail
-            t_str = t_str.replace("I", "1").replace("O", "0")
-            score = len(t_str) + (3 if l_cand else 0) + (2 if ch in CN_PROVINCES else 1)
-            if score > best_span_score and len(t_str) >= 4:
-                best_span_score = score
-                detected_prov = p_cand
-                detected_letter = l_cand or "A"
-                tail_raw = t_str[:6]
-
-    # Fallback: bare 5~7 alphanumeric block inside a visitor context sentence (e.g. `今天下午13Q7X9过来`)
+    # Step 1B: Scan `[Chinese province / homophone] + [letter / homophone] + [alnum]{4,6}` (e.g. `呃额13Q7X9`)
     if not tail_raw:
-        m_bare = re.search(r"([A-Za-z0-9]{5,7})", s_digits)
+        best_span_score = -1
+        for i, ch in enumerate(s_digits):
+            p_cand = prov_lookup.get(ch, "")
+            if not p_cand or i + 1 >= len(s_digits):
+                continue
+            nxt = s_digits[i + 1]
+            l_cand = ""
+            rest_start = i + 1
+            if nxt.upper() in VALID_PLATE_LETTERS:
+                l_cand = nxt.upper()
+                rest_start = i + 2
+            elif nxt in letter_1char:
+                l_cand = letter_1char[nxt]
+                rest_start = i + 2
+            elif nxt in ("1", "2") and i + 7 <= len(s_digits):
+                l_cand = "A"
+                rest_start = i + 2
+
+            m_tail = re.match(r"([A-Za-z0-9]{4,7})", s_digits[rest_start:])
+            if m_tail:
+                t_str = m_tail.group(1).upper().replace("I", "1").replace("O", "0")
+                score = len(t_str) + (3 if l_cand else 0) + (2 if ch in CN_PROVINCES else 1)
+                if score > best_span_score and len(t_str) >= 4:
+                    best_span_score = score
+                    detected_prov = p_cand
+                    detected_letter = l_cand or "A"
+                    tail_raw = t_str[:6]
+                    matched_homophone_char = ch
+                    if ch not in CN_PROVINCES:
+                        phonetic_hint = f"已根据同音匹配「{detected_prov}{detected_letter}」，请核对车牌"
+
+    # Step 2: User spoke `[Letter][5~6 alnum]` (`A3Q7X9` / `AD3Q7X9`) or `[5~6 alnum]` (`3Q7X9`) WITHOUT saying a province!
+    if not tail_raw:
+        m_no_prov_ltr = re.search(r"(?<![A-Za-z0-9])([A-HJ-NP-Za-hj-np-z])([A-Za-z0-9]{5,6})(?![A-Za-z0-9])", s_digits)
+        if m_no_prov_ltr and any(c.isdigit() for c in m_no_prov_ltr.group(2)):
+            ltr_only = m_no_prov_ltr.group(1).upper()
+            t_clean = m_no_prov_ltr.group(2).upper().replace("I", "1").replace("O", "0")
+            p_slots = ["", ltr_only, *list(t_clean[:6])]
+            # Check if workspace known_plates uniquely resolves the missing province!
+            if known_plates:
+                kp_hits = [
+                    str(kp).strip().upper()
+                    for kp in known_plates
+                    if len(str(kp).strip()) == (1 + 1 + len(t_clean)) and str(kp).strip().upper()[1:] == f"{ltr_only}{t_clean}"
+                ]
+                if len(kp_hits) == 1:
+                    hit_p = kp_hits[0]
+                    return {
+                        "found": True,
+                        "best_plate": hit_p,
+                        "energy_type": "nev_8" if len(hit_p) == 8 else "oil_7",
+                        "uncertain": True,
+                        "province_missing": False,
+                        "partial_slots": list(hit_p),
+                        "phonetic_hint": f"已按本院常客记录自动补全省简称「{hit_p[0]}」，请确认",
+                        "prov_candidates": list(dict.fromkeys([hit_p[0], default_prov, "粤", "沪", "京", "浙", "苏", "川"])),
+                        "letter_candidates": list(dict.fromkeys([ltr_only, "A", "B", "C", "D"])),
+                        "alt_plates": [],
+                    }
+            return {
+                "found": True,
+                "best_plate": "",
+                "energy_type": "nev_8" if len(t_clean) == 6 else "oil_7",
+                "uncertain": True,
+                "province_missing": True,
+                "partial_slots": p_slots,
+                "phonetic_hint": "未识别到首字省份简称，请点选第 1 格补全",
+                "prov_candidates": list(dict.fromkeys([default_prov, "鄂", "粤", "沪", "京", "浙", "苏", "川", "豫"])),
+                "letter_candidates": list(dict.fromkeys([ltr_only, "A", "B", "C", "D", "E"])),
+                "alt_plates": [],
+            }
+
+        m_bare = re.search(r"(?<![A-Za-z0-9])([A-Za-z0-9]{5,6})(?![A-Za-z0-9])", s_digits)
         if m_bare and any(c.isdigit() for c in m_bare.group(1)):
-            raw_blk = m_bare.group(1).upper()
-            detected_prov = default_prov
-            if raw_blk[0] in VALID_PLATE_LETTERS:
-                detected_letter = raw_blk[0]
-                tail_raw = raw_blk[1:7].replace("I", "1").replace("O", "0")
-            else:
-                detected_letter = "A"
-                tail_raw = raw_blk[:6].replace("I", "1").replace("O", "0")
+            t_only = m_bare.group(1).upper().replace("I", "1").replace("O", "0")
+            return {
+                "found": True,
+                "best_plate": "",
+                "energy_type": "nev_8" if len(t_only) == 6 else "oil_7",
+                "uncertain": True,
+                "province_missing": True,
+                "partial_slots": ["", "", *list(t_only[:6])],
+                "phonetic_hint": "未听清省份简称与发牌字母，请点选前 2 格补全",
+                "prov_candidates": list(dict.fromkeys([default_prov, "鄂", "粤", "沪", "京", "浙", "苏", "川", "豫"])),
+                "letter_candidates": ["A", "B", "C", "D", "E", "F"],
+                "alt_plates": [],
+            }
 
     if not tail_raw:
         return {
@@ -326,31 +408,28 @@ def decode_spoken_plate_phonetics(
             "best_plate": "",
             "energy_type": "oil_7",
             "uncertain": False,
+            "province_missing": False,
+            "partial_slots": [],
+            "phonetic_hint": "",
             "prov_candidates": [default_prov, "粤", "沪", "京", "浙", "苏", "川"],
             "letter_candidates": ["A", "B", "C", "D", "E"],
             "alt_plates": [],
         }
 
-    # Build 7-char oil vs 8-char NEV candidates
+    # Build 7-char oil vs 8-char NEV candidates cleanly without duplicating slot-1/slot-2!
     alt_plates: List[str] = []
     if len(tail_raw) >= 6:
         primary_plate = f"{detected_prov}{detected_letter}{tail_raw[:6]}"
         energy = "nev_8"
-        # Also offer 7-char oil alternative in case the first digit `1` was part of `A` (`呃额13Q7X9` -> `鄂A3Q7X9`)
-        alt_7 = f"{detected_prov}{detected_letter}{tail_raw[1:6]}"
-        if len(alt_7) == 7:
-            alt_plates.append(alt_7)
-        alt_7_trim = f"{detected_prov}{detected_letter}{tail_raw[:5]}"
-        if len(alt_7_trim) == 7 and alt_7_trim not in alt_plates:
-            alt_plates.append(alt_7_trim)
-    elif len(tail_raw) == 5:
-        primary_plate = f"{detected_prov}{detected_letter}{tail_raw}"
-        energy = "oil_7"
+        # Only offer `tail_raw[1:6]` 7-char oil alternative when slot-3 digit `1`/`2` could be ASR bleed of `A` (`呃额13Q7X9` -> `鄂A3Q7X9`)
+        if matched_homophone_char not in digit_prov_homophones:
+            alt_7 = f"{detected_prov}{detected_letter}{tail_raw[1:6]}"
+            if len(alt_7) == 7 and validate_plate_poka_yoke(alt_7)["valid"]:
+                alt_plates.append(alt_7)
     else:
         primary_plate = f"{detected_prov}{detected_letter}{tail_raw}"
         energy = "oil_7"
 
-    # Cross-check against known frequent visitor / tenant plates in this workspace (fuzzy edit distance <= 2!)
     if known_plates:
         for kp in known_plates:
             kp_u = str(kp or "").strip().upper()
@@ -369,9 +448,12 @@ def decode_spoken_plate_phonetics(
         "best_plate": primary_plate,
         "energy_type": energy,
         "uncertain": True,
+        "province_missing": False,
+        "partial_slots": list(primary_plate),
+        "phonetic_hint": phonetic_hint,
         "prov_candidates": prov_cands,
         "letter_candidates": ltr_cands,
-        "alt_plates": alt_plates[:3],
+        "alt_plates": [ap for ap in alt_plates if ap != primary_plate][:3],
     }
 
 
@@ -1079,9 +1161,11 @@ def classify_voice_intent_hub(
                 "- arrange_courier：外卖、快递、闪送、跑腿寻楼\n"
                 "- today_brief：询问今日通知、待办、通行码或租约到期情况\n"
                 "- parking_qa：询问空车位、停哪最近、充电桩、SUV宽位、周边洗车优惠\n"
-                "车牌纠偏规则：语音常把『鄂A』听成『呃额/饿诶/2A』，『粤B』听成『月币』，国内油车严格7位、新能源严格8位（不含I和O）。\n"
+                "车牌纠偏铁律：\n"
+                "1. 语音常把首字『鄂』听成数字『2』或『呃/饿』（如『2A3Q7X9』实为7位油车『鄂A3Q7X9』，严禁在2A前再套鄂A导致吞掉末位9！）；『粤B』常听成『月币』。\n"
+                "2. 若用户完全没说首字省份（如只说『车牌A3Q7X9』或『3Q7X9』），plate必须填空字符串\"\"，不要擅自编造省份。\n"
                 f"本小区单元号参考：[{unit_ids_sample}]。\n"
-                '仅输出一行JSON：{"intent":"arrange_visitor","plate":"鄂A13Q7X9","energy_type":"nev_8","unit_id":"","pass_kind":"short_visit","duration_key":"today"}'
+                '仅输出一行JSON：{"intent":"arrange_visitor","plate":"鄂A3Q7X9","unit_id":"","pass_kind":"short_visit","duration_key":"today"}'
             )
             http_post = post_fn or requests.post
             try:
@@ -1124,9 +1208,22 @@ def classify_voice_intent_hub(
                 pass
 
     final_intent = ai_intent or det_intent
-    best_plate = ai_plate or phonetic_res["best_plate"] or base_inv.get("plate_number") or ""
-    p_check = validate_plate_poka_yoke(best_plate) if best_plate else {"valid": False, "plate": "", "energy_type": phonetic_res["energy_type"]}
-    eff_plate = p_check["plate"] if p_check["valid"] else best_plate
+    prov_missing = bool(phonetic_res.get("province_missing"))
+    if prov_missing:
+        # User omitted province in speech -> NEVER let LLM silently invent a province; prompt user on Slot 1!
+        eff_plate = ""
+        partial_slots = list(phonetic_res.get("partial_slots") or [])
+    else:
+        ph_best = phonetic_res["best_plate"]
+        # Guard against LLM shifting `2A3Q7X9` -> `鄂A2A3Q7X` (dropping trailing char of phonetic lattice!)
+        if ph_best and ai_plate and ph_best[-1] != ai_plate[-1] and ph_best[-1] in q.upper():
+            best_plate = ph_best
+        else:
+            best_plate = ai_plate or ph_best or base_inv.get("plate_number") or ""
+        p_check = validate_plate_poka_yoke(best_plate) if best_plate else {"valid": False, "plate": "", "energy_type": phonetic_res["energy_type"]}
+        eff_plate = p_check["plate"] if p_check["valid"] else best_plate
+        partial_slots = list(eff_plate) if eff_plate else list(phonetic_res.get("partial_slots") or [])
+
     eff_energy = "nev_8" if len(eff_plate) == 8 else ("oil_7" if len(eff_plate) == 7 else phonetic_res["energy_type"])
     eff_unit = ai_unit or base_inv.get("unit_id") or current_unit_id or (units[0]["unit_id"] if units else "1-1")
     eff_kind = "courier" if final_intent == "arrange_courier" else (ai_kind if ai_kind in ("short_visit", "overnight", "family_long", "service") else base_inv.get("pass_kind") or "short_visit")
@@ -1142,7 +1239,10 @@ def classify_voice_intent_hub(
         "duration_key": eff_dur,
         "plate": eff_plate,
         "energy_type": eff_energy,
-        "plate_uncertain": bool(phonetic_res["uncertain"] or not p_check.get("valid")),
+        "province_missing": prov_missing,
+        "partial_slots": partial_slots,
+        "phonetic_hint": str(phonetic_res.get("phonetic_hint") or ""),
+        "plate_uncertain": bool(prov_missing or phonetic_res["uncertain"] or (eff_plate and len(eff_plate) not in (7, 8))),
         "prov_candidates": phonetic_res["prov_candidates"],
         "letter_candidates": phonetic_res["letter_candidates"],
         "alt_plates": [p for p in phonetic_res["alt_plates"] if p != eff_plate][:3],

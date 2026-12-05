@@ -583,12 +583,13 @@ def _match_single_glyph(
         top_ncc, top_p = prov_scored[0]
         sec_ncc = prov_scored[1][0] if len(prov_scored) > 1 else 0.0
         p_margin = max(0.0, top_ncc - sec_ncc)
-        p_conf = min(0.99, max(0.0, top_ncc * 1.08 + p_margin * 0.95))
-        if p_margin < 0.035:
+        p_conf = min(0.99, max(0.0, top_ncc * 1.18 + p_margin * 1.15))
+        if top_ncc < 0.52 or p_margin < 0.012:
             p_conf = min(p_conf, 0.74)
         return top_p, p_conf, [c for _, c in prov_scored[:3]]
 
     # Narrow glyph fast-path (`1` has uniquely slim bounding width before resize!)
+    obs_pad1 = cv2.copyMakeBorder(obs_f, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0.0)
     scored: List[Tuple[float, str]] = []
     for ch, t_list in templates_map.items():
         if ch == "1" and h_w_ratio >= 3.4:
@@ -600,8 +601,10 @@ def _match_single_glyph(
             inter = float(np.sum(np.minimum(obs_f, tp_f)))
             union = float(np.sum(np.maximum(obs_f, tp_f))) + 1e-5
             iou = inter / union
-            if iou > best_iou:
-                best_iou = iou
+            ncc1 = max(0.0, float(cv2.matchTemplate(obs_pad1, tp_f, cv2.TM_CCOEFF_NORMED).max()))
+            comb = max(iou, 0.45 * iou + 0.55 * ncc1)
+            if comb > best_iou:
+                best_iou = comb
         if enforce_holes and ch != "1":
             exp_holes = _GLYPH_HOLES.get(ch, 0)
             if exp_holes != obs_holes:

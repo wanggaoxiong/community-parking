@@ -24,12 +24,11 @@ def render_patrol_guard_html(community_name: str, workspace_id: str = "default")
 <link rel="icon" type="image/svg+xml" href="/brand/steward-patrol-shield.svg"/>
 <title>{esc(community_name)} · 物业巡逻管家工作台</title>
 <style>
-:root{{color-scheme:light dark;--cp-font-scale:1;--bg:#f2f4f7;--card:#ffffff;--sub:#f5f7fa;--text:#1d1d1f;--muted:#6e6e73;--line:rgba(15,23,42,0.09);--green:#059669;--amber:#d97706;--accent:#0071e3;--active-tint:rgba(0,113,227,0.065);--active-border:rgba(0,113,227,0.28)}}
+:root{{color-scheme:light dark;--cp-font-scale:1;--cp-badge-scale:1;--bg:#f2f4f7;--card:#ffffff;--sub:#f5f7fa;--text:#1d1d1f;--muted:#6e6e73;--line:rgba(15,23,42,0.09);--green:#059669;--amber:#d97706;--accent:#0071e3;--active-tint:rgba(0,113,227,0.065);--active-border:rgba(0,113,227,0.28)}}
 @media (prefers-color-scheme: dark){{:root{{--bg:#0b0f17;--card:#161b26;--sub:#1e293b;--text:#f8fafc;--muted:#94a3b8;--line:rgba(148,163,184,0.18);--green:#10b981;--amber:#f59e0b;--accent:#38bdf8;--active-tint:rgba(56,189,248,0.095);--active-border:rgba(56,189,248,0.34)}}}}
-html.font-scale-lg{{--cp-font-scale:1.14}}
-html.font-scale-xl{{--cp-font-scale:1.26}}
-@supports (zoom: 1.14){{html.font-scale-lg .shell,html.font-scale-xl .shell,html.font-scale-lg .act-sheet,html.font-scale-xl .act-sheet{{zoom:var(--cp-font-scale)}}}}
-@supports not (zoom: 1.14){{html.font-scale-lg{{font-size:114%}}html.font-scale-xl{{font-size:126%}}}}
+/* Selective Reading-Only [Aa] Scale: locks topbar, buttons & 4-wheel lock drum at 100%, scales key figures & summaries */
+html.font-scale-lg{{--cp-font-scale:1.14;--cp-badge-scale:1.09}}
+html.font-scale-xl{{--cp-font-scale:1.26;--cp-badge-scale:1.16}}
 [hidden]{{display:none !important}}
 *{{box-sizing:border-box;-webkit-tap-highlight-color:transparent}}
 body{{margin:0;padding:12px 12px 44px;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif}}
@@ -56,7 +55,7 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
 .fold-head{{display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;user-select:none}}
 .fold-title-wrap{{display:flex;align-items:center;gap:8px;min-width:0}}
 .fold-ic{{width:28px;height:28px;border-radius:8px;background:var(--sub);color:var(--text);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;border:0.5px solid var(--line);transition:background 0.18s ease,color 0.18s ease}}
-.fold-head h2{{margin:0;font-size:14.5px;font-weight:750;letter-spacing:-0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.fold-head h2{{margin:0;font-size:calc(14.5px * var(--cp-badge-scale));font-weight:750;letter-spacing:-0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
 .fold-right{{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}}
 .fold-pill{{padding:2.5px 8px;border-radius:999px;background:var(--sub);border:0.5px solid var(--line);font-size:11px;font-weight:650;color:var(--muted);white-space:nowrap}}
 .fold-pill.is-ok{{background:rgba(5,150,105,0.1);color:var(--green);border-color:rgba(5,150,105,0.22)}}
@@ -95,16 +94,25 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
 .lights{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:8px 0}}
 .lbox{{padding:8px 8px;border-radius:12px;background:var(--sub);border:0.5px solid var(--line);display:flex;align-items:center;gap:6px;min-width:0}}
 .lbox > div{{min-width:0;flex:1}}
-@media (max-width:390px){{.lbox{{padding:7px 6px;gap:5px}}.lbox strong{{font-size:15.5px}}}}
 .ldot{{width:9px;height:9px;border-radius:50%;flex-shrink:0}}
 .l-red .ldot{{background:#ef4444;box-shadow:0 0 0 3px rgba(239,68,68,0.16)}}
 .l-yel .ldot{{background:#eab308;box-shadow:0 0 0 3px rgba(234,179,8,0.18)}}
 .l-org .ldot{{background:#f97316;box-shadow:0 0 0 3px rgba(249,115,22,0.18)}}
-.lbox strong{{font-size:17px;font-weight:800;display:block;line-height:1.1;font-variant-numeric:tabular-nums}}
+.lbox strong{{font-size:calc(17px * var(--cp-badge-scale));font-weight:800;display:block;line-height:1.1;font-variant-numeric:tabular-nums;white-space:nowrap}}
+@media (max-width:390px){{.lbox{{padding:7px 6px;gap:5px}}.lbox strong{{font-size:calc(15.5px * var(--cp-badge-scale))}}}}
 .lbox span{{font-size:11px;color:var(--muted);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
 .ticket{{padding:10px 12px;border-radius:12px;background:var(--sub);border:1px solid rgba(217,119,6,0.32);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}}
+.ticket strong,#pGateResult,#pBoardSummary,.p-today-lead{{font-size:calc(13.2px * var(--cp-font-scale));line-height:1.45;min-width:0;overflow-wrap:break-word}}
 .zone-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:7px;margin-top:8px}}
-.zone-box{{padding:8px 10px;border-radius:10px;background:var(--sub);border:0.5px solid var(--line);display:flex;justify-content:space-between;align-items:center;font-size:12px}}
+.zone-box{{padding:8px 10px;border-radius:10px;background:var(--sub);border:0.5px solid var(--line);display:flex;justify-content:space-between;align-items:center;font-size:calc(12px * var(--cp-badge-scale));gap:6px}}
+.zone-box span{{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}}
+.zone-box strong{{white-space:nowrap;font-variant-numeric:tabular-nums;flex-shrink:0}}
+.p-today-card{{padding:10px 13px;border-radius:16px;background:linear-gradient(135deg,var(--active-tint),var(--card));border:0.5px solid var(--active-border);display:flex;flex-direction:column;gap:6px}}
+.p-today-top{{display:flex;justify-content:space-between;align-items:center;gap:8px}}
+.p-today-top > .row{{flex-shrink:0}}
+.p-today-tag{{font-size:11px;font-weight:750;color:var(--accent);display:inline-flex;align-items:center;gap:5px;white-space:nowrap;min-width:0;overflow:hidden}}
+.p-today-tag svg{{flex-shrink:0}}
+#pTodayDateLbl{{overflow:hidden;text-overflow:ellipsis}}
 .p-toast{{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:960;padding:10px 16px;border-radius:999px;background:rgba(15,23,42,0.92);color:#fff;font-size:13px;font-weight:650;box-shadow:0 8px 24px rgba(0,0,0,0.22);white-space:nowrap;max-width:92vw;overflow:hidden;text-overflow:ellipsis}}
 /* Apple iOS Action Sheet & Live Camera Viewfinder */
 .act-overlay{{position:fixed;inset:0;z-index:900;background:rgba(15,23,42,0.42);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);display:flex;align-items:flex-end;justify-content:center;padding:12px 12px max(14px,env(safe-area-inset-bottom))}}
@@ -147,6 +155,21 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
       <button id="pSaveTokBtn" type="button" class="btn">解锁</button>
     </div>
     <p id="pAuthErr" style="color:#dc2626;font-size:12.5px;margin:8px 0 0;"></p>
+  </section>
+
+  <!-- Outlook 风格物业当班「今日重点简报条」（自动汇总违停待办、未绑牌来访车与置顶广播状态） -->
+  <section id="pTodayCard" class="p-today-card" hidden aria-live="polite">
+    <div class="p-today-top">
+      <span class="p-today-tag">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="8" cy="8" r="3"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg>
+        <span id="pTodayDateLbl">当班今日简报</span>
+      </span>
+      <div class="row" style="gap:5px;flex-wrap:nowrap;">
+        <button id="pTodayClearNoticeBtn" type="button" class="btn btn-ghost btn-hdr" hidden title="现场恢复后一键撤下置顶急事广播">撤下广播</button>
+        <button id="pTodayJumpKanbanBtn" type="button" class="btn btn-ghost btn-hdr" hidden>去处置</button>
+      </div>
+    </div>
+    <p id="pTodayLead" class="p-today-lead" style="margin:0;color:var(--text);font-weight:600;"></p>
   </section>
 
   <!-- 高频第 1 区（默认展开）：门岗访客极速核验 & 识牌放行 -->
@@ -427,7 +450,7 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
     const next = cur === "std" ? "lg" : cur === "lg" ? "xl" : "std";
     localStorage.setItem(LS_FONT, next);
     applyFontScale(next);
-    showToast(next === "xl" ? "已切换：特大字号（全页等比放大）" : next === "lg" ? "已切换：大字模式" : "已恢复：标准字号");
+    showToast(next === "xl" ? "已切换：特大字号（关键信息放大，导航锁死不折行）" : next === "lg" ? "已切换：大字模式（关键信息放大）" : "已恢复：标准字号");
   }});
 
   // Zero-dependency WebAudio Mechanical Gear Detent Click (`咔嗒` sound)
@@ -579,7 +602,44 @@ h1{{margin:1px 0 0;font-size:17px;letter-spacing:-0.015em}}
       <span>${{esc(z.name)}}</span>
       <strong style="color:${{z.effective_free > 0 ? 'var(--green)' : 'var(--amber)'}};">余 ${{z.effective_free}}/${{z.total_capacity}}</strong>
     </div>`).join("");
+
+    // Load role=patrol Today Shift Briefing asynchronously (zero blocking on Gate Verification)
+    fetch("/api/today/briefing" + (qsWs ? qsWs + "&" : "?") + "role=patrol", {{ headers: hdrs() }})
+      .then((rt) => (rt.ok ? rt.json() : null))
+      .then((tb) => {{
+        const tc = document.getElementById("pTodayCard");
+        if (!tc || !tb || !tb.ok) return;
+        tc.hidden = false;
+        document.getElementById("pTodayDateLbl").textContent = `今日值守 · ${{tb.date_label || ""}}`;
+        document.getElementById("pTodayLead").textContent = tb.summary_lead || "";
+        const hasNotice = (tb.cards || []).some((c) => c.card_id === "patrol_active_notice");
+        const hasTickets = (tb.cards || []).some((c) => c.card_id === "patrol_tickets");
+        const clrB = document.getElementById("pTodayClearNoticeBtn");
+        const jmpB = document.getElementById("pTodayJumpKanbanBtn");
+        if (clrB) clrB.hidden = !hasNotice;
+        if (jmpB) jmpB.hidden = !hasTickets;
+      }})
+      .catch(() => {{}});
   }}
+
+  document.getElementById("pTodayClearNoticeBtn")?.addEventListener("click", async () => {{
+    const r = await fetch("/api/patrol/clear-emergency-notice" + qsWs, {{ method: "POST", headers: hdrs(), body: "{{}}" }});
+    if (r.ok) {{
+      showToast("已撤下全站置顶广播");
+      loadPatrol();
+    }}
+  }});
+  document.getElementById("pTodayJumpKanbanBtn")?.addEventListener("click", () => {{
+    const kb = document.querySelector('.fold-card[data-fold-id="kanban"]');
+    if (kb) {{
+      allFoldCards.forEach((other) => {{
+        const fold = other !== kb;
+        other.classList.toggle("is-folded", fold);
+        other.querySelector("[data-fold-toggle]")?.setAttribute("aria-expanded", fold ? "false" : "true");
+      }});
+      kb.scrollIntoView({{ behavior: "smooth", block: "nearest" }});
+    }}
+  }});
 
   async function compressImageToDataUrl(file) {{
     return new Promise((resolve, reject) => {{

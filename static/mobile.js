@@ -2670,7 +2670,13 @@
         }
         persistSettings();
         syncAaLabel();
-        showMapToast(next === "xl" ? "已切换：特大字号" : next === "lg" ? "已切换：大字模式" : "已恢复：标准字号");
+        showMapToast(
+          next === "xl"
+            ? "已切换：特大字号（关键阅读放大 · 导航锁死）"
+            : next === "lg"
+            ? "已切换：大字模式（关键阅读放大）"
+            : "已恢复：标准字号"
+        );
       });
     }
 

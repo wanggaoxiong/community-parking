@@ -961,7 +961,7 @@
   }
 
   function switchPage(page) {
-    const target = page === "ai" || page === "visitor" ? page : "live";
+    const target = page === "today" || page === "ai" || page === "visitor" ? page : "live";
     state.activePage = target;
     document.querySelectorAll("#vgPageTabs .vg-page-tab").forEach((btn) => {
       const active = btn.getAttribute("data-page") === target;
@@ -969,10 +969,13 @@
       btn.setAttribute("aria-selected", active ? "true" : "false");
     });
     el("vgPageLive")?.classList.toggle("hidden", target !== "live");
+    el("vgPageToday")?.classList.toggle("hidden", target !== "today");
     el("vgPageAi")?.classList.toggle("hidden", target !== "ai");
     el("vgPageVisitor")?.classList.toggle("hidden", target !== "visitor");
     if (target === "live" && state.mapOverview) {
       renderVoiceMapSvg();
+    } else if (target === "today" && typeof state.refreshTodayFn === "function") {
+      state.refreshTodayFn(false, false);
     }
   }
 
@@ -3000,7 +3003,13 @@
         if (next === "lg" || next === "xl") document.documentElement.classList.add(`font-scale-${next}`);
         localStorage.setItem(LS_FONT_SCALE, next);
         syncVgAa();
-        showToast(next === "xl" ? "已切换：特大字号" : next === "lg" ? "已切换：大字模式" : "已恢复：标准字号");
+        showToast(
+          next === "xl"
+            ? "已切换：特大字号（关键阅读放大 · 导航锁死）"
+            : next === "lg"
+            ? "已切换：大字模式（关键阅读放大）"
+            : "已恢复：标准字号"
+        );
       });
     }
 
@@ -3118,6 +3127,7 @@
       syncMobileLinks();
       syncShortcutBuilderUI();
       refreshBrief(true);
+      if (typeof state.refreshTodayFn === "function") state.refreshTodayFn(false, false);
     });
 
     const prefsBtn = el("vgPrefsToggleBtn");
@@ -5675,18 +5685,19 @@
       } else {
         state.actorRole = "visitor";
         if (topTabs) {
-          topTabs.classList.remove("hidden");
-          topTabs.classList.add("is-two-tabs");
+          topTabs.classList.remove("hidden", "is-two-tabs");
+          topTabs.classList.add("is-three-tabs");
           const aiTab = topTabs.querySelector('[data-page="ai"]');
           const liveTab = topTabs.querySelector('[data-page="live"]');
+          const todayTab = topTabs.querySelector('[data-page="today"]');
           const visTab = topTabs.querySelector('[data-page="visitor"]');
           aiTab?.classList.add("hidden");
-          const liveSpan = liveTab?.querySelector("span");
-          const visSpan = visTab?.querySelector("span");
+          const liveSpan = liveTab?.querySelector("span:last-child");
+          const todaySpan = todayTab?.querySelector("span:last-child");
+          const visSpan = visTab?.querySelector("span:last-child");
           if (liveSpan) liveSpan.textContent = "开车寻位";
-          else if (liveTab) liveTab.textContent = "开车寻位";
-          if (visSpan) visSpan.textContent = "我的通行证";
-          else if (visTab) visTab.textContent = "我的通行证";
+          if (todaySpan) todaySpan.textContent = "今日行程";
+          if (visSpan) visSpan.textContent = "通行证";
         }
         if (activeGuestPass) {
           state.lockedSingleUnit = {
@@ -6449,6 +6460,720 @@
       syncOwnerVerifyBadgeUI();
     };
 
+    // ==================== Round-13: Outlook-Style "Today 源" Briefing + Smart Popup + Copilot Voice Sheet ====================
+    const LS_TODAY_PREFS = `cp_voice_${WS_KEY_PREFIX}today_prefs_v1`;
+    const LS_TODAY_SEEN_WIN = `cp_voice_${WS_KEY_PREFIX}today_popup_seen_v1`;
+    const LS_TODAY_ACK = `cp_voice_${WS_KEY_PREFIX}today_ack_v1`;
+
+    let lastTodayBrief = null;
+    let activeTodayTopic = "all";
+
+    const loadTodayPrefs = () => {
+      try {
+        return JSON.parse(localStorage.getItem(LS_TODAY_PREFS) || "{}") || {};
+      } catch (_) {
+        return {};
+      }
+    };
+    const saveTodayPrefs = (p) => {
+      try {
+        localStorage.setItem(LS_TODAY_PREFS, JSON.stringify(p || {}));
+      } catch (_) {}
+    };
+    const loadAckSet = () => {
+      try {
+        return new Set(JSON.parse(localStorage.getItem(LS_TODAY_ACK) || "[]") || []);
+      } catch (_) {
+        return new Set();
+      }
+    };
+    const saveAckSet = (s) => {
+      try {
+        localStorage.setItem(LS_TODAY_ACK, JSON.stringify(Array.from(s).slice(-40)));
+      } catch (_) {}
+    };
+
+    const renderKpiCardsHtml = (kpis) =>
+      (kpis || [])
+        .slice(0, 2)
+        .map(
+          (k) => `<div class="vg-today-kpi-card">
+            <span class="vg-today-kpi-lbl">${escHtmlAd(k.label)}</span>
+            <div class="vg-today-kpi-num-row">
+              <strong class="vg-today-kpi-val is-${escHtmlAd(k.tone || "accent")}">${escHtmlAd(k.value)}</strong>
+              <span class="vg-today-kpi-unit">${escHtmlAd(k.unit || "")}</span>
+            </div>
+            <span class="vg-today-kpi-sub">${escHtmlAd(k.sub || "")}</span>
+          </div>`
+        )
+        .join("");
+
+    const executeTodayAction = async (act) => {
+      if (!act || !act.type) return;
+      el("vgTodayPopupModal")?.classList.add("hidden");
+      if (act.type === "extend_pass" && act.invite_token) {
+        const u = applyWsParam(new URL("/api/visitor/extend", window.location.origin));
+        const r = await fetch(u.toString(), {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ invite_token: act.invite_token, add_hours: 4 }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (r.ok && d.ok) {
+          saveMyPassLocal(d.pass);
+          showToast(`已顺延通行码 ${d.pass.pass_code}（+4小时）`);
+          speakText(`已为您顺延通行码 ${String(d.pass.pass_code || "").split("").join(" ")} 四小时`);
+          await fetchAndRenderTodayBriefing(false, true);
+        } else {
+          showToast(d.error || "顺延失败");
+        }
+        return;
+      }
+      if (act.type === "speak_live_brief") {
+        switchPage("live");
+        if (state.latestSingleText || state.latestSpeech) speakCurrentBrief();
+        else await refreshBrief(true);
+        return;
+      }
+      if (act.type === "ask_copilot") {
+        openCopilotSheet();
+        if (act.prompt) {
+          if (el("vgCopilotInput")) el("vgCopilotInput").value = act.prompt;
+          await runCopilotIntent(act.prompt);
+        }
+        return;
+      }
+      if (act.type === "jump_visitor_bind") {
+        switchPage("visitor");
+        switchVisitorSubRole("guest");
+        setTimeout(() => el("vgGuestPlateInput")?.focus(), 80);
+        return;
+      }
+      if (act.type === "jump_live_map") {
+        switchPage("live");
+        await refreshBrief(true);
+        return;
+      }
+      if (act.type === "jump_visitor_tab") {
+        switchPage("visitor");
+        return;
+      }
+      if (act.type === "open_tenant_self") {
+        el("vgOpenTenantSelfBtn")?.click();
+        return;
+      }
+      if (act.type === "copy_lease_renew") {
+        const uLbl = lastTodayBrief?.unit_name || state.unitId || "本户";
+        copyToClipboard(
+          `房东您好，咱们 ${uLbl} 的邻里停租客通行授权链接即将到期，方便时麻烦帮我重新生成续期一下，谢谢！`,
+          "已复制续期提醒，可直接粘贴发给房东微信"
+        );
+        return;
+      }
+      if (act.type === "open_ad_perk") {
+        switchPage("ai");
+        el("vgLifeShowcaseCard")?.classList.remove("is-mobile-folded");
+        el("vgLifeShowcaseCard")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    };
+
+    const renderTodayFeedCards = () => {
+      if (!lastTodayBrief) return;
+      const d = lastTodayBrief;
+      const ackSet = loadAckSet();
+      if (el("vgTodayRoleTitle")) el("vgTodayRoleTitle").textContent = d.role_label || "今日与近7天";
+      if (el("vgTodayDateSub")) el("vgTodayDateSub").textContent = `${d.date_label || ""} · 实时合成`;
+      if (el("vgTodayLeadText")) el("vgTodayLeadText").textContent = d.summary_lead || "";
+      if (el("vgTodayLeadSourceTag")) {
+        el("vgTodayLeadSourceTag").textContent =
+          d.summary_source === "ai_verified" ? "✨ AI 提炼 · 数字已核验" : "🔒 台账精确直出";
+      }
+      if (el("vgTodayKpiRow")) {
+        el("vgTodayKpiRow").innerHTML = renderKpiCardsHtml(d.kpis);
+      }
+
+      const topicsBox = el("vgTodayTopicChips");
+      if (topicsBox) {
+        const validTopics = d.topics || [{ id: "all", label: "全部", count: (d.cards || []).length }];
+        if (!validTopics.some((t) => t.id === activeTodayTopic)) activeTodayTopic = "all";
+        topicsBox.innerHTML = validTopics
+          .map(
+            (t) =>
+              `<button type="button" class="vg-topic-pill ${
+                t.id === activeTodayTopic ? "is-active" : ""
+              }" data-topic-id="${escHtmlAd(t.id)}">${escHtmlAd(t.label)}${
+                t.id !== "all" && t.count ? ` · ${t.count}` : ""
+              }</button>`
+          )
+          .join("");
+      }
+
+      const feedBox = el("vgTodayCardsList");
+      if (!feedBox) return;
+      const filteredCards = (d.cards || []).filter(
+        (c) => activeTodayTopic === "all" || c.topic === activeTodayTopic
+      );
+      if (!filteredCards.length) {
+        feedBox.innerHTML = `<div class="vg-today-feed-card"><p class="vg-today-card-body">当前分类暂无待办事项，祝您今日出行顺心。</p></div>`;
+        return;
+      }
+
+      const iconByTopic = {
+        notice: "📢",
+        pass_lease: "🗓️",
+        parking: "🅿️",
+        perks: "🎁",
+      };
+      feedBox.innerHTML = filteredCards
+        .map((c, idx) => {
+          const isRead = ackSet.has(c.card_id);
+          const tlHtml = (c.timeline || []).length
+            ? `<div class="vg-tl-list">${c.timeline
+                .map(
+                  (tl) => `<div class="vg-tl-item ${tl.urgent ? "is-urgent" : ""}">
+                    <span class="vg-tl-dot" aria-hidden="true"></span>
+                    <span class="vg-tl-when">${escHtmlAd(tl.when)}</span>
+                    <div class="vg-tl-what-row">
+                      <span class="vg-tl-what">${escHtmlAd(tl.what)}</span>
+                      ${
+                        tl.can_extend && tl.invite_token
+                          ? `<button type="button" class="vg-today-mini-btn" data-tl-extend="${escHtmlAd(
+                              tl.invite_token
+                            )}">+4h</button>`
+                          : ""
+                      }
+                    </div>
+                  </div>`
+                )
+                .join("")}</div>`
+            : "";
+
+          const metHtml = (c.metrics || []).length
+            ? `<div class="vg-today-kpi-grid">${c.metrics
+                .map(
+                  (m) => `<div class="vg-today-kpi-card">
+                    <span class="vg-today-kpi-lbl">${escHtmlAd(m.label)}</span>
+                    <div class="vg-today-kpi-num-row">
+                      <strong class="vg-today-kpi-val is-accent">${escHtmlAd(m.value)}</strong>
+                      <span class="vg-today-kpi-unit">${escHtmlAd(m.unit || "")}</span>
+                    </div>
+                  </div>`
+                )
+                .join("")}</div>`
+            : "";
+
+          const actHtml = c.copilot_action
+            ? `<button type="button" class="vg-card-copilot-box" data-card-act-idx="${idx}">
+                <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">✨ ${escHtmlAd(
+                  c.copilot_action.label
+                )}</span>
+                <span style="color:var(--accent);flex-shrink:0;">›</span>
+              </button>`
+            : "";
+
+          return `<article class="vg-today-feed-card ${isRead ? "is-read" : ""}" data-cid="${escHtmlAd(c.card_id)}">
+            <div class="vg-today-card-head">
+              <div style="display:flex;gap:10px;min-width:0;flex:1;">
+                <span class="vg-today-card-avatar is-${escHtmlAd(c.tone || "accent")}" aria-hidden="true">${
+            iconByTopic[c.topic] || "☀️"
+          }</span>
+                <div style="min-width:0;flex:1;">
+                  <span style="font-size:11px;font-weight:700;color:var(--muted);">${escHtmlAd(c.badge || "")}</span>
+                  <h3 class="vg-today-card-title">${escHtmlAd(c.title)}</h3>
+                </div>
+              </div>
+              <span style="font-size:11px;color:var(--muted);white-space:nowrap;flex-shrink:0;">${escHtmlAd(
+                c.time_ago || ""
+              )}</span>
+            </div>
+            <p class="vg-today-card-body">${escHtmlAd(c.body || "")}</p>
+            ${tlHtml}
+            ${metHtml}
+            ${actHtml}
+            <div class="vg-today-card-foot">
+              <span class="vg-today-src-pill">🔒 ${escHtmlAd(c.source_label || "源 · 实时台账")}</span>
+              <button type="button" class="vg-today-ack-btn" data-ack-cid="${escHtmlAd(
+                c.card_id
+              )}" title="标记为已知晓">✓</button>
+            </div>
+          </article>`;
+        })
+        .join("");
+
+      feedBox.onclick = (ev) => {
+        const extB = ev.target.closest("[data-tl-extend]");
+        if (extB) {
+          executeTodayAction({ type: "extend_pass", invite_token: extB.getAttribute("data-tl-extend") });
+          return;
+        }
+        const actB = ev.target.closest("[data-card-act-idx]");
+        if (actB) {
+          const item = filteredCards[Number(actB.getAttribute("data-card-act-idx"))];
+          if (item && item.copilot_action) executeTodayAction(item.copilot_action);
+          return;
+        }
+        const ackB = ev.target.closest("[data-ack-cid]");
+        if (ackB) {
+          const cid = ackB.getAttribute("data-ack-cid");
+          const s = loadAckSet();
+          if (s.has(cid)) s.delete(cid);
+          else s.add(cid);
+          saveAckSet(s);
+          renderTodayFeedCards();
+        }
+      };
+    };
+
+    const maybeShowSmartTodayPopup = (d) => {
+      if (!d || d.suppress_auto_popup || state.autostartRequested || urlParams.get("role") === "guard") return;
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const winKey = `${todayIso}:${d.time_window || "day"}`;
+      let seen = {};
+      try {
+        seen = JSON.parse(localStorage.getItem(LS_TODAY_SEEN_WIN) || "{}") || {};
+      } catch (_) {}
+      if (seen.winKey === winKey) return;
+      try {
+        localStorage.setItem(LS_TODAY_SEEN_WIN, JSON.stringify({ winKey, fp: d.fingerprint }));
+      } catch (_) {}
+
+      if (el("vgTodayPopupTitle")) el("vgTodayPopupTitle").textContent = `${d.greeting} · ${d.role_label}`;
+      if (el("vgTodayPopupDate")) el("vgTodayPopupDate").textContent = `${d.date_label} · 今日与未来 7 天重点`;
+      if (el("vgTodayPopupLead")) el("vgTodayPopupLead").textContent = d.summary_lead || "";
+      if (el("vgTodayPopupKpis")) el("vgTodayPopupKpis").innerHTML = renderKpiCardsHtml(d.kpis);
+      const hlBox = el("vgTodayPopupHighlights");
+      if (hlBox) {
+        const hlRows = [];
+        (d.cards || []).slice(0, 3).forEach((c) => {
+          if ((c.timeline || []).length) {
+            c.timeline.slice(0, 2).forEach((t) => hlRows.push({ when: t.when, what: t.what, urgent: t.urgent }));
+          } else {
+            hlRows.push({ when: c.badge || c.time_ago, what: c.title, urgent: c.priority >= 88 });
+          }
+        });
+        hlBox.innerHTML = hlRows
+          .slice(0, 3)
+          .map(
+            (r) => `<div class="vg-tl-item ${r.urgent ? "is-urgent" : ""}">
+              <span class="vg-tl-dot" aria-hidden="true"></span>
+              <span class="vg-tl-when">${escHtmlAd(r.when)}</span>
+              <div class="vg-tl-what-row"><span class="vg-tl-what">${escHtmlAd(r.what)}</span></div>
+            </div>`
+          )
+          .join("");
+      }
+      el("vgTodayPopupModal")?.classList.remove("hidden");
+    };
+
+    const fetchAndRenderTodayBriefing = async (allowAutoPopup = false, _force = false) => {
+      try {
+        const unitVal = activeTenantInfo
+          ? activeTenantInfo.unit_id
+          : activeGuestPass
+          ? activeGuestPass.unit_id
+          : state.unitId || "8-1";
+        const myTokens = loadMySavedPasses()
+          .map((x) => x.invite_token)
+          .filter(Boolean);
+        const unitVerifyTok = getHostVerifyTokenForUnit(unitVal);
+        const prefs = loadTodayPrefs();
+        const u = applyWsParam(new URL("/api/today/briefing", window.location.origin));
+        const r = await fetchWithTimeout(
+          u.toString(),
+          {
+            method: "POST",
+            headers: authHeaders({
+              "Content-Type": "application/json",
+              ...(unitVerifyTok ? { "X-Host-Verify-Token": unitVerifyTok } : {}),
+            }),
+            body: JSON.stringify({
+              unit_id: unitVal,
+              invite_token: activeInviteToken || state.visitToken || "",
+              tenant_token: activeTenantToken || state.tenantToken || "",
+              my_invite_tokens: myTokens,
+              prefs,
+              use_ai_lead: true,
+            }),
+          },
+          4800
+        );
+        if (!r.ok) return null;
+        const d = await r.json();
+        if (!d || !d.ok) return null;
+        lastTodayBrief = d;
+
+        const badgeEl = el("vgTodayTabBadge");
+        if (badgeEl) {
+          const cnt = Number(d.unread_priority_count || 0);
+          badgeEl.textContent = String(cnt);
+          badgeEl.classList.toggle("hidden", cnt <= 0);
+        }
+
+        renderTodayFeedCards();
+        renderCopilotStarters();
+        if (allowAutoPopup) maybeShowSmartTodayPopup(d);
+        return d;
+      } catch (_) {
+        return null;
+      }
+    };
+    state.refreshTodayFn = fetchAndRenderTodayBriefing;
+
+    el("vgTodayTopicChips")?.addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-topic-id]");
+      if (!b) return;
+      activeTodayTopic = b.getAttribute("data-topic-id") || "all";
+      renderTodayFeedCards();
+    });
+
+    el("vgSpeakTodayBtn")?.addEventListener("click", () => {
+      if (lastTodayBrief?.summary_lead) speakText(lastTodayBrief.summary_lead);
+    });
+    document.querySelectorAll("[data-today-fb]").forEach((b) => {
+      b.addEventListener("click", () => {
+        document.querySelectorAll("[data-today-fb]").forEach((x) => x.classList.remove("is-picked"));
+        b.classList.add("is-picked");
+        showToast(b.getAttribute("data-today-fb") === "up" ? "感谢认可，将持续为您精炼每日重点" : "已记录反馈，可在“自定义”调整关注偏好");
+      });
+    });
+
+    // Sort Popmenu & Custom Today Preferences Modal
+    el("vgTodaySortBtn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      el("vgTodaySortMenu")?.classList.toggle("hidden");
+    });
+    document.addEventListener("click", (ev) => {
+      if (!ev.target.closest("#vgTodaySortBtn") && !ev.target.closest("#vgTodaySortMenu")) {
+        el("vgTodaySortMenu")?.classList.add("hidden");
+      }
+    });
+    document.querySelectorAll("[data-today-sort]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const sortMode = b.getAttribute("data-today-sort") || "priority";
+        document.querySelectorAll("[data-today-sort]").forEach((x) => {
+          const sel = x.getAttribute("data-today-sort") === sortMode;
+          x.classList.toggle("is-selected", sel);
+          x.textContent = `${sel ? "✓ " : ""}${x.getAttribute("data-today-sort") === "latest" ? "最新动态" : "优先级"}`;
+        });
+        const p = loadTodayPrefs();
+        p.sort_by = sortMode;
+        saveTodayPrefs(p);
+        el("vgTodaySortMenu")?.classList.add("hidden");
+        await fetchAndRenderTodayBriefing(false, true);
+      });
+    });
+    el("vgTodayForceRefreshBtn")?.addEventListener("click", async () => {
+      el("vgTodaySortMenu")?.classList.add("hidden");
+      await fetchAndRenderTodayBriefing(false, true);
+      showToast("已更新今日与未来 7 天简报");
+    });
+
+    const closeTodayPrefs = () => el("vgTodayPrefsModal")?.classList.add("hidden");
+    el("vgCloseTodayPrefsBtn")?.addEventListener("click", closeTodayPrefs);
+    el("vgTodayPrefsBackdrop")?.addEventListener("click", closeTodayPrefs);
+    el("vgTodayPrefsBtn")?.addEventListener("click", () => {
+      const p = loadTodayPrefs();
+      if (el("vgPrefFocusEvChk")) el("vgPrefFocusEvChk").checked = Boolean(p.focus_ev);
+      if (el("vgPrefHideOffersChk")) el("vgPrefHideOffersChk").checked = Boolean(p.hide_offers);
+      if (el("vgPrefCustomNoteInp")) el("vgPrefCustomNoteInp").value = p.custom_note || "";
+      el("vgTodayPrefsModal")?.classList.remove("hidden");
+    });
+    el("vgSaveTodayPrefsBtn")?.addEventListener("click", async () => {
+      const p = loadTodayPrefs();
+      p.focus_ev = Boolean(el("vgPrefFocusEvChk")?.checked);
+      p.hide_offers = Boolean(el("vgPrefHideOffersChk")?.checked);
+      p.custom_note = (el("vgPrefCustomNoteInp")?.value || "").trim();
+      saveTodayPrefs(p);
+      closeTodayPrefs();
+      await fetchAndRenderTodayBriefing(false, true);
+      showToast("已保存您的“今天”自定义偏好");
+    });
+
+    const closeTodayPopup = () => el("vgTodayPopupModal")?.classList.add("hidden");
+    el("vgCloseTodayPopupBtn")?.addEventListener("click", closeTodayPopup);
+    el("vgTodayPopupBackdrop")?.addEventListener("click", closeTodayPopup);
+    el("vgPopupOpenFullTodayBtn")?.addEventListener("click", () => {
+      closeTodayPopup();
+      switchPage("today");
+    });
+    el("vgPopupSpeakBtn")?.addEventListener("click", () => {
+      if (lastTodayBrief?.summary_lead) speakText(lastTodayBrief.summary_lead);
+    });
+
+    // ==================== Detached Copilot Voice & Action Sheet ("询问 + 安排") ====================
+    const closeCopilotSheet = () => el("vgCopilotSheetModal")?.classList.add("hidden");
+    const renderCopilotStarters = () => {
+      const box = el("vgCopilotStarters");
+      if (!box) return;
+      const list = lastTodayBrief?.copilot_starters?.length
+        ? lastTodayBrief.copilot_starters
+        : [
+            { label: "播报今日关注重点", action: "speak_today" },
+            { label: "现在停哪排走回家最近", action: "ask", query: "现在回本单元停哪排最近？" },
+            { label: "一句话安排亲友来访码", action: "arrange_pass", sample: `今天下午鄂A88990来${state.unitId || "8-1"}探亲` },
+          ];
+      box.innerHTML = list
+        .map(
+          (st, idx) =>
+            `<button type="button" class="vg-copilot-starter-pill" data-cp-starter="${idx}">${escHtmlAd(st.label)}</button>`
+        )
+        .join("");
+      box.onclick = async (ev) => {
+        const b = ev.target.closest("[data-cp-starter]");
+        if (!b) return;
+        const item = list[Number(b.getAttribute("data-cp-starter"))];
+        if (!item) return;
+        if (item.action === "speak_today") {
+          const d = lastTodayBrief || (await fetchAndRenderTodayBriefing(false, true));
+          const txt = d?.summary_lead || "今日暂无紧急待办，车位与通行正常。";
+          const stg = el("vgCopilotStage");
+          if (stg) {
+            stg.classList.remove("hidden");
+            stg.innerHTML = `<p class="vg-copilot-ans-body" style="margin:0;">${escHtmlAd(txt)}</p>
+              <div style="display:flex;gap:8px;"><button type="button" class="vg-today-mini-btn" id="vgCpGoTodayBtn">打开「今天」详情 ›</button></div>`;
+            el("vgCpGoTodayBtn")?.addEventListener("click", () => {
+              closeCopilotSheet();
+              switchPage("today");
+            });
+          }
+          speakText(txt);
+        } else if (item.action === "speak_route") {
+          closeCopilotSheet();
+          if (lastWfData) speakText(lastWfData.summary_instruction || lastWfData.headline_turn);
+        } else if (item.action === "speak_live") {
+          closeCopilotSheet();
+          switchPage("live");
+          await refreshBrief(true);
+        } else if (item.action === "open_walk_guide") {
+          closeCopilotSheet();
+          switchPage("visitor");
+          el("vgWayfindingCard")?.classList.remove("hidden");
+          if (lastWfData) speakText(lastWfData.summary_instruction || lastWfData.headline_turn);
+        } else if (item.action === "arrange_pass") {
+          const inp = el("vgCopilotInput");
+          if (inp) {
+            inp.value = item.sample || "";
+            inp.focus();
+            el("vgCopilotSendBtn")?.classList.remove("hidden");
+          }
+          await runCopilotIntent(item.sample || "安排访客今天来访");
+        } else if (item.query) {
+          if (el("vgCopilotInput")) el("vgCopilotInput").value = item.query;
+          await runCopilotIntent(item.query);
+        }
+      };
+    };
+
+    const openCopilotSheet = () => {
+      renderCopilotStarters();
+      el("vgCopilotSheetModal")?.classList.remove("hidden");
+      if (!lastTodayBrief) fetchAndRenderTodayBriefing(false, false);
+    };
+
+    el("vgCopilotOrbBtn")?.addEventListener("click", openCopilotSheet);
+    el("vgCloseCopilotSheetBtn")?.addEventListener("click", closeCopilotSheet);
+    el("vgCopilotSheetBackdrop")?.addEventListener("click", closeCopilotSheet);
+
+    el("vgCopilotInput")?.addEventListener("input", (ev) => {
+      const hasTxt = Boolean(ev.target.value.trim());
+      el("vgCopilotSendBtn")?.classList.toggle("hidden", !hasTxt);
+    });
+    el("vgCopilotArrangeShortcutBtn")?.addEventListener("click", () => {
+      const inp = el("vgCopilotInput");
+      if (!inp) return;
+      inp.value = `今天下午鄂A88990来${state.unitId || "8-1"}探亲`;
+      el("vgCopilotSendBtn")?.classList.remove("hidden");
+      inp.focus();
+    });
+
+    const isPassArrangementIntent = (txt) => {
+      const s = String(txt || "").trim();
+      if (!s || activeInviteToken) return false;
+      if (/(怎么|如何|多少|几个|到期的吗|还剩)/.test(s) && !/(安排|发个|发一个|生成|开个|预约)/.test(s)) return false;
+      return /(安排.*来访|发.*(?:通行码|访客码|外卖码|闪送码|寻楼码)|生成.*(?:码|通行证)|来\s*\d+\s*[栋幢号].*(?:探亲|做客|来访|搬家|过夜)|[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼][A-Z][A-Z0-9]{5,6})/.test(
+        s
+      );
+    };
+
+    const runCopilotIntent = async (rawText) => {
+      const q = String(rawText || "").trim();
+      if (!q) return;
+      const stg = el("vgCopilotStage");
+      if (!stg) return;
+      stg.classList.remove("hidden");
+      stg.innerHTML = `<span style="font-size:12.5px;color:var(--muted);">⏳ 正在理解并处理…</span>`;
+
+      // 1) Today / Pending Expirations Query
+      if (/(今日关注|今天关注|待办事项|今天有什么|哪些快到期|简报)/.test(q)) {
+        const d = await fetchAndRenderTodayBriefing(false, true);
+        const txt = d?.summary_lead || "今日车位与通行一切正常。";
+        stg.innerHTML = `<p class="vg-copilot-ans-body" style="margin:0;">${escHtmlAd(txt)}</p>
+          <div style="display:flex;gap:8px;"><button type="button" class="vg-today-mini-btn" id="vgCpOpenToday2">进入「今天」全览 ›</button></div>`;
+        el("vgCpOpenToday2")?.addEventListener("click", () => {
+          closeCopilotSheet();
+          switchPage("today");
+        });
+        speakText(txt);
+        return;
+      }
+
+      // 2) 1-Sentence Visitor / Courier Pass Arrangement ("安排 + 一键签发")
+      if (isPassArrangementIntent(q)) {
+        try {
+          const uParse = applyWsParam(new URL("/api/visitor/parse-speech", window.location.origin));
+          const rP = await fetch(uParse.toString(), {
+            method: "POST",
+            headers: authHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ text: q }),
+          });
+          const dP = await rP.json();
+          const targetU = activeTenantInfo ? activeTenantInfo.unit_id : dP.unit_id || state.unitId || "8-1";
+          const pKind = dP.pass_kind || "short_visit";
+          const durKey = dP.duration_key || (pKind === "courier" ? "45m" : "today");
+          const plateInit = dP.plate_number || "";
+          const kindNames = {
+            short_visit: "亲友短时探访",
+            overnight: "亲友过夜临停",
+            family_long: "家人常住亲情卡",
+            courier: "外卖/闪送人行码",
+          };
+          stg.innerHTML = `<div style="display:flex;flex-direction:column;gap:8px;">
+            <strong style="font-size:13.5px;color:var(--accent);">✨ 已为您拟好通行安排（核对无误点下方即刻签发）：</strong>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;font-size:12.5px;">
+              <span class="vg-subtle-tag">受访：${escHtmlAd(targetU)}</span>
+              <span class="vg-subtle-tag">${escHtmlAd(kindNames[pKind] || "亲友探访")}</span>
+            </div>
+            ${
+              pKind !== "courier"
+                ? `<input id="vgCpDraftPlateInp" type="text" class="vg-input vg-input-sm" value="${escHtmlAd(
+                    plateInit
+                  )}" placeholder="来访车牌（选填，如 鄂A88990）" />`
+                : ""
+            }
+            <button type="button" id="vgCpConfirmIssueBtn" class="vg-btn vg-btn-primary vg-btn-cta">立即生成并复制通行码</button>
+          </div>`;
+
+          const doIssueFromCopilot = async () => {
+            const btnI = el("vgCpConfirmIssueBtn");
+            if (btnI) btnI.disabled = true;
+            const plFinal = el("vgCpDraftPlateInp")?.value?.trim() || "";
+            const unitVerifyTok = getHostVerifyTokenForUnit(targetU);
+            const uCreate = applyWsParam(new URL("/api/visitor/create", window.location.origin));
+            const rC = await fetch(uCreate.toString(), {
+              method: "POST",
+              headers: authHeaders({
+                "Content-Type": "application/json",
+                ...(unitVerifyTok ? { "X-Host-Verify-Token": unitVerifyTok } : {}),
+              }),
+              body: JSON.stringify({
+                unit_id: targetU,
+                pass_kind: pKind,
+                duration_key: durKey,
+                plate_number: plFinal,
+                tenant_token: activeTenantToken || "",
+              }),
+            });
+            const dC = await rC.json();
+            if (rC.status === 401 && dC.owner_verify_required) {
+              if (btnI) btnI.disabled = false;
+              openOwnerVerifyModal(targetU, doIssueFromCopilot);
+              return;
+            }
+            if (!rC.ok || !dC.ok) {
+              if (btnI) btnI.disabled = false;
+              showToast(dC.error || "签发失败");
+              return;
+            }
+            saveMyPassLocal(dC.pass);
+            const shareU = buildInviteShareUrl(dC.pass.invite_token);
+            const comm = (el("vgTitle")?.textContent || "本小区").split("·")[0].trim();
+            copyToClipboard(
+              `【${comm} · 来访数字通行证】\n受访单元：${dC.pass.unit_name}（通行码 ${dC.pass.pass_code} · ${dC.pass.duration_label}）\n点开绑车牌或看步行路线：${shareU}`,
+              `已签发 ${dC.pass.pass_code} 并复制微信分享卡`
+            );
+            stg.innerHTML = `<div style="text-align:center;padding:4px 0;">
+              <span style="font-size:12px;color:var(--green);font-weight:700;">✅ 已签发并复制微信分享卡片</span>
+              <div class="vg-vp-code-hero" style="margin:4px 0;">${escHtmlAd(dC.pass.pass_code)}</div>
+              <span style="font-size:12px;color:var(--muted);">${escHtmlAd(dC.pass.unit_name)} · ${escHtmlAd(
+              dC.pass.duration_label
+            )}</span>
+            </div>`;
+            speakText(`已为您安排好 ${dC.pass.unit_name} 通行码 ${String(dC.pass.pass_code).split("").join(" ")}`);
+            fetchAndRenderTodayBriefing(false, true);
+          };
+          el("vgCpConfirmIssueBtn")?.addEventListener("click", doIssueFromCopilot);
+          return;
+        } catch (_) {}
+      }
+
+      // 3) Live Parking / EV / Partner Q&A via `/api/voice/ask`
+      try {
+        const askU = applyWsParam(new URL("/api/voice/ask", window.location.origin));
+        const rA = await fetch(askU.toString(), {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            question: q,
+            unit_id: state.unitId,
+            vehicle_type: state.vehicle,
+            tag_filter: state.tagFilter || undefined,
+            voice_lang: state.voiceLang || "zh-CN",
+          }),
+        });
+        const dA = await rA.json();
+        if (!rA.ok) {
+          stg.innerHTML = `<span style="color:#dc2626;font-size:13px;">${escHtmlAd(dA.error || "提问失败")}</span>`;
+          return;
+        }
+        const ans = dA.answer || dA.speech_text || "";
+        state.latestAnswer = ans;
+        stg.innerHTML = `<p class="vg-copilot-ans-body" style="margin:0;">${escHtmlAd(ans)}</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="vg-today-mini-btn" id="vgCpReplayAnsBtn">🔊 重播</button>
+            <button type="button" class="vg-today-mini-btn" id="vgCpSeeMapBtn">🗺️ 图上查看</button>
+          </div>`;
+        el("vgCpReplayAnsBtn")?.addEventListener("click", () => speakText(ans));
+        el("vgCpSeeMapBtn")?.addEventListener("click", () => {
+          closeCopilotSheet();
+          switchPage("live");
+          renderVoiceMapSvg();
+        });
+        if (dA.unit_id && dA.unit_id !== state.unitId) {
+          state.unitId = dA.unit_id;
+          localStorage.setItem(LS_UNIT, state.unitId);
+          populateUnitDropdown(state.units, state.unitId);
+          refreshBrief(false);
+        }
+        speakText(ans);
+      } catch (err) {
+        stg.innerHTML = `<span style="color:var(--amber);font-size:13px;">网络波动，请稍后重试</span>`;
+      }
+    };
+
+    el("vgCopilotSendBtn")?.addEventListener("click", () => {
+      const v = el("vgCopilotInput")?.value?.trim() || "";
+      if (v) runCopilotIntent(v);
+    });
+    el("vgCopilotInput")?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        const v = el("vgCopilotInput")?.value?.trim() || "";
+        if (v) runCopilotIntent(v);
+      }
+    });
+
+    const cpMicSvg = `<svg viewBox="0 0 18 18" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3.5 7.5v3M6.8 4.8v8.4M10.2 3.6v10.8M13.5 6.2v5.6"/></svg>`;
+    bindSiriVoicePill(
+      el("vgCopilotVoiceBtn"),
+      cpMicSvg,
+      async (spoken) => {
+        if (el("vgCopilotInput")) el("vgCopilotInput").value = spoken;
+        el("vgCopilotSendBtn")?.classList.remove("hidden");
+        await runCopilotIntent(spoken);
+      },
+      "vgCopilotInput"
+    );
+
     // Auto-route if opened via visitor invite link (`?visit=...`), `?tenant=...`, or `?role=guard`
     if (activeTenantToken) {
       activateTenantModeIfPresent();
@@ -6456,11 +7181,15 @@
     if (activeInviteToken) {
       switchPage("visitor");
       switchVisitorSubRole("guest");
-      loadGuestInvite(activeInviteToken, true);
+      loadGuestInvite(activeInviteToken, true).then(() => {
+        fetchAndRenderTodayBriefing(true, false);
+      });
     } else if (urlParams.get("role") === "guard") {
       el("vgVisitorRoleTabs")?.classList.remove("hidden");
       switchPage("visitor");
       switchVisitorSubRole("guard");
+    } else {
+      setTimeout(() => fetchAndRenderTodayBriefing(true, false), 420);
     }
   }
 

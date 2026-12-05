@@ -10822,6 +10822,235 @@ class CommunityParkingSystemTests(unittest.TestCase):
             voice_srv.shutdown()
             voice_srv.server_close()
 
+    def test_prod_council_round13_role_today_briefing_ai_guard_pass_extend_copilot_orb_and_selective_aa(self):
+        """Round-13 Gate: 5-role Outlook Today briefing, zero cross-household leak, AI fact-checked lead + cache, pass extend, unpin notice, Copilot orb & selective [Aa]."""
+        import requests
+        from app.config import config_manager
+        from app.patrol_console import render_patrol_guard_html
+        from app.server import create_mobile_http_server
+        from app.visitor_pass import _TODAY_LEAD_CACHE, _synthesize_today_ai_lead
+        from app.voice_gateway import create_voice_http_server
+        from app.security_shield import auth_shield
+
+        auth_shield.reset_all()
+        _TODAY_LEAD_CACHE.clear()
+        pat_tok = "r13_patrol_tok_8899"
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace(
+            "default",
+            {
+                "community_name": "万科锦程.邻里公益寻位",
+                "patrol_token": pat_tok,
+                "clear_access_token": True,
+            },
+        )
+        orig_vg = dict(config_manager.get().get("voice_gateway") or {})
+        orig_vlm = dict(config_manager.get().get("vlm") or {})
+        config_manager.update(
+            {
+                "voice_gateway": {**orig_vg, "access_token": ""},
+                "vlm": {
+                    **orig_vlm,
+                    "mode": "hybrid",
+                    "base_url": "http://127.0.0.1:19999/v1",
+                    "api_key": "sk-local-test",
+                    "model": "gpt-4o-mini",
+                },
+            }
+        )
+
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        for s in (mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        mp = mob_srv.server_address[1]
+        vp = voice_srv.server_address[1]
+
+        try:
+            # 1) Hybrid AI Lead Synthesizer: fact-verified output + 30m fingerprint cache + hallucinated-number fallback
+            ai_calls = []
+
+            class _FakeAiResp:
+                def __init__(self, txt: str):
+                    self.status_code = 200
+                    self._txt = txt
+
+                def json(self):
+                    return {"choices": [{"message": {"content": self._txt}}]}
+
+            def _good_post(*_a, **_kw):
+                ai_calls.append(1)
+                return _FakeAiResp("早安！当前院内实时态势快照净余 3 个空位，步行约 28 米，您有 1 张通行码今日到期。")
+
+            lead_ok, src_ok = _synthesize_today_ai_lead(
+                "default",
+                "fp_r13_test_1",
+                "1号楼业主",
+                ["回1号楼净余3位，步行28米", "1张通行码今日到期"],
+                "兜底导语",
+                [3, 28, 1],
+                use_ai_lead=True,
+                post_fn=_good_post,
+            )
+            self.assertEqual(src_ok, "ai_verified")
+            self.assertNotIn("快照", lead_ok)
+            self.assertIn("现场实况", lead_ok)
+            self.assertEqual(len(ai_calls), 1)
+
+            # Repeat call with same fingerprint hits RAM cache (`0` extra LLM calls!)
+            lead_cached, src_cached = _synthesize_today_ai_lead(
+                "default", "fp_r13_test_1", "1号楼业主", ["x"], "兜底", [3], use_ai_lead=True, post_fn=_good_post
+            )
+            self.assertEqual(lead_cached, lead_ok)
+            self.assertEqual(src_cached, "ai_verified")
+            self.assertEqual(len(ai_calls), 1)
+
+            # Hallucinated count (`99 个空位` vs allowed `[3, 28]`) MUST be rejected and fall back to template!
+            lead_bad, src_bad = _synthesize_today_ai_lead(
+                "default",
+                "fp_r13_bad_num",
+                "1号楼业主",
+                ["回1号楼净余3位"],
+                "安全兜底：净余 3 位。",
+                [3, 28],
+                use_ai_lead=True,
+                post_fn=lambda *_a, **_kw: _FakeAiResp("目前院内还有 99 个空位可以随便停！"),
+            )
+            self.assertEqual(src_bad, "verified_template")
+            self.assertEqual(lead_bad, "安全兜底：净余 3 位。")
+
+            # 2) Publish property emergency notice + create Neighbor A's pass (`4h`, `鄂A88990`) & Courier pass (`45m`)
+            requests.post(
+                f"http://127.0.0.1:{mp}/api/patrol/emergency-notice",
+                headers={"X-Workspace-Admin-Token": pat_tok},
+                json={"title": "今日修剪高大乔木：请避开3栋东侧停放"},
+                timeout=4,
+            )
+            pass_a = ctx.visitor_passes.create_pass(
+                unit_id="1-1",
+                unit_name="1号楼1单元",
+                pass_kind="short_visit",
+                duration_key="4h",
+                plate_number="浙A67890",
+            )
+            pass_cour = ctx.visitor_passes.create_pass(
+                unit_id="1-1",
+                unit_name="1号楼1单元",
+                pass_kind="courier",
+                duration_key="45m",
+            )
+            ten_deleg = ctx.visitor_passes.create_tenant_delegation(unit_id="1-1", unit_name="1号楼1单元", valid_days=5)
+
+            # Neighbor B in SAME unit `1-1` (without `pass_a['invite_token']`) MUST NOT see Neighbor A's pass or plate!
+            tb_neighbor_b = requests.post(
+                f"http://127.0.0.1:{vp}/api/today/briefing",
+                json={"unit_id": "1-1", "my_invite_tokens": [], "use_ai_lead": False},
+                timeout=4,
+            ).json()
+            self.assertTrue(tb_neighbor_b["ok"])
+            raw_b = json.dumps(tb_neighbor_b, ensure_ascii=False)
+            self.assertNotIn(pass_a["pass_code"], raw_b)
+            self.assertNotIn("67890", raw_b)
+            self.assertNotIn("90", [c.get("card_id") for c in tb_neighbor_b["cards"]])
+            # Public emergency notice IS visible to Neighbor B
+            self.assertIn("今日修剪高大乔木", raw_b)
+
+            # Neighbor A (possessing `pass_a['invite_token']`) sees masked plate + expiring pass timeline + `extend_pass` action!
+            tb_neighbor_a = requests.post(
+                f"http://127.0.0.1:{vp}/api/today/briefing",
+                json={"unit_id": "1-1", "my_invite_tokens": [pass_a["invite_token"]], "use_ai_lead": False},
+                timeout=4,
+            ).json()
+            raw_a = json.dumps(tb_neighbor_a, ensure_ascii=False)
+            self.assertIn(pass_a["pass_code"], raw_a)
+            self.assertNotIn("浙A67890", raw_a)  # Masked (`浙A***90`), never full plaintext plate in L0/L2 JSON!
+            self.assertIn("extend_pass", raw_a)
+
+            # 3) 1-Tap Pass Extension (`POST /api/visitor/extend`) adds +4h cleanly
+            old_until = float(pass_a["valid_until"])
+            ext_r = requests.post(
+                f"http://127.0.0.1:{vp}/api/visitor/extend",
+                json={"invite_token": pass_a["invite_token"], "add_hours": 4},
+                timeout=4,
+            ).json()
+            self.assertTrue(ext_r["ok"])
+            self.assertGreaterEqual(float(ext_r["pass"]["valid_until"]), old_until + 3.9 * 3600)
+
+            # 4) Tenant (`<=7d` urgent lease countdown), Car Visitor, Courier (`suppress_auto_popup=True`), and Patrol roles
+            tb_tenant = requests.post(
+                f"http://127.0.0.1:{vp}/api/today/briefing",
+                json={"tenant_token": ten_deleg["tenant_token"], "use_ai_lead": False},
+                timeout=4,
+            ).json()
+            self.assertEqual(tb_tenant["role"], "tenant")
+            self.assertIn("copy_lease_renew", json.dumps(tb_tenant, ensure_ascii=False))
+
+            tb_vis = requests.post(
+                f"http://127.0.0.1:{vp}/api/today/briefing",
+                json={"invite_token": pass_a["invite_token"], "use_ai_lead": False},
+                timeout=4,
+            ).json()
+            self.assertEqual(tb_vis["role"], "visitor")
+
+            tb_cour = requests.post(
+                f"http://127.0.0.1:{vp}/api/today/briefing",
+                json={"invite_token": pass_cour["invite_token"], "use_ai_lead": False},
+                timeout=4,
+            ).json()
+            self.assertEqual(tb_cour["role"], "courier")
+            self.assertTrue(tb_cour["suppress_auto_popup"])
+            self.assertEqual(tb_cour["cards"], [])
+
+            # Patrol Today briefing requires patrol/admin token (`401` without it) & supports 1-tap unpin broadcast
+            unauth_pat = requests.get(f"http://127.0.0.1:{mp}/api/today/briefing?role=patrol", timeout=4)
+            self.assertEqual(unauth_pat.status_code, 401)
+            tb_pat = requests.get(
+                f"http://127.0.0.1:{mp}/api/today/briefing?role=patrol&ai=0",
+                headers={"X-Workspace-Admin-Token": pat_tok},
+                timeout=4,
+            ).json()
+            self.assertEqual(tb_pat["role"], "patrol")
+            self.assertTrue(any(c["card_id"] == "patrol_active_notice" for c in tb_pat["cards"]))
+
+            clr_r = requests.post(
+                f"http://127.0.0.1:{mp}/api/patrol/clear-emergency-notice",
+                headers={"X-Workspace-Admin-Token": pat_tok},
+                json={},
+                timeout=4,
+            ).json()
+            self.assertTrue(clr_r["ok"])
+            tb_pat_after = requests.get(
+                f"http://127.0.0.1:{mp}/api/today/briefing?role=patrol&ai=0",
+                headers={"X-Workspace-Admin-Token": pat_tok},
+                timeout=4,
+            ).json()
+            self.assertFalse(any(c["card_id"] == "patrol_active_notice" for c in tb_pat_after["cards"]))
+
+            # 5) Selective `[Aa]` (zero `zoom:` layout distortion!) & Outlook Floating Copilot Orb UI invariants
+            root_dir = Path(__file__).resolve().parents[1]
+            tok_css = (root_dir / "static" / "tokens.css").read_text(encoding="utf-8")
+            v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+            v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+            p_html = render_patrol_guard_html("万科锦程.邻里公益寻位")
+
+            self.assertNotIn("zoom:", tok_css)
+            self.assertNotIn("zoom:", p_html)
+            self.assertIn("--cp-badge-scale", tok_css)
+            self.assertIn('id="vgPageToday"', v_html)
+            self.assertIn('id="vgTodayPopupModal"', v_html)
+            self.assertIn('id="vgCopilotOrbBtn"', v_html)
+            self.assertIn('id="vgCopilotSheetModal"', v_html)
+            self.assertIn("isPassArrangementIntent", v_js)
+            self.assertIn('id="pTodayCard"', p_html)
+        finally:
+            reg.update_workspace("default", {"clear_patrol_token": True, "clear_access_token": True})
+            config_manager.update({"voice_gateway": orig_vg, "vlm": orig_vlm})
+            auth_shield.reset_all()
+            for s in (mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

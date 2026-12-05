@@ -2,8 +2,8 @@
  * - Stale-While-Revalidate for shell static assets & multi-scene SVG brand marks
  * - Bounded 4.2s Network-First + Last-Known-Snapshot fallback for live status & visitor pass APIs
  */
-const SHELL_CACHE = "cp-shell-v5";
-const DATA_SNAPSHOT_CACHE = "cp-snapshot-v5";
+const SHELL_CACHE = "cp-shell-v6";
+const DATA_SNAPSHOT_CACHE = "cp-snapshot-v6";
 const SHELL_URLS = [
   "/",
   "/tokens.css",

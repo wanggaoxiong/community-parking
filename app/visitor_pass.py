@@ -28,6 +28,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import OrderedDict
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -981,6 +982,823 @@ def build_sanitized_wayfinding_payload(
     }
 
 
+_TODAY_LEAD_CACHE: "OrderedDict[str, Tuple[float, str, str]]" = OrderedDict()
+_TODAY_LEAD_LOCK = threading.Lock()
+
+
+def _format_rel_time_cn(target_ts: float, now_ts: float) -> Tuple[str, bool]:
+    diff_s = float(target_ts) - float(now_ts)
+    dt_t = datetime.datetime.fromtimestamp(target_ts)
+    dt_n = datetime.datetime.fromtimestamp(now_ts)
+    same_day = dt_t.date() == dt_n.date()
+    hm = dt_t.strftime("%H:%M")
+    if diff_s <= 0:
+        mins_ago = max(1, int(round(abs(diff_s) / 60.0)))
+        if mins_ago < 60:
+            return f"刚到期 {mins_ago} 分钟（可顺延）", True
+        return f"已于 {hm} 到期（可顺延）", True
+    hrs = diff_s / 3600.0
+    if hrs <= 3.0:
+        mins = max(5, int(round(diff_s / 60.0)))
+        rem = f"剩 {mins} 分钟" if mins < 60 else f"剩 {round(hrs, 1):g} 小时"
+        return f"今日 {hm} 到期（{rem}）", True
+    if same_day:
+        return f"今日 {hm} 到期（剩 {int(round(hrs))} 小时）", hrs <= 6.0
+    days = max(1, int(math.ceil(diff_s / 86400.0)))
+    return f"{dt_t.month}月{dt_t.day}日 到期（剩 {days} 天）", days <= 7
+
+
+def _synthesize_today_ai_lead(
+    ws_id: str,
+    fingerprint: str,
+    role_cn: str,
+    structured_facts: List[str],
+    fallback_lead: str,
+    allowed_numbers: List[int | float],
+    use_ai_lead: bool = True,
+    post_fn: Optional[Callable[..., Any]] = None,
+) -> Tuple[str, str]:
+    """
+    Hybrid Today Briefing Lead Synthesizer:
+    - Underlying cards & numbers remain 100% exact SQLite facts;
+    - Top 1-2 sentence overview is polished by AI (fingerprint-cached 30m) + verified by `verify_voice_llm_facts`,
+      falling back in `0ms` to `fallback_lead` when offline, local-only, or if any number drifts!
+    """
+    if not use_ai_lead or not structured_facts:
+        return fallback_lead, "verified_template"
+
+    ckey = f"{ws_id}:{fingerprint}"
+    now_m = time.time()
+    with _TODAY_LEAD_LOCK:
+        hit = _TODAY_LEAD_CACHE.get(ckey)
+        if hit and (now_m - hit[0]) <= 1800.0:
+            _TODAY_LEAD_CACHE.move_to_end(ckey)
+            return hit[1], hit[2]
+
+    cfg = config_manager.get()
+    vlm_cfg = cfg.get("vlm") or {}
+    if str(vlm_cfg.get("mode") or "hybrid") == "local_only" and post_fn is None:
+        return fallback_lead, "verified_template"
+
+    nodes = ai_mesh.resolve_candidate_nodes(vlm_cfg, role="llm") or ai_mesh.resolve_candidate_nodes(vlm_cfg, role="vlm")
+    if not nodes:
+        return fallback_lead, "verified_template"
+
+    has_budget, _ = config_manager.has_finops_headroom("vlm", cost_cny=0.002, workspace_id=ws_id)
+    if not has_budget:
+        return fallback_lead, "verified_template"
+
+    from app.security_shield import verify_voice_llm_facts
+
+    node = nodes[0]
+    req_url, _api_style, pri_h, fb_h = VisionPipeline.resolve_vlm_request_target(node)
+    if not req_url:
+        return fallback_lead, "verified_template"
+    sys_msg = (
+        f"你是社区智慧出行管家，正在为【{role_cn}】撰写手机端『今日与未来7天关注简报』的开篇一句话导语。\n"
+        "严格要求：\n"
+        "1. 只能依据下方【精确台账事实】，用1到2句温和、精炼、主次分明的自然中文（不超过62字）串联重点；\n"
+        "2. 严禁编造或改动任何数字；严禁出现『快照』『态势』『缓存』『额度』『费用』『积分』或任何Markdown符号。"
+    )
+    usr_msg = "【精确台账事实】\n" + "\n".join(f"- {ln}" for ln in structured_facts[:6])
+    http_post = post_fn or requests.post
+    try:
+        resp = http_post(
+            req_url,
+            headers=pri_h or fb_h,
+            json={
+                "model": node.get("model", "gpt-4o-mini"),
+                "temperature": 0.15,
+                "max_tokens": 130,
+                "messages": [
+                    {"role": "system", "content": sys_msg},
+                    {"role": "user", "content": usr_msg},
+                ],
+            },
+            timeout=(1.5, 3.6),
+        )
+        if resp.status_code == 200:
+            raw_out = str(((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+            raw_out = re.sub(r"(?:实时)?(?:态势|现场|视觉)?快照", "现场实况", raw_out)
+            raw_out = re.sub(r"(?:AI\s*)?(?:额度|credits|费用)", "", raw_out, flags=re.IGNORECASE).strip()
+            clean_txt, fact_ok, _ = verify_voice_llm_facts(raw_out, allowed_numbers)
+            if fact_ok and 8 <= len(clean_txt) <= 110:
+                config_manager.check_and_consume_finops_budget("vlm", cost_cny=0.002, workspace_id=ws_id)
+                with _TODAY_LEAD_LOCK:
+                    _TODAY_LEAD_CACHE[ckey] = (now_m, clean_txt, "ai_verified")
+                    while len(_TODAY_LEAD_CACHE) > 256:
+                        _TODAY_LEAD_CACHE.popitem(last=False)
+                return clean_txt, "ai_verified"
+    except Exception:
+        pass
+
+    return fallback_lead, "verified_template"
+
+
+def build_role_today_briefing(
+    ctx: Any,
+    role_hint: str = "auto",
+    unit_id: str = "",
+    invite_token: str = "",
+    tenant_token: str = "",
+    host_verify_token: str = "",
+    patrol_authed: bool = False,
+    my_invite_tokens: Optional[List[str]] = None,
+    prefs: Optional[Dict[str, Any]] = None,
+    use_ai_lead: bool = True,
+    now_ts: Optional[float] = None,
+    post_fn: Optional[Callable[..., Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Role-Aware Outlook-Style "Today & Next 7 Days" Briefing Engine (`owner` / `tenant` / `visitor` / `courier` / `patrol`):
+    - Enforces strict household isolation (`Redline #3`): neighbors in the same unit NEVER see each other's passes/plates!
+    - Combines 100% exact SQLite timelines/KPIs with an optional fact-checked AI overview sentence.
+    """
+    now = float(now_ts if now_ts is not None else time.time())
+    dt_now = datetime.datetime.fromtimestamp(now)
+    wk_names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+    date_label = f"{dt_now.month}月{dt_now.day}日 {wk_names[dt_now.weekday()]}"
+    hr = dt_now.hour
+    if 6 <= hr < 11:
+        greeting, time_window = "早上好", "morning"
+    elif 11 <= hr < 14:
+        greeting, time_window = "中午好", "midday"
+    elif 14 <= hr < 18:
+        greeting, time_window = "下午好", "afternoon"
+    elif 18 <= hr < 22:
+        greeting, time_window = "晚上好", "evening"
+    else:
+        greeting, time_window = "夜深了", "quiet"
+
+    prefs_clean = prefs if isinstance(prefs, dict) else {}
+    focus_ev = bool(prefs_clean.get("focus_ev", False))
+    hide_offers = bool(prefs_clean.get("hide_offers", False))
+    sort_by = "latest" if str(prefs_clean.get("sort_by") or "") == "latest" else "priority"
+    custom_note = "".join(ch for ch in str(prefs_clean.get("custom_note") or "") if ch.isprintable()).strip()[:48]
+
+    vp_mgr: VisitorPassManager = ctx.visitor_passes
+    ws_id = getattr(ctx, "workspace_id", "default")
+    comm_short = re.split(r"[·.．\s]+", str(ctx.community_name() or "本小区").strip())[0] or "本小区"
+
+    # Check active property emergency notice (`AD_PATROL_EMERGENCY`)
+    active_notice: Optional[Dict[str, Any]] = None
+    try:
+        em_camp = ctx.db.get_ad_campaign("AD_PATROL_EMERGENCY")
+        if em_camp and bool(em_camp.get("enabled")):
+            active_notice = em_camp
+    except Exception:
+        active_notice = None
+
+    # Resolve effective actor role strictly from verified credentials
+    guest_rec = vp_mgr.get_by_invite_token(invite_token, now_ts=now) if invite_token else None
+    tenant_rec = vp_mgr.get_tenant_by_token(tenant_token, now_ts=now) if tenant_token else None
+    host_sess = vp_mgr.verify_host_token(host_verify_token, now_ts=now) if host_verify_token else None
+
+    if role_hint == "patrol" and patrol_authed:
+        role = "patrol"
+    elif guest_rec:
+        role = "courier" if bool(guest_rec.get("pedestrian_only")) else "visitor"
+    elif tenant_rec:
+        role = "tenant"
+    else:
+        role = "owner"
+
+    units = ctx.db.list_units()
+    default_uid = units[0]["unit_id"] if units else "1-1"
+    eff_uid = str(unit_id or "").strip() or default_uid
+    if guest_rec:
+        eff_uid = str(guest_rec["unit_id"])
+    elif tenant_rec:
+        eff_uid = str(tenant_rec["unit_id"])
+    elif host_sess and not unit_id:
+        eff_uid = str(host_sess["unit_id"])
+    u_obj = next((u for u in units if u["unit_id"] == eff_uid), None)
+    u_name = str((u_obj or {}).get("name") or eff_uid)
+
+    cards: List[Dict[str, Any]] = []
+    kpis: List[Dict[str, Any]] = []
+    facts_for_ai: List[str] = []
+    allowed_nums: List[int | float] = [dt_now.month, dt_now.day]
+    priority_attention_cnt = 0
+
+    # ==================== ROLE 5: PROPERTY PATROL / GATE GUARD ====================
+    if role == "patrol":
+        board = build_auto_inspection_board(ctx)
+        open_tickets = ctx.telemetry.list_governance_tickets(only_open=True)
+        recent_passes = vp_mgr.list_recent_passes(include_patrol_pii=True, limit=40)
+        active_passes = [p for p in recent_passes if p.get("status") not in ("EXPIRED", "REVOKED")]
+        unbound_vehicles = [p for p in active_passes if not p.get("pedestrian_only") and not p.get("plate_number")]
+        expiring_soon_passes = [p for p in active_passes if 0 < float(p.get("valid_until", 0)) - now <= 7200]
+        survey_list = vp_mgr.list_field_survey_tokens(now_ts=now)
+
+        tot_free = int(board.get("total_effective_free") or 0)
+        tot_cap = int(board.get("total_capacity") or 0)
+        t_cnt = len(open_tickets)
+        v_cnt = len(active_passes)
+        allowed_nums.extend([tot_free, tot_cap, t_cnt, v_cnt, len(unbound_vehicles), len(expiring_soon_passes)])
+
+        kpis = [
+            {
+                "label": "待处置巡检异常",
+                "value": str(t_cnt),
+                "unit": "项",
+                "sub": "全绿畅通" if t_cnt == 0 else "请展开巡检看板处置",
+                "tone": "emerald" if t_cnt == 0 else "amber",
+            },
+            {
+                "label": "今日有效来访单",
+                "value": str(v_cnt),
+                "unit": "单",
+                "sub": f"待补绑车牌 {len(unbound_vehicles)} 单 · 全院余 {tot_free}/{tot_cap} 位",
+                "tone": "accent",
+            },
+        ]
+        if t_cnt > 0:
+            priority_attention_cnt += t_cnt
+            facts_for_ai.append(f"当前院内有 {t_cnt} 项违停或霸位待办需要处置")
+            cards.append(
+                {
+                    "card_id": "patrol_tickets",
+                    "topic": "parking",
+                    "priority": 100,
+                    "ts": now,
+                    "time_ago": "当班急办",
+                    "badge": "自动巡检告警",
+                    "tone": "amber",
+                    "title": f"{t_cnt} 项车位异常待现场核实恢复",
+                    "body": "；".join(str(t.get("summary") or "") for t in open_tickets[:2]),
+                    "source_label": f"源 · 智巡台账 · {t_cnt}",
+                    "timeline": [],
+                    "metrics": [],
+                    "copilot_action": {"type": "open_fold", "target": "kanban", "label": "展开巡检看板一键恢复"},
+                }
+            )
+        if v_cnt > 0:
+            if unbound_vehicles or expiring_soon_passes:
+                priority_attention_cnt += 1
+            facts_for_ai.append(f"今日在途有效访客通行码共 {v_cnt} 单，其中 {len(unbound_vehicles)} 单未绑车牌")
+            tl_p = []
+            for p in (unbound_vehicles + expiring_soon_passes)[:3]:
+                when_s, urg_b = _format_rel_time_cn(float(p["valid_until"]), now)
+                tl_p.append(
+                    {
+                        "when": when_s,
+                        "what": f"码 {p['pass_code']} · 访 {p['unit_name']}（{p.get('plate_number') or '到岗待拍牌'}）",
+                        "urgent": urg_b,
+                    }
+                )
+            cards.append(
+                {
+                    "card_id": "patrol_visitors",
+                    "topic": "pass_lease",
+                    "priority": 88,
+                    "ts": now - 60,
+                    "time_ago": "门岗关注",
+                    "badge": "今日来访台账",
+                    "tone": "accent",
+                    "title": f"在途有效通行 {v_cnt} 单（未绑车牌 {len(unbound_vehicles)} 单）",
+                    "body": "未绑车牌的短访车辆抵达门岗时，可直接拨轮验4位码或点「拍牌/选图」秒级补绑放行。",
+                    "source_label": f"源 · 门岗预约单 · {v_cnt}",
+                    "timeline": tl_p,
+                    "metrics": [],
+                    "copilot_action": {"type": "open_fold", "target": "gate", "label": "前往门岗拨轮核验"},
+                }
+            )
+        if active_notice:
+            priority_attention_cnt += 1
+            facts_for_ai.append(f"全站正置顶广播：{active_notice['title']}")
+            cards.append(
+                {
+                    "card_id": "patrol_active_notice",
+                    "topic": "notice",
+                    "priority": 82,
+                    "ts": float(active_notice.get("updated_at") or now),
+                    "time_ago": "全站置顶中",
+                    "badge": "院内急事广播",
+                    "tone": "amber",
+                    "title": str(active_notice["title"]),
+                    "body": "该通知正在全体业主寻位首页置顶展示；若现场已恢复正常可一键撤下。",
+                    "source_label": "源 · 物业广播台账",
+                    "timeline": [],
+                    "metrics": [],
+                    "copilot_action": {"type": "clear_notice", "label": "现场已恢复 · 撤下置顶广播"},
+                }
+            )
+        if survey_list:
+            s0 = survey_list[0]
+            allowed_nums.append(int(s0["remaining_hours"]))
+            cards.append(
+                {
+                    "card_id": "patrol_surveys",
+                    "topic": "pass_lease",
+                    "priority": 65,
+                    "ts": now - 300,
+                    "time_ago": "本周有效",
+                    "badge": "工程踩点专链",
+                    "tone": "neutral",
+                    "title": f"{len(survey_list)} 条现场门位校准专链生效中（剩 {s0['remaining_hours']} 小时）",
+                    "body": "外勤校准完成后系统将按有效时限自动熔断。",
+                    "source_label": "源 · 空间校准凭证",
+                    "timeline": [],
+                    "metrics": [],
+                    "copilot_action": None,
+                }
+            )
+
+        fb_lead = (
+            f"{greeting}！当前院内净余 {tot_free} 位，"
+            + (f"有 {t_cnt} 项违停/霸位待处置，" if t_cnt > 0 else "自动巡检全绿畅通，")
+            + f"今日有效来访单 {v_cnt} 笔。"
+        )
+        lead_txt, lead_src = _synthesize_today_ai_lead(
+            ws_id,
+            hashlib.sha256(json.dumps([t_cnt, v_cnt, len(unbound_vehicles), bool(active_notice), tot_free]).encode()).hexdigest()[:16],
+            "物业管家",
+            facts_for_ai,
+            fb_lead,
+            allowed_nums,
+            use_ai_lead=use_ai_lead,
+            post_fn=post_fn,
+        )
+        return {
+            "ok": True,
+            "role": "patrol",
+            "role_label": "物业当班简报",
+            "date_label": date_label,
+            "greeting": greeting,
+            "time_window": time_window,
+            "suppress_auto_popup": True,
+            "fingerprint": hashlib.sha256(f"patrol:{t_cnt}:{v_cnt}:{bool(active_notice)}".encode()).hexdigest()[:16],
+            "unread_priority_count": priority_attention_cnt,
+            "summary_lead": lead_txt,
+            "summary_source": lead_src,
+            "kpis": kpis,
+            "topics": [{"id": "all", "label": "全部", "count": len(cards)}],
+            "cards": cards,
+            "copilot_starters": [],
+        }
+
+    # ==================== ROLE 4: COURIER (`pedestrian_only=True`) ====================
+    if role == "courier" and guest_rec:
+        when_c, _ = _format_rel_time_cn(float(guest_rec["valid_until"]), now)
+        return {
+            "ok": True,
+            "role": "courier",
+            "role_label": "骑手极速寻楼卡",
+            "date_label": date_label,
+            "greeting": greeting,
+            "time_window": time_window,
+            "suppress_auto_popup": True,
+            "fingerprint": f"courier:{guest_rec['pass_code']}",
+            "unread_priority_count": 0,
+            "summary_lead": f"送达 {guest_rec['unit_name']} · 门岗出示 {guest_rec['pass_code']} 即可入园（{when_c}）。",
+            "summary_source": "verified_template",
+            "kpis": [],
+            "topics": [{"id": "all", "label": "全部", "count": 0}],
+            "cards": [],
+            "copilot_starters": [
+                {"label": "播报去单元门最短路线", "action": "speak_route"},
+            ],
+        }
+
+    # Live Parking Recommendation for `eff_uid` (shared by Owner, Tenant, and Car Visitor)
+    veh_pref = "ev" if focus_ev else "sedan"
+    rec_live = ctx.recommender.recommend(unit_id=eff_uid, vehicle_type=veh_pref, acquire_lock=False)
+    tot_free_u = int(rec_live.get("tag_effective_free") if rec_live.get("tag_filter") else (rec_live.get("primary") or {}).get("effective_free") or 0)
+    yard_free = sum(
+        max(0, int(sp.get("free_units") or (1 if str(sp.get("status")).upper() == "FREE" else 0)))
+        for sp in ctx.db.list_spots()
+        if sp.get("camera_id") and sp.get("camera_id") != "UNASSIGNED" and sp.get("spot_type") != "no_parking_zone"
+    )
+    ev_free_cnt = sum(
+        1
+        for sp in ctx.db.list_spots()
+        if sp.get("camera_id")
+        and sp.get("camera_id") != "UNASSIGNED"
+        and str(sp.get("status")).upper() == "FREE"
+        and (sp.get("is_ev") or "ev_charging" in (sp.get("tags") or []))
+    )
+    prim_z = rec_live.get("primary")
+    prim_name = str(prim_z.get("zone_name") or "就近停车带") if prim_z else "院内车位暂满"
+    prim_free = int(prim_z.get("effective_free") or 0) if prim_z else 0
+    prim_walk = int(round(float(prim_z.get("walk_meters") or prim_z.get("distance_m") or 0))) if prim_z else 0
+    allowed_nums.extend([yard_free, ev_free_cnt, prim_free, prim_walk])
+
+    # ==================== ROLE 3: CAR VISITOR (`?visit=`) ====================
+    if role == "visitor" and guest_rec:
+        when_v, urg_v = _format_rel_time_cn(float(guest_rec["valid_until"]), now)
+        plate_v = str(guest_rec.get("plate_number") or "")
+        if not plate_v or urg_v:
+            priority_attention_cnt += 1
+        facts_for_ai.append(f"来访 {u_name} 的通行码 {guest_rec['pass_code']} {when_v}，{'已绑车牌' if plate_v else '尚未绑定车牌'}")
+        if prim_z:
+            facts_for_ai.append(f"院内共余 {yard_free} 位，推荐停 {prim_name}（余 {prim_free} 位，下车步行 {prim_walk} 米）")
+        if active_notice:
+            priority_attention_cnt += 1
+            facts_for_ai.append(f"物业提醒：{active_notice['title']}")
+            cards.append(
+                {
+                    "card_id": "vis_notice",
+                    "topic": "notice",
+                    "priority": 98,
+                    "ts": float(active_notice.get("updated_at") or now),
+                    "time_ago": "物业提醒",
+                    "badge": "院内急事通知",
+                    "tone": "amber",
+                    "title": str(active_notice["title"]),
+                    "body": "进场停放时请留意现场物业引导。",
+                    "source_label": "源 · 物业服务中心",
+                    "timeline": [],
+                    "metrics": [],
+                    "copilot_action": None,
+                }
+            )
+        cards.append(
+            {
+                "card_id": f"vis_pass_{guest_rec['pass_code']}",
+                "topic": "pass_lease",
+                "priority": 95,
+                "ts": float(guest_rec.get("created_at") or now),
+                "time_ago": "本次行程",
+                "badge": "贵宾来访凭证",
+                "tone": "amber" if not plate_v else "emerald",
+                "title": f"通行码 {guest_rec['pass_code']} · {when_v}",
+                "body": f"受访目的地：{u_name} · {'已绑定车牌 ' + plate_v + '，门岗识牌放行' if plate_v else '建议提前绑定车牌，抵达门岗免摇窗报码'}。",
+                "source_label": "源 · 来访通行证",
+                "timeline": [
+                    {"when": when_v, "what": f"{guest_rec['pass_kind_label']} · 访问 {u_name}", "urgent": urg_v}
+                ],
+                "metrics": [
+                    {"label": "院内当前净余", "value": str(yard_free), "unit": "位"},
+                    {"label": f"{prim_name[:7]}步行", "value": str(prim_walk) if prim_z else "--", "unit": "米" if prim_z else ""},
+                ],
+                "copilot_action": (
+                    {"type": "jump_visitor_bind", "label": "立即绑定来访车牌"}
+                    if not plate_v
+                    else {"type": "jump_live_map", "label": "查看推荐空位与进场路线"}
+                ),
+            }
+        )
+        kpis = [
+            {"label": "通行凭证状态", "value": guest_rec["pass_code"], "unit": "有效", "sub": when_v, "tone": "emerald"},
+            {
+                "label": "受访单元旁余位",
+                "value": str(prim_free),
+                "unit": "位",
+                "sub": f"{prim_name} · 步{prim_walk}m" if prim_z else "院内暂满",
+                "tone": "accent" if prim_free > 0 else "amber",
+            },
+        ]
+        fb_vis = (
+            f"{greeting}！欢迎来访{comm_short}{u_name}，您的通行码 {guest_rec['pass_code']} {when_v}；"
+            + (f"当前推荐停往{prim_name}（余 {prim_free} 位，步行 {prim_walk} 米）。" if prim_z else "当前院内地面车位暂满。")
+        )
+        fp_vis = hashlib.sha256(f"vis:{guest_rec['pass_code']}:{plate_v}:{urg_v}:{ bool(active_notice) }".encode()).hexdigest()[:16]
+        lead_v, src_v = _synthesize_today_ai_lead(
+            ws_id, fp_vis, f"{u_name}访客", facts_for_ai, fb_vis, allowed_nums, use_ai_lead=use_ai_lead, post_fn=post_fn
+        )
+        return {
+            "ok": True,
+            "role": "visitor",
+            "role_label": f"{u_name} · 来访行程简报",
+            "date_label": date_label,
+            "greeting": greeting,
+            "time_window": time_window,
+            "suppress_auto_popup": time_window == "quiet",
+            "fingerprint": fp_vis,
+            "unread_priority_count": priority_attention_cnt,
+            "summary_lead": lead_v,
+            "summary_source": src_v,
+            "kpis": kpis,
+            "topics": [{"id": "all", "label": "全部", "count": len(cards)}],
+            "cards": cards,
+            "copilot_starters": [
+                {"label": "播报推荐车位与进场路线", "action": "speak_live"},
+                {"label": "停好车怎么走到单元门", "action": "open_walk_guide"},
+            ],
+        }
+
+    # ==================== ROLE 1 & 2: OWNER & TENANT ====================
+    # 1) Property Emergency Broadcast Card (`notice`)
+    if active_notice:
+        priority_attention_cnt += 1
+        facts_for_ai.append(f"物业实时通知：{active_notice['title']}")
+        cards.append(
+            {
+                "card_id": "notice_emergency",
+                "topic": "notice",
+                "priority": 100,
+                "ts": float(active_notice.get("updated_at") or now),
+                "time_ago": "物业置顶",
+                "badge": "院内重要通知",
+                "tone": "amber",
+                "title": str(active_notice["title"]),
+                "body": f"{active_notice.get('subtitle') or '物业服务中心实时发布'}，回家停车请提前留意。",
+                "source_label": "源 · 物业服务中心",
+                "timeline": [],
+                "metrics": [],
+                "copilot_action": {
+                    "type": "ask_copilot",
+                    "label": "问管家现在停哪最稳妥",
+                    "prompt": f"今天有「{active_notice['title']}」，回{u_name}停哪排最合适？",
+                },
+            }
+        )
+
+    # 2) Household-Scoped Passes & Tenant Lease Timeline (`pass_lease` — STRICTLY isolated to caller's tokens!)
+    my_passes = vp_mgr.get_passes_by_invite_tokens(my_invite_tokens or [], now_ts=now)
+    timeline_items: List[Dict[str, Any]] = []
+    extendable_tok = ""
+
+    # Tenant's own lease delegation check
+    if role == "tenant" and tenant_rec:
+        rem_days = int(tenant_rec.get("remaining_days") or 0)
+        allowed_nums.append(rem_days)
+        has_plate_t = bool(tenant_rec.get("plates"))
+        has_phone_t = bool(tenant_rec.get("has_phone"))
+        if rem_days <= 14 or not has_plate_t or not has_phone_t:
+            priority_attention_cnt += 1
+        dt_lease = datetime.datetime.fromtimestamp(float(tenant_rec["valid_until"]))
+        lease_when = f"{dt_lease.month}月{dt_lease.day}日 到期（剩 {rem_days} 天）"
+        timeline_items.append(
+            {
+                "when": lease_when,
+                "what": f"{u_name} · 我的租客通行与邀客授权",
+                "urgent": rem_days <= 7,
+            }
+        )
+        facts_for_ai.append(f"您的 {u_name} 租客通行授权剩余 {rem_days} 天" + ("" if has_plate_t else "，尚未登记车牌与挪车电话"))
+        if not has_plate_t or not has_phone_t:
+            timeline_items.insert(
+                0,
+                {
+                    "when": "建议今日完善",
+                    "what": "尚未登记租客车牌或挪车电话（登记后挪车直联您本人）",
+                    "urgent": True,
+                },
+            )
+
+    # Verified Landlord's unit tenant delegations check (`<= 14` days warning or active summary, zero tenant full phone!)
+    if role == "owner" and host_sess and str(host_sess.get("unit_id") or "") == eff_uid:
+        unit_delegs = [
+            d for d in vp_mgr.list_unit_delegations(eff_uid, now_ts=now) if d.get("status") == "ACTIVE"
+        ]
+        for dg in unit_delegs[:3]:
+            rdays = int(dg.get("remaining_days") or 0)
+            allowed_nums.append(rdays)
+            dt_d = datetime.datetime.fromtimestamp(float(dg["valid_until"]))
+            is_urg_d = rdays <= 7
+            if is_urg_d:
+                priority_attention_cnt += 1
+                facts_for_ai.append(f"{u_name} 的租客授权将于 {rdays} 天后到期")
+            timeline_items.append(
+                {
+                    "when": f"{dt_d.month}月{dt_d.day}日 到期（剩 {rdays} 天）",
+                    "what": f"租客授权 · {dg.get('tenant_label') or '本户租客'}",
+                    "urgent": is_urg_d,
+                }
+            )
+
+    for mp in my_passes[:5]:
+        when_mp, urg_mp = _format_rel_time_cn(float(mp["valid_until"]), now)
+        if urg_mp:
+            priority_attention_cnt += 1
+            if not extendable_tok and not mp.get("pedestrian_only"):
+                extendable_tok = str(mp["invite_token"])
+        pl_disp = mp.get("plate_masked") or ("人行寻楼" if mp.get("pedestrian_only") else "待绑车牌")
+        timeline_items.append(
+            {
+                "when": when_mp,
+                "what": f"{mp['pass_kind_label']} · 码 {mp['pass_code']}（{pl_disp}）",
+                "urgent": urg_mp,
+                "invite_token": mp["invite_token"],
+                "can_extend": not bool(mp.get("pedestrian_only")),
+            }
+        )
+    if my_passes:
+        allowed_nums.append(len(my_passes))
+        urg_p_cnt = sum(1 for x in timeline_items if x.get("urgent") and x.get("invite_token"))
+        allowed_nums.append(urg_p_cnt)
+        facts_for_ai.append(
+            f"您名下有 {len(my_passes)} 张近期来访通行码"
+            + (f"，其中 {urg_p_cnt} 张即将或刚到期" if urg_p_cnt else "")
+        )
+
+    if timeline_items:
+        urg_total = sum(1 for x in timeline_items if x.get("urgent"))
+        if role == "tenant" and tenant_rec and int(tenant_rec.get("remaining_days") or 99) <= 7:
+            act_obj: Optional[Dict[str, Any]] = {"type": "copy_lease_renew", "label": "复制续期提醒发给房东"}
+        elif role == "tenant" and tenant_rec and (not tenant_rec.get("plates") or not tenant_rec.get("has_phone")):
+            act_obj = {"type": "open_tenant_self", "label": "补充我的车牌与挪车电话"}
+        elif extendable_tok:
+            act_obj = {"type": "extend_pass", "label": "一键顺延快到期访客码 4 小时", "invite_token": extendable_tok}
+        else:
+            act_obj = {"type": "jump_visitor_tab", "label": "管理来访与亲情卡授权"}
+
+        cards.append(
+            {
+                "card_id": "household_schedule_timeline",
+                "topic": "pass_lease",
+                "priority": 92 if urg_total > 0 else 72,
+                "ts": now - 30,
+                "time_ago": "今日与近7天",
+                "badge": "通行与租约日程",
+                "tone": "amber" if urg_total > 0 else "accent",
+                "title": (
+                    f"{urg_total} 项通行或授权即将到期，请留意顺延"
+                    if urg_total > 0
+                    else f"本户共有 {len(timeline_items)} 项生效中的通行与授权安排"
+                ),
+                "body": "按时间先后为您梳理今日及接下来一周的到期节点，避免亲友到岗被拦或授权中断。",
+                "source_label": f"源 · 本户通行与租约台账 · {len(timeline_items)}",
+                "timeline": timeline_items[:4],
+                "metrics": [],
+                "copilot_action": act_obj,
+            }
+        )
+
+    # 3) Live Parking & EV Charger Card (`parking`, with Outlook-style Twin Metric Sub-cards!)
+    facts_for_ai.append(
+        f"回 {u_name} 当前全院净余 {yard_free} 位"
+        + (f"，优先推荐 {prim_name}（余 {prim_free} 位，步行 {prim_walk} 米）" if prim_z else "，院内车位暂满")
+        + (f"，空闲充电车位 {ev_free_cnt} 个" if ev_free_cnt > 0 else "")
+    )
+    cards.append(
+        {
+            "card_id": f"parking_live_{eff_uid}",
+            "topic": "parking",
+            "priority": 86 if (yard_free <= 3 or focus_ev) else 78,
+            "ts": now - 10,
+            "time_ago": "实时感知",
+            "badge": f"{u_name} · 回家寻位",
+            "tone": "emerald" if prim_free > 0 else "amber",
+            "title": (
+                f"推荐停 {prim_name} · 步行回单元门约 {prim_walk}m"
+                if prim_z
+                else f"{u_name} 周边监测车位已满，建议留意临停引导"
+            ),
+            "body": (
+                f"全院当前净余 {yard_free} 个空位"
+                + (f"（含 {ev_free_cnt} 个空闲新能源充电位）" if ev_free_cnt > 0 else "")
+                + "，上车前点播报即可免看屏伴航。"
+            ),
+            "source_label": "源 · 实时车位感知台账",
+            "timeline": [],
+            "metrics": [
+                {"label": f"{prim_name[:8]}净余", "value": str(prim_free), "unit": "位"},
+                {"label": "距单元门步行", "value": str(prim_walk) if prim_z else "--", "unit": "米" if prim_z else ""},
+            ],
+            "copilot_action": {"type": "speak_live_brief", "label": "语音播报回本单元最优空位"},
+        }
+    )
+
+    # 4) Curated Community Perks (`perks` — obeys Stage 1/2/3 switches & `hide_offers` user customization!)
+    if not hide_offers:
+        try:
+            ad_sel = ctx.ads.select_for_voice_18791(
+                unit_id=eff_uid,
+                vehicle_type=veh_pref,
+                total_effective_free=yard_free,
+                now_dt=dt_now,
+            )
+            perks = [
+                p for p in (ad_sel.get("portal_items") or [])
+                if not p.get("is_public_notice") and p.get("campaign_id") != "AD_PATROL_EMERGENCY"
+            ]
+            if perks:
+                pk0 = perks[0]
+                cards.append(
+                    {
+                        "card_id": f"perk_{pk0['campaign_id']}",
+                        "topic": "perks",
+                        "priority": 55,
+                        "ts": now - 600,
+                        "time_ago": "社区精选",
+                        "badge": pk0.get("advertiser_name") or "周边车主礼遇",
+                        "tone": "neutral",
+                        "title": str(pk0.get("title") or "车主专享服务"),
+                        "body": str(pk0.get("subtitle") or "点击查看详情或预约错峰权益。"),
+                        "source_label": "源 · 社区合作精选",
+                        "timeline": [],
+                        "metrics": [],
+                        "copilot_action": {
+                            "type": "open_ad_perk",
+                            "label": pk0.get("offer_text") or "查看礼遇详情",
+                            "campaign_id": pk0["campaign_id"],
+                        },
+                    }
+                )
+        except Exception:
+            pass
+
+    if sort_by == "latest":
+        cards.sort(key=lambda c: float(c.get("ts") or 0.0), reverse=True)
+    else:
+        cards.sort(key=lambda c: int(c.get("priority") or 0), reverse=True)
+
+    topic_defs = [
+        ("all", "全部"),
+        ("notice", "物业通知"),
+        ("pass_lease", "通行与租约"),
+        ("parking", "车位与充电"),
+        ("perks", "精选礼遇"),
+    ]
+    topics_out = []
+    for tid, tlbl in topic_defs:
+        cnt = len(cards) if tid == "all" else sum(1 for c in cards if c["topic"] == tid)
+        if tid == "all" or cnt > 0:
+            topics_out.append({"id": tid, "label": tlbl, "count": cnt})
+
+    kpis = [
+        {
+            "label": f"{u_name} 推荐余位",
+            "value": str(prim_free if prim_z else yard_free),
+            "unit": "位",
+            "sub": f"{prim_name} · 步{prim_walk}m" if prim_z else "当前院内暂满",
+            "tone": "emerald" if (prim_free > 0 or yard_free > 0) else "amber",
+        },
+        {
+            "label": "今日与近7天关注",
+            "value": str(priority_attention_cnt),
+            "unit": "项",
+            "sub": "含置顶通知或快到期凭证" if priority_attention_cnt > 0 else "通行与授权一切正常",
+            "tone": "amber" if priority_attention_cnt > 0 else "accent",
+        },
+    ]
+
+    if custom_note:
+        facts_for_ai.append(f"住户个人关注偏好：{custom_note}")
+
+    lead_parts = [f"{greeting}！"]
+    if active_notice:
+        lead_parts.append(f"今日院内有「{active_notice['title']}」提醒；")
+    if priority_attention_cnt > (1 if active_notice else 0):
+        lead_parts.append("您有即将到期的通行或租约事项待确认；")
+    if prim_z:
+        lead_parts.append(f"回{u_name}优先推荐{prim_name}（净余 {prim_free} 位，步行 {prim_walk} 米）。")
+    else:
+        lead_parts.append(f"目前{comm_short}监测车位已满，建议留意周边临停引导。")
+    fb_owner_lead = "".join(lead_parts)
+
+    fp_raw = json.dumps(
+        {
+            "r": role,
+            "u": eff_uid,
+            "n": active_notice["title"] if active_notice else "",
+            "tl": [(x["when"], x["what"]) for x in timeline_items[:3]],
+            "pf": prim_free,
+            "yf": yard_free,
+            "ev": focus_ev,
+            "cn": custom_note,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    fp_hash = hashlib.sha256(fp_raw.encode("utf-8")).hexdigest()[:16]
+    role_cn_lbl = "本户租客" if role == "tenant" else f"{u_name}业主"
+    final_lead, final_src = _synthesize_today_ai_lead(
+        ws_id,
+        fp_hash,
+        role_cn_lbl,
+        facts_for_ai,
+        fb_owner_lead,
+        allowed_nums,
+        use_ai_lead=use_ai_lead,
+        post_fn=post_fn,
+    )
+
+    starters = [
+        {"label": "播报今日关注重点", "action": "speak_today"},
+        {"label": f"回{u_name}停哪最近", "action": "ask", "query": f"现在回{u_name}停哪排最近？还有几个空位？"},
+        {"label": "一句话安排亲友来访码", "action": "arrange_pass", "sample": f"今天下午鄂A88990来{u_name}探亲"},
+    ]
+    if role == "tenant":
+        starters[2] = {"label": "一句话生成外卖寻楼码", "action": "arrange_pass", "sample": f"发一个{u_name}的外卖闪送码"}
+
+    # Auto-popup policy: only during 07:00-21:59 when there is at least 1 priority item (notice / expiring pass / lease / full lot)
+    should_suppress_popup = (time_window == "quiet") or (priority_attention_cnt == 0 and yard_free > 0)
+
+    return {
+        "ok": True,
+        "role": role,
+        "role_label": "租客 · 今日与近7天" if role == "tenant" else f"{comm_short} · 今日与近7天",
+        "unit_id": eff_uid,
+        "unit_name": u_name,
+        "date_label": date_label,
+        "greeting": greeting,
+        "time_window": time_window,
+        "suppress_auto_popup": should_suppress_popup,
+        "fingerprint": fp_hash,
+        "unread_priority_count": priority_attention_cnt,
+        "summary_lead": final_lead,
+        "summary_source": final_src,
+        "kpis": kpis,
+        "topics": topics_out,
+        "cards": cards,
+        "copilot_starters": starters,
+    }
+
+
 def _read_camera_frame_ram(ctx: Any, camera_id: str) -> bytes:
     """Pull or read latest camera frame bytes in RAM (`0` disk writes) for 1-click gate/yard OCR."""
     cid = str(camera_id or "").strip()
@@ -1397,9 +2215,10 @@ class VisitorPassManager:
             redacted_sample = _redact_full_phones_for_ai("\n".join(raw_lines_for_ai[:120]))
             known_u_list = ", ".join(list({v for v in known_ids.values()})[:30])
             vlm_cfg = config_manager.get().get("vlm", {})
-            nodes = ai_mesh.resolve_vlm_nodes(vlm_cfg)
+            nodes = ai_mesh.resolve_candidate_nodes(vlm_cfg, role="vlm")
             if nodes:
                 node = nodes[0]
+                req_url_ai, _st_ai, pri_h_ai, fb_h_ai = VisionPipeline.resolve_vlm_request_target(node)
                 prompt_ai = (
                     "请将下方杂乱的物业住户台账整理为严格的 JSON 数组（不要输出任何 Markdown 代码块或解释）。\n"
                     f"本小区标准单元号参考：[{known_u_list}]（格式如 8-1 表示8栋1单元，无单元默认 -1）。\n"
@@ -1408,10 +2227,10 @@ class VisitorPassManager:
                 )
                 try:
                     resp_ai = requests.post(
-                        f"{str(node['api_base']).rstrip('/')}/chat/completions",
-                        headers={"Authorization": f"Bearer {node['api_key']}", "Content-Type": "application/json"},
+                        req_url_ai,
+                        headers=pri_h_ai or fb_h_ai,
                         json={
-                            "model": node["model"],
+                            "model": node.get("model", "gpt-4o"),
                             "temperature": 0.0,
                             "max_tokens": 1800,
                             "messages": [
@@ -2043,6 +2862,95 @@ class VisitorPassManager:
         proj["plate_number"] = norm_plate
         self.gate_hook.on_pass_activated(proj)
         return proj
+
+    def extend_pass(
+        self,
+        invite_token: str = "",
+        pass_id: str = "",
+        add_hours: float = 4.0,
+        authorized_unit_id: str = "",
+        patrol_override: bool = False,
+        now_ts: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Extend an active or recently expired (`<=12h`) visitor pass without exposing neighbor passes."""
+        now = float(now_ts if now_ts is not None else time.time())
+        tok = str(invite_token or "").strip()
+        pid = str(pass_id or "").strip()
+        hrs = max(1.0, min(168.0, float(add_hours or 4.0)))
+        ws_id = self._ws_id()
+
+        with self._lock, self.db._connect() as conn:
+            row = None
+            if tok:
+                row = conn.execute(
+                    "SELECT * FROM visitor_passes WHERE workspace_id = ? AND invite_token = ?",
+                    (ws_id, tok),
+                ).fetchone()
+            elif pid and (patrol_override or authorized_unit_id):
+                row = conn.execute(
+                    "SELECT * FROM visitor_passes WHERE workspace_id = ? AND pass_id = ?",
+                    (ws_id, pid),
+                ).fetchone()
+            if not row:
+                raise ValueError("未找到对应的来访通行凭证或无权顺延")
+            rdict = dict(row)
+            if not tok and not patrol_override and str(rdict.get("unit_id") or "") != str(authorized_unit_id):
+                raise ValueError("仅可顺延本户签发的来访通行码")
+            if rdict["status"] == "REVOKED":
+                raise ValueError("该通行码已作废，请重新签发")
+            old_until = float(rdict.get("valid_until") or 0.0)
+            if old_until < now - 12.0 * 3600.0:
+                raise ValueError("该通行码过期已超过 12 小时，请重新签发新码")
+
+            new_until = max(old_until, now) + hrs * 3600.0
+            dt_end = datetime.datetime.fromtimestamp(new_until)
+            dur_lbl = f"已顺延至 {dt_end.strftime('%m-%d %H:%M')}"
+            next_st = rdict["status"]
+            if next_st == "EXPIRED":
+                k_meta = VISITOR_PASS_KINDS.get(rdict["pass_kind"]) or VISITOR_PASS_KINDS["short_visit"]
+                next_st = "ACTIVE" if (rdict.get("plate_number") or k_meta.get("pedestrian_only")) else "PENDING_PLATE"
+
+            conn.execute(
+                "UPDATE visitor_passes SET valid_until = ?, duration_label = ?, status = ? WHERE pass_id = ?",
+                (new_until, dur_lbl, next_st, rdict["pass_id"]),
+            )
+            updated = dict(conn.execute("SELECT * FROM visitor_passes WHERE pass_id = ?", (rdict["pass_id"],)).fetchone())
+
+        proj = self._project_pass(updated, include_patrol_pii=False, now_ts=now)
+        proj["invite_token"] = updated["invite_token"]
+        return proj
+
+    def get_passes_by_invite_tokens(self, tokens: List[str], now_ts: Optional[float] = None) -> List[Dict[str, Any]]:
+        """Fetch strictly caller-possessed `invite_token` passes (zero cross-household enumeration!)."""
+        now = float(now_ts if now_ts is not None else time.time())
+        clean_toks = []
+        seen_t = set()
+        for t in (tokens or [])[:24]:
+            ct = str(t or "").strip()
+            if 8 <= len(ct) <= 48 and ct not in seen_t:
+                seen_t.add(ct)
+                clean_toks.append(ct)
+        if not clean_toks:
+            return []
+        ws_id = self._ws_id()
+        placeholders = ",".join("?" for _ in clean_toks)
+        with self._lock, self.db._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM visitor_passes WHERE workspace_id = ? AND invite_token IN ({placeholders}) ORDER BY valid_until ASC",
+                [ws_id, *clean_toks],
+            ).fetchall()
+        out = []
+        for r in rows:
+            rd = dict(r)
+            if rd.get("status") == "REVOKED":
+                continue
+            # Keep active passes or passes that expired within the last 4 hours (so owner can 1-tap extend!)
+            if float(rd.get("valid_until") or 0.0) < now - 4.0 * 3600.0:
+                continue
+            proj = self._project_pass(rd, include_patrol_pii=False, now_ts=now)
+            proj["invite_token"] = rd["invite_token"]
+            out.append(proj)
+        return out
 
     def revoke_pass(self, pass_id: str, invite_token: str = "") -> bool:
         pid = str(pass_id or "").strip()
@@ -3072,6 +3980,35 @@ def try_handle_visitor_and_inspection_http(
             handler._send_json({"ok": True, "tokens": vp_mgr.list_field_survey_tokens()})
             return True
 
+        if path == "/api/today/briefing":
+            tok_tb = _extract_any_token(qs, handler.headers)
+            inv_tb = str((qs.get("invite_token") or qs.get("visit") or [""])[0]).strip()
+            ten_tb = str((qs.get("tenant_token") or qs.get("tenant") or [""])[0]).strip()
+            htok_tb = _extract_host_verify_token(qs, handler.headers)
+            role_h = str((qs.get("role") or ["auto"])[0]).strip().lower()
+            is_pat = bool(ctx.verify_patrol_token(tok_tb))
+            if not inv_tb and not ten_tb and role_h != "patrol":
+                if not (ctx.verify_viewer_token(tok_tb) or is_pat):
+                    handler._send_json({"ok": False, "error": "请先验证小区访问口令"}, 401)
+                    return True
+            if role_h == "patrol" and not is_pat:
+                handler._send_json({"ok": False, "error": "需要物业门岗或管理口令"}, 401)
+                return True
+            raw_my_toks = [t for t in str((qs.get("my_tokens") or [""])[0]).split(",") if t.strip()]
+            brief_out = build_role_today_briefing(
+                ctx,
+                role_hint=role_h,
+                unit_id=str((qs.get("unit_id") or qs.get("unit") or [""])[0]).strip(),
+                invite_token=inv_tb,
+                tenant_token=ten_tb,
+                host_verify_token=htok_tb,
+                patrol_authed=is_pat,
+                my_invite_tokens=raw_my_toks,
+                use_ai_lead=str((qs.get("ai") or ["1"])[0]).strip() != "0",
+            )
+            handler._send_json(brief_out)
+            return True
+
         if path == "/api/patrol/passes":
             tok = _extract_any_token(qs, handler.headers)
             locked, retry_s = auth_shield.check_locked("patrol", ws_id, client_ip)
@@ -3093,13 +4030,16 @@ def try_handle_visitor_and_inspection_http(
         return False
 
     if path not in (
+        "/api/today/briefing",
         "/api/owner/verify",
         "/api/admin/owner-roster/parse-preview",
         "/api/admin/owner-roster/import",
         "/api/admin/owner-roster/delete",
         "/api/admin/owner-roster/reset-unit",
         "/api/patrol/global-presets",
+        "/api/patrol/clear-emergency-notice",
         "/api/visitor/create",
+        "/api/visitor/extend",
         "/api/visitor/parse-speech",
         "/api/visitor/bind-plate",
         "/api/visitor/revoke",
@@ -3127,6 +4067,64 @@ def try_handle_visitor_and_inspection_http(
         return True
 
     tok = _extract_any_token(qs, handler.headers, body)
+
+    if path == "/api/today/briefing":
+        inv_tb = str(body.get("invite_token") or (qs.get("invite_token") or qs.get("visit") or [""])[0]).strip()
+        ten_tb = str(body.get("tenant_token") or (qs.get("tenant_token") or qs.get("tenant") or [""])[0]).strip()
+        htok_tb = _extract_host_verify_token(qs, handler.headers, body)
+        role_h = str(body.get("role") or "auto").strip().lower()
+        is_pat = bool(ctx.verify_patrol_token(tok))
+        if not inv_tb and not ten_tb and role_h != "patrol":
+            if not (ctx.verify_viewer_token(tok) or is_pat):
+                handler._send_json({"ok": False, "error": "请先验证小区访问口令"}, 401)
+                return True
+        if role_h == "patrol" and not is_pat:
+            handler._send_json({"ok": False, "error": "需要物业门岗或管理口令"}, 401)
+            return True
+        my_toks = body.get("my_invite_tokens") if isinstance(body.get("my_invite_tokens"), list) else []
+        brief_out = build_role_today_briefing(
+            ctx,
+            role_hint=role_h,
+            unit_id=str(body.get("unit_id") or ""),
+            invite_token=inv_tb,
+            tenant_token=ten_tb,
+            host_verify_token=htok_tb,
+            patrol_authed=is_pat,
+            my_invite_tokens=my_toks,
+            prefs=body.get("prefs") if isinstance(body.get("prefs"), dict) else None,
+            use_ai_lead=bool(body.get("use_ai_lead", True)),
+        )
+        handler._send_json(brief_out)
+        return True
+
+    if path == "/api/patrol/clear-emergency-notice":
+        if not ctx.verify_patrol_token(tok):
+            handler._send_json({"ok": False, "error": "需要物业门岗或管理口令"}, 401)
+            return True
+        cur_em = ctx.db.get_ad_campaign("AD_PATROL_EMERGENCY")
+        if cur_em:
+            ctx.ads.toggle_campaign("AD_PATROL_EMERGENCY", enabled=False)
+        handler._send_json({"ok": True, "cleared": bool(cur_em)})
+        return True
+
+    if path == "/api/visitor/extend":
+        inv_ext = str(body.get("invite_token") or "").strip()
+        pid_ext = str(body.get("pass_id") or "").strip()
+        htok_ext = _extract_host_verify_token(qs, handler.headers, body)
+        hsess_ext = vp_mgr.verify_host_token(htok_ext) if htok_ext else None
+        is_pat_ext = bool(ctx.verify_patrol_token(tok))
+        try:
+            ext_res = vp_mgr.extend_pass(
+                invite_token=inv_ext,
+                pass_id=pid_ext,
+                add_hours=float(body.get("add_hours") or 4.0),
+                authorized_unit_id=str(hsess_ext["unit_id"]) if hsess_ext else "",
+                patrol_override=is_pat_ext,
+            )
+            handler._send_json({"ok": True, "pass": ext_res})
+        except ValueError as ve:
+            handler._send_json({"ok": False, "error": str(ve)}, 400)
+        return True
 
     if path == "/api/owner/verify":
         locked_ov, retry_ov = auth_shield.check_locked("owner_verify", ws_id, client_ip)

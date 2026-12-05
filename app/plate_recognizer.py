@@ -565,21 +565,17 @@ def _match_single_glyph(
     h_w_ratio = bw_char.shape[0] / max(1.0, float(bw_char.shape[1]))
 
     # CJK 31-Province Slot (`enforce_holes == False`):
-    # Use zero-mean unit-norm Pearson correlation on (3,3) Gaussian-smoothed 32x48 glyphs!
-    # Unlike raw IoU (where dense rectangular glyphs like `闽`/`冀` swallow `粤` under rotation),
-    # zero-mean correlation rewards both matching strokes AND matching empty corners (`31/31` across macOS & Ubuntu fonts).
+    # Use ±2px shift-invariant zero-mean Pearson correlation (`cv2.matchTemplate(..., TM_CCOEFF_NORMED)`)
+    # on (3,3) Gaussian-smoothed 32x48 glyphs so ±4° rotation bounding-box jitter & font differences stay 31/31!
     if not enforce_holes:
         obs_blur = cv2.GaussianBlur(bw_char, (3, 3), 0.7).astype(np.float32)
-        obs_zm = obs_blur - float(np.mean(obs_blur))
-        obs_zm /= float(np.linalg.norm(obs_zm)) + 1e-6
+        obs_pad = cv2.copyMakeBorder(obs_blur, 2, 2, 2, 2, cv2.BORDER_CONSTANT, value=0.0)
         prov_scored: List[Tuple[float, str]] = []
         for ch, t_list in templates_map.items():
             best_ncc = -1.0
             for tpl in t_list:
                 tp_blur = cv2.GaussianBlur(tpl, (3, 3), 0.7).astype(np.float32)
-                tp_zm = tp_blur - float(np.mean(tp_blur))
-                tp_zm /= float(np.linalg.norm(tp_zm)) + 1e-6
-                ncc = float(np.sum(obs_zm * tp_zm))
+                ncc = float(cv2.matchTemplate(obs_pad, tp_blur, cv2.TM_CCOEFF_NORMED).max())
                 if ncc > best_ncc:
                     best_ncc = ncc
             prov_scored.append((best_ncc, ch))
@@ -587,9 +583,8 @@ def _match_single_glyph(
         top_ncc, top_p = prov_scored[0]
         sec_ncc = prov_scored[1][0] if len(prov_scored) > 1 else 0.0
         p_margin = max(0.0, top_ncc - sec_ncc)
-        p_conf = min(0.99, max(0.0, top_ncc * 1.06 + p_margin * 0.95))
+        p_conf = min(0.99, max(0.0, top_ncc * 1.08 + p_margin * 0.95))
         if p_margin < 0.035:
-            # Ambiguous CJK lookalike -> cap below 0.90 so Tier-2 VLM verifies!
             p_conf = min(p_conf, 0.74)
         return top_p, p_conf, [c for _, c in prov_scored[:3]]
 
@@ -789,11 +784,21 @@ def _read_rectified_plate_opencv(
     if in_span and (320 - s_x) >= 3:
         raw_spans.append((s_x, 320))
 
-    # Split touching 2-character spans (`width >= 43px`, e.g. province radical touching city letter) at local projection minimum!
+    # Split touching 2-character spans:
+    # - Leftmost CJK province slot (`sx0 < 44`) can naturally reach `48px` wide on rotated full-width CJK fonts (`wqy-zenhei`),
+    #   so only split when `w_sp >= 54` (`Province + Letter`) and search the inter-char boundary `[48%..76%]` (never inside CJK!).
+    # - Alphanumeric slots (`sx0 >= 44`) are narrower (`20..34px`), so split touching pairs at `w_sp >= 45`.
     split_spans: List[Tuple[int, int]] = []
     for sx0, sx1 in raw_spans:
         w_sp = sx1 - sx0
-        if w_sp >= 43:
+        if sx0 < 44 and w_sp >= 54:
+            lo_x = sx0 + max(18, int(w_sp * 0.48))
+            hi_x = sx0 + min(w_sp - 12, int(w_sp * 0.76))
+            valley_rel = int(np.argmin(col_counts[lo_x:hi_x]))
+            v_x = lo_x + valley_rel
+            split_spans.append((sx0, v_x))
+            split_spans.append((v_x + 1, sx1))
+        elif sx0 >= 44 and w_sp >= 45:
             valley_rel = int(np.argmin(col_counts[sx0 + 11 : sx1 - 11]))
             v_x = sx0 + 11 + valley_rel
             split_spans.append((sx0, v_x))
@@ -801,12 +806,12 @@ def _read_rectified_plate_opencv(
         else:
             split_spans.append((sx0, sx1))
 
-    # Merge multi-radical Chinese province strokes (`川`, `沪`, `鄂`, `湘`) strictly inside the leftmost province slot (`x1 <= 58`)
+    # Merge multi-radical Chinese province strokes (`川`, `沪`, `鄂`, `湘`) strictly inside the leftmost province slot (`x1 <= 68`)
     merged_spans: List[Tuple[int, int]] = []
     for sx0, sx1 in split_spans:
         if merged_spans and len(merged_spans) == 1:
             px0, px1 = merged_spans[0]
-            if px0 < 44 and sx1 <= 60 and (sx0 - px1) <= 9 and (sx1 - px0) <= 44:
+            if px0 < 44 and sx1 <= 68 and (sx0 - px1) <= 10 and (sx1 - px0) <= 50:
                 merged_spans[0] = (px0, sx1)
                 continue
         merged_spans.append((sx0, sx1))

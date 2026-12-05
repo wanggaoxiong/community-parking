@@ -11125,7 +11125,7 @@ class CommunityParkingSystemTests(unittest.TestCase):
             x_cur = 18
             for idx_c, ch_c in enumerate(plate_text):
                 d.text((x_cur, 24), ch_c, fill=text_rgb + (255,), font=cjk_font)
-                x_cur += 52 if idx_c == 0 else (46 if idx_c == 1 else (36 if len(plate_text) == 8 else 42))
+                x_cur += 55 if idx_c == 0 else (45 if idx_c == 1 else (36 if len(plate_text) == 8 else 42))
                 if idx_c == 1:
                     d.ellipse([x_cur - 10, 52, x_cur - 4, 58], fill=text_rgb + (255,))
             if abs(angle_deg) > 0.1:

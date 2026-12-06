@@ -7035,12 +7035,15 @@ input:focus, select:focus {
 
 @media (pointer: coarse) {
   .tab-btn,
-  .btn,
+  .btn {
+    min-height: 44px;
+  }
   select,
   input[type="text"],
   input[type="password"],
   input[type="number"] {
     min-height: 44px;
+    font-size: 16px;
   }
 }
 

@@ -3963,6 +3963,8 @@ function populateWorkspaceModalFields(mode) {
     document.getElementById("wsPrefVoiceLangSelect").value = "";
     document.getElementById("wsGreetingTplInput").value = defPreset.greeting_template || "";
     document.getElementById("wsFullTplInput").value = defPreset.full_template || "";
+    const cityInpCreate = document.getElementById("wsArrivalCityInput");
+    if (cityInpCreate) cityInpCreate.value = curWs.arrival_city || "武汉";
     document.getElementById("wsArrivalPlaceInput").value = "";
     const coordsInpCreate = document.getElementById("wsArrivalCoordsInput");
     if (coordsInpCreate) coordsInpCreate.value = "";
@@ -3979,6 +3981,8 @@ function populateWorkspaceModalFields(mode) {
     document.getElementById("wsPrefVoiceLangSelect").value = curWs.preferred_voice_lang || "";
     document.getElementById("wsGreetingTplInput").value = curWs.greeting_template || "";
     document.getElementById("wsFullTplInput").value = curWs.full_template || "";
+    const cityInpEdit = document.getElementById("wsArrivalCityInput");
+    if (cityInpEdit) cityInpEdit.value = curWs.arrival_city || "";
     document.getElementById("wsArrivalPlaceInput").value = curWs.arrival_place || "";
     const coordsInpEdit = document.getElementById("wsArrivalCoordsInput");
     if (coordsInpEdit) {
@@ -4110,6 +4114,44 @@ function bindWorkspaceModal() {
     showAppleToast("已复制本场所专属 :18791 快捷指令链接");
   });
 
+  document.getElementById("btnResolveWsCoords")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    const cityVal = document.getElementById("wsArrivalCityInput")?.value?.trim() || "";
+    const placeVal = document.getElementById("wsArrivalPlaceInput")?.value?.trim() || "";
+    const nameVal = document.getElementById("wsNameInput")?.value?.trim()?.split(/[·.．｜|\-—]/)[0]?.trim() || "";
+    const q = placeVal || nameVal;
+    const fb = document.getElementById("wsModalFeedback");
+    if (!q) {
+      if (fb) fb.textContent = "请先输入场所名称或大门地标再解析坐标";
+      return;
+    }
+    const origTxt = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "⏳ 解析中…";
+    try {
+      const res = await api(`/api/places?q=${encodeURIComponent(q)}&city=${encodeURIComponent(cityVal)}`);
+      const hit = (res.places || []).find(
+        (p) => typeof p.lat === "number" && typeof p.lon === "number" && (Math.abs(p.lat) > 0.1 || Math.abs(p.lon) > 0.1)
+      );
+      if (hit) {
+        const coordsInp = document.getElementById("wsArrivalCoordsInput");
+        if (coordsInp) coordsInp.value = `${hit.lat.toFixed(6)}, ${hit.lon.toFixed(6)}`;
+        if (!placeVal && hit.title) {
+          const plInp = document.getElementById("wsArrivalPlaceInput");
+          if (plInp) plInp.value = cityVal && !hit.title.includes(cityVal) ? `${cityVal}${hit.title}` : hit.title;
+        }
+        showAppleToast(`📍 已锁定坐标：${hit.subtitle || hit.title}`);
+      } else if (fb) {
+        fb.textContent = "未检索到精确经纬度，请补充城市或路名后重试";
+      }
+    } catch (err) {
+      if (fb) fb.textContent = err.message || "地址解析失败";
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origTxt;
+    }
+  });
+
   document.getElementById("btnSaveWorkspaceModal")?.addEventListener("click", async (ev) => {
     const saveBtn = ev.currentTarget;
     const origSaveTxt = saveBtn.textContent;
@@ -4125,6 +4167,7 @@ function bindWorkspaceModal() {
       preferred_voice_lang: document.getElementById("wsPrefVoiceLangSelect").value,
       greeting_template: document.getElementById("wsGreetingTplInput").value.trim(),
       full_template: document.getElementById("wsFullTplInput").value.trim(),
+      arrival_city: document.getElementById("wsArrivalCityInput")?.value?.trim() || "",
       arrival_place: document.getElementById("wsArrivalPlaceInput").value.trim(),
       ...(() => {
         const rawC = document.getElementById("wsArrivalCoordsInput")?.value?.trim() || "";

@@ -823,18 +823,42 @@ def _ensure_apple_map_helper_bin() -> Optional[Path]:
     return None
 
 
+def _sanitize_place_items(raw_items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    from app.workspaces import is_valid_geo_coord
+
+    valid_coords: List[Dict[str, Any]] = []
+    missing_coords: List[Dict[str, Any]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        p = dict(item)
+        if is_valid_geo_coord(p.get("lat"), p.get("lon")):
+            p["lat"] = float(p["lat"])
+            p["lon"] = float(p["lon"])
+            valid_coords.append(p)
+        else:
+            p["lat"] = None
+            p["lon"] = None
+            missing_coords.append(p)
+    return (valid_coords + missing_coords)[:8]
+
+
 def search_local_map_places(
     query: str = "",
     lat: Optional[float] = None,
     lon: Optional[float] = None,
+    city_hint: str = "",
 ) -> Dict[str, Any]:
     """
     Search or reverse-geocode real addresses using native Apple Maps (`MapKit`) on macOS,
     with automatic fallback to OpenStreetMap Nominatim on Linux/Docker/Windows.
     """
+    from app.workspaces import extract_city_from_text, normalize_city_name
+
     clean_q = re.sub(r"\s+", " ", str(query or "")).strip()[:80]
+    city_clean = normalize_city_name(city_hint)
     is_reverse = lat is not None and lon is not None and not clean_q
-    cache_key = f"rev:{lat:.5f},{lon:.5f}" if is_reverse else f"q:{clean_q}"
+    cache_key = f"rev:{lat:.5f},{lon:.5f}" if is_reverse else f"q:{city_clean}:{clean_q}"
     if not is_reverse and not clean_q:
         return {"ok": True, "engine": "idle", "places": []}
 
@@ -844,30 +868,37 @@ def search_local_map_places(
         eng = cached[0].get("source", "cache") if cached else "cache"
         return {"ok": True, "engine": eng, "places": cached}
 
+    cand_queries: List[str] = [clean_q]
+    if not is_reverse and clean_q and city_clean and city_clean not in clean_q and not extract_city_from_text(clean_q):
+        cand_queries = [f"{city_clean}{clean_q}", clean_q]
+
     places: List[Dict[str, Any]] = []
     engine_used = "nominatim"
 
     helper_bin = _ensure_apple_map_helper_bin()
     if helper_bin is not None:
-        try:
-            cmd = (
-                [str(helper_bin), "reverse", f"{float(lat):.6f}", f"{float(lon):.6f}"]
-                if is_reverse
-                else [str(helper_bin), "search", clean_q]
-            )
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=4.5)
-            if proc.returncode == 0 and proc.stdout.strip():
-                parsed = json.loads(proc.stdout.strip())
-                if isinstance(parsed, list) and parsed:
-                    places = parsed[:8]
-                    engine_used = "apple_maps"
-        except Exception:
-            places = []
+        for q_try in ([""] if is_reverse else cand_queries):
+            try:
+                cmd = (
+                    [str(helper_bin), "reverse", f"{float(lat):.6f}", f"{float(lon):.6f}"]
+                    if is_reverse
+                    else [str(helper_bin), "search", q_try]
+                )
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=4.5)
+                if proc.returncode == 0 and proc.stdout.strip():
+                    parsed = json.loads(proc.stdout.strip())
+                    if isinstance(parsed, list) and parsed:
+                        places = _sanitize_place_items(parsed)
+                        if places:
+                            engine_used = "apple_maps"
+                            break
+            except Exception:
+                places = []
 
     if not places:
-        try:
-            headers = {"User-Agent": "CommunityParkingAssistant/1.0"}
-            if is_reverse:
+        headers = {"User-Agent": "CommunityParkingAssistant/1.0"}
+        if is_reverse:
+            try:
                 resp = requests.get(
                     "https://nominatim.openstreetmap.org/reverse",
                     params={
@@ -884,50 +915,60 @@ def search_local_map_places(
                     disp = str(d.get("display_name") or "").strip()
                     nm = str(d.get("name") or disp.split(",")[0]).strip()
                     if nm:
-                        places.append(
-                            {
-                                "title": nm,
-                                "subtitle": disp,
-                                "full_address": disp or nm,
-                                "lat": float(d.get("lat") or lat),
-                                "lon": float(d.get("lon") or lon),
-                                "source": "osm_map",
-                            }
-                        )
-            else:
-                resp = requests.get(
-                    "https://nominatim.openstreetmap.org/search",
-                    params={
-                        "q": clean_q,
-                        "format": "jsonv2",
-                        "addressdetails": 1,
-                        "limit": 6,
-                        "accept-language": "zh-CN",
-                    },
-                    headers=headers,
-                    timeout=4.0,
-                )
-                if resp.ok and isinstance(resp.json(), list):
-                    for it in resp.json()[:6]:
-                        disp = str(it.get("display_name") or "").strip()
-                        nm = str(it.get("name") or disp.split(",")[0]).strip()
-                        if nm:
-                            places.append(
+                        places = _sanitize_place_items(
+                            [
                                 {
                                     "title": nm,
                                     "subtitle": disp,
                                     "full_address": disp or nm,
-                                    "lat": float(it.get("lat") or 0),
-                                    "lon": float(it.get("lon") or 0),
+                                    "lat": d.get("lat", lat),
+                                    "lon": d.get("lon", lon),
                                     "source": "osm_map",
                                 }
-                            )
-        except Exception:
-            pass
+                            ]
+                        )
+            except Exception:
+                pass
+        else:
+            for q_try in cand_queries:
+                try:
+                    resp = requests.get(
+                        "https://nominatim.openstreetmap.org/search",
+                        params={
+                            "q": q_try,
+                            "format": "jsonv2",
+                            "addressdetails": 1,
+                            "limit": 6,
+                            "accept-language": "zh-CN",
+                        },
+                        headers=headers,
+                        timeout=4.0,
+                    )
+                    if resp.ok and isinstance(resp.json(), list):
+                        raw_osm = []
+                        for it in resp.json()[:6]:
+                            disp = str(it.get("display_name") or "").strip()
+                            nm = str(it.get("name") or disp.split(",")[0]).strip()
+                            if nm:
+                                raw_osm.append(
+                                    {
+                                        "title": nm,
+                                        "subtitle": disp,
+                                        "full_address": disp or nm,
+                                        "lat": it.get("lat"),
+                                        "lon": it.get("lon"),
+                                        "source": "osm_map",
+                                    }
+                                )
+                        places = _sanitize_place_items(raw_osm)
+                        if places:
+                            break
+                except Exception:
+                    pass
 
     if places:
         _PLACE_SEARCH_CACHE[cache_key] = places
-        while len( _PLACE_SEARCH_CACHE) > 128:
+        while len(_PLACE_SEARCH_CACHE) > 128:
             _PLACE_SEARCH_CACHE.popitem(last=False)
 
     return {"ok": True, "engine": engine_used, "places": places}
@@ -1537,6 +1578,8 @@ class VoiceGatewayService:
         pub_mob = _infer_paired_mobile_url(pub_voice, str(vg.get("public_mobile_url") or ""))
         geo_reg = str(prof.get("geo_region") or vg.get("geo_region") or "auto")
         active_langs = get_active_voice_languages(vg.get("enabled_voice_langs"), geo_reg)
+        from app.workspaces import resolve_workspace_city
+
         return {
             "workspace_id": self._ws_id(),
             "workspace_name": str(prof.get("name") or cfg.get("community_name") or "邻里公益寻位"),
@@ -1555,6 +1598,7 @@ class VoiceGatewayService:
             "default_repeat": int(vg.get("default_repeat") or 2),
             "public_mobile_url": pub_mob,
             "public_voice_url": pub_voice,
+            "arrival_city": resolve_workspace_city(prof, db=self.ctx.db, workspace_id=self._ws_id()),
             "arrival_place": str(prof.get("arrival_place") or vg.get("arrival_place") or ""),
             "arrival_radius_m": int(prof.get("arrival_radius_m") or vg.get("arrival_radius_m") or 200),
             **sc_info,
@@ -6507,6 +6551,7 @@ def make_voice_http_handler(root_ctx: Any):
                                 "workspace_id": ws_cur_id,
                                 "workspace": ws_pub,
                                 "community_name": metrics.get("workspace_name", ""),
+                                "arrival_city": ws_pub.get("arrival_city") or metrics.get("arrival_city", "武汉"),
                                 "voice_languages": voice_langs,
                                 "units": [],
                                 "tag_availability": [],
@@ -6563,7 +6608,8 @@ def make_voice_http_handler(root_ctx: Any):
                                 self._request_base_url(),
                                 str(metrics.get("public_voice_url") or ""),
                             ),
-                            "arrival_place": metrics.get("arrival_place", ""),
+                            "arrival_city": ws_pub.get("arrival_city") or metrics.get("arrival_city", "武汉"),
+                            "arrival_place": ws_pub.get("arrival_place") or metrics.get("arrival_place", ""),
                             "arrival_radius_m": ws_pub.get("arrival_radius_m") or metrics.get("arrival_radius_m", 250),
                             "arrival_lat": ws_pub.get("arrival_lat"),
                             "arrival_lon": ws_pub.get("arrival_lon"),
@@ -6911,6 +6957,9 @@ def make_voice_http_handler(root_ctx: Any):
                     q_place = (qs.get("q") or qs.get("query") or [""])[0]
                     lat_raw = (qs.get("lat") or [""])[0].strip()
                     lon_raw = (qs.get("lon") or [""])[0].strip()
+                    city_raw = (qs.get("city") or [""])[0].strip()
+                    if not city_raw and hasattr(ctx, "get_public_workspace_profile"):
+                        city_raw = str(ctx.get_public_workspace_profile(include_templates=False).get("arrival_city") or "")
                     lat_v: Optional[float] = None
                     lon_v: Optional[float] = None
                     try:
@@ -6919,7 +6968,7 @@ def make_voice_http_handler(root_ctx: Any):
                             lon_v = float(lon_raw)
                     except ValueError:
                         lat_v, lon_v = None, None
-                    self._send_json(search_local_map_places(query=q_place, lat=lat_v, lon=lon_v))
+                    self._send_json(search_local_map_places(query=q_place, lat=lat_v, lon=lon_v, city_hint=city_raw))
                     return
 
                 if path == "/api/voice/siri-guide":

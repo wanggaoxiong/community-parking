@@ -3827,11 +3827,31 @@ def try_handle_visitor_and_inspection_http(
                     "primary": prim_z,
                     "voice_text": welcome_txt,
                 }
+            eff_arr_lat = ws_pub.get("arrival_lat")
+            eff_arr_lon = ws_pub.get("arrival_lon")
+            if (eff_arr_lat is None or eff_arr_lon is None) and isinstance(wayfinding, dict):
+                wf_gates = wayfinding.get("gates") or []
+                near_g = next(
+                    (g for g in wf_gates if g.get("is_nearest") and g.get("lat") is not None and g.get("lon") is not None),
+                    None,
+                )
+                if near_g is None:
+                    near_g = next(
+                        (g for g in wf_gates if g.get("lat") is not None and g.get("lon") is not None),
+                        None,
+                    )
+                if near_g is not None:
+                    eff_arr_lat = float(near_g["lat"])
+                    eff_arr_lon = float(near_g["lon"])
+
             handler._send_json(
                 {
                     "ok": True,
                     "community_name": ctx.community_name(),
+                    "arrival_city": ws_pub.get("arrival_city") or "武汉",
                     "arrival_place": ws_pub.get("arrival_place") or config_manager.get().get("voice_gateway", {}).get("arrival_place", ""),
+                    "arrival_lat": eff_arr_lat,
+                    "arrival_lon": eff_arr_lon,
                     "pass": rec,
                     "visitor_welcome_text": welcome_txt,
                     "wayfinding": wayfinding,

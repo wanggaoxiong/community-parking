@@ -103,6 +103,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "public_mobile_url": os.environ.get("PUBLIC_MOBILE_URL", ""),
         "public_voice_url": os.environ.get("PUBLIC_VOICE_URL", ""),
         "icloud_shortcut_url": os.environ.get("VOICE_ICLOUD_SHORTCUT_URL", ""),
+        "arrival_city": os.environ.get("VOICE_ARRIVAL_CITY", "武汉"),
         "arrival_place": os.environ.get("VOICE_ARRIVAL_PLACE", ""),
         "arrival_radius_m": int(os.environ.get("VOICE_ARRIVAL_RADIUS_M", "200")),
         "llm_qa_enabled": True,

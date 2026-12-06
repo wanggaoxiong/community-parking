@@ -12102,6 +12102,158 @@ class CommunityParkingSystemTests(unittest.TestCase):
             voice_srv.shutdown()
             voice_srv.server_close()
 
+    def test_prod_council_round21_tencent_mobile_region_and_same_name_city_disambiguation(self):
+        """
+        Round-21 permanent regression suite:
+          1) Tencent Map mobile `locationCluster` mandatory `&region=` parameter (`请选择任意一种检索方式，支持region、bound和nearby`),
+             Baidu `place/search?query=...&region=...`, Amap `&city=...`, and `(0, 0)` null-island coordinate rejection.
+          2) Zero-config city disambiguation hierarchy (`resolve_workspace_city`):
+             - Explicit `arrival_city` (`"重庆市" -> "重庆"`)
+             - Address/district keyword (`"洪山区雄楚大道1008号万科锦程" -> "武汉"`, `"南山区科技园" -> "深圳"`)
+             - GPS bounding-box (`(29.563, 106.551) -> "重庆"`, `(30.496, 114.406) -> "武汉"`)
+             - Permanent resident `owner_roster` plate prefix (`粤B·***88 -> "深圳"`), while out-of-town visitor passes
+               (`粤B34567` visiting a `武汉` community) NEVER override the community's city!
+             - Brand-new unconfigured `"万科锦程"` workspace defaults to `"武汉"` (`VOICE_ARRIVAL_CITY` fallback).
+          3) End-to-end `/api/visitor/invite`, `/api/voice/status`, `/api/mobile/overview`, and `:8790` `/api/places` +
+             `PATCH /api/workspaces/<id>/update` propagation of `arrival_city`, `arrival_lat`, and `arrival_lon`.
+        """
+        import requests
+        from app.server import ParkingAppContext, create_http_server, create_mobile_http_server
+        from app.voice_gateway import _sanitize_place_items, create_voice_http_server
+        from app.workspaces import (
+            extract_city_from_text,
+            infer_city_from_coords,
+            infer_city_from_plate_prefix,
+            is_valid_geo_coord,
+            resolve_workspace_city,
+        )
+        from app.security_shield import auth_shield
+
+        root_dir = Path(__file__).resolve().parents[1]
+        v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+        m_js = (root_dir / "static" / "mobile.js").read_text(encoding="utf-8")
+        app_js = (root_dir / "static" / "app.js").read_text(encoding="utf-8")
+        idx_html = (root_dir / "static" / "index.html").read_text(encoding="utf-8")
+
+        # 1) Static JS/HTML invariants for Tencent `&region=`, Baidu `place/search`, Amap `&city=`, and Admin `:8790` UI
+        self.assertIn("apis.map.qq.com/uri/v1/search?keyword=${encQ}&region=${encRegion}", v_js)
+        self.assertIn("api.map.baidu.com/place/search?query=${encQ}&region=${encRegion}", v_js)
+        self.assertIn("const amapCityParam =", v_js)
+        self.assertIn("const amapCityParam =", m_js)
+        self.assertIn("function isValidGeoCoord(", v_js)
+        self.assertIn('id="wsArrivalCityInput"', idx_html)
+        self.assertIn('id="btnResolveWsCoords"', idx_html)
+        self.assertIn("btnResolveWsCoords", app_js)
+
+        # 2) Unit verification of `resolve_workspace_city` & `(0, 0)` null-island filter
+        self.assertFalse(is_valid_geo_coord(0, 0))
+        self.assertFalse(is_valid_geo_coord(0.0, 0.0))
+        self.assertTrue(is_valid_geo_coord(30.4960, 114.4064))
+        sanitized_places = _sanitize_place_items(
+            [
+                {"title": "万科锦程2栋", "lat": 0, "lon": 0, "source": "apple_maps"},
+                {"title": "万科锦程", "lat": 30.4960, "lon": 114.4064, "source": "apple_maps"},
+            ]
+        )
+        # Valid coordinates are sorted first and `(0, 0)` is nulled out!
+        self.assertEqual(sanitized_places[0]["title"], "万科锦程")
+        self.assertAlmostEqual(sanitized_places[0]["lat"], 30.4960, places=3)
+        self.assertIsNone(sanitized_places[1]["lat"])
+        self.assertIsNone(sanitized_places[1]["lon"])
+
+        self.assertEqual(extract_city_from_text("湖北省武汉市洪山区雄楚大道1008号"), "武汉")
+        self.assertEqual(extract_city_from_text("光谷万科锦程东门"), "武汉")
+        self.assertEqual(extract_city_from_text("深圳市南山区科技园"), "深圳")
+        self.assertEqual(infer_city_from_coords(30.4960, 114.4064), "武汉")
+        self.assertEqual(infer_city_from_coords(29.5630, 106.5516), "重庆")
+        self.assertEqual(infer_city_from_coords(22.5431, 114.0579), "深圳")
+        self.assertEqual(infer_city_from_plate_prefix("鄂A·***88"), "武汉")
+        self.assertEqual(infer_city_from_plate_prefix("粤BD12345"), "深圳")
+        self.assertEqual(infer_city_from_plate_prefix("渝A88990"), "重庆")
+
+        # Ambiguous bare community name `"万科锦程"` with no city/coords/roster defaults to `"武汉"`
+        self.assertEqual(resolve_workspace_city({"name": "万科锦程", "arrival_place": ""}), "武汉")
+        # Explicit `arrival_city` overrides
+        self.assertEqual(resolve_workspace_city({"name": "万科锦程", "arrival_city": "重庆市"}), "重庆")
+
+        # 3) Live 3-port verification: resident roster inference vs out-of-town visitor plate + `/api/visitor/invite` coords
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace(
+            "default",
+            {
+                "name": "万科锦程 · 智慧寻位",
+                "arrival_city": "",
+                "arrival_place": "万科锦程东门",
+                "arrival_lat": 30.496012,
+                "arrival_lon": 114.406428,
+                "clear_patrol_token": True,
+                "clear_access_token": True,
+            },
+        )
+        auth_shield.reset_all()
+
+        adm_srv = create_http_server("127.0.0.1", 0, ctx)
+        mob_srv = create_mobile_http_server("127.0.0.1", 0, ctx)
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        ap = adm_srv.server_address[1]
+        mp = mob_srv.server_address[1]
+        vp = voice_srv.server_address[1]
+        for s in (adm_srv, mob_srv, voice_srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+
+        try:
+            # Even when an out-of-town Shenzhen friend (`粤B34567`) creates a visitor pass,
+            # the community's `arrival_city` stays `"武汉"` and `/api/visitor/invite` exposes exact `arrival_lat/lon`!
+            vp_shenzhen_guest = ctx.visitor_passes.create_pass(
+                unit_id="8-1",
+                unit_name="8号楼1单元",
+                pass_kind="short_visit",
+                plate_number="粤B34567",
+            )
+            inv_res = requests.get(
+                f"http://127.0.0.1:{vp}/api/visitor/invite?invite_token={vp_shenzhen_guest['invite_token']}",
+                timeout=4,
+            ).json()
+            self.assertTrue(inv_res["ok"])
+            self.assertEqual(inv_res["arrival_city"], "武汉")
+            self.assertEqual(inv_res["arrival_place"], "万科锦程东门")
+            self.assertAlmostEqual(inv_res["arrival_lat"], 30.496012, places=5)
+            self.assertAlmostEqual(inv_res["arrival_lon"], 114.406428, places=5)
+
+            st_res = requests.get(f"http://127.0.0.1:{vp}/api/voice/status", timeout=4).json()
+            self.assertEqual(st_res["arrival_city"], "武汉")
+            self.assertAlmostEqual(st_res["arrival_lat"], 30.496012, places=5)
+
+            mob_res = requests.get(f"http://127.0.0.1:{mp}/api/mobile/overview?unit_id=8-1", timeout=4).json()
+            self.assertEqual(mob_res["arrival_city"], "武汉")
+
+            # Verify `:8790` `POST /api/workspaces/.../update` rejects `(0, 0)` coords and persists explicit `arrival_city`
+            upd_res = requests.post(
+                f"http://127.0.0.1:{ap}/api/workspaces/default/update",
+                json={"arrival_city": "深圳市", "arrival_lat": 0, "arrival_lon": 0},
+                timeout=4,
+            ).json()
+            self.assertTrue(upd_res["ok"])
+            self.assertEqual(upd_res["workspace"]["arrival_city"], "深圳")
+            self.assertIsNone(upd_res["workspace"]["arrival_lat"])
+            self.assertIsNone(upd_res["workspace"]["arrival_lon"])
+        finally:
+            reg.update_workspace(
+                "default",
+                {
+                    "name": "阳光花园 · 邻里公益寻位",
+                    "arrival_city": "",
+                    "arrival_place": "",
+                    "arrival_lat": None,
+                    "arrival_lon": None,
+                },
+            )
+            auth_shield.reset_all()
+            for s in (adm_srv, mob_srv, voice_srv):
+                s.shutdown()
+                s.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

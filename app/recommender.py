@@ -1513,17 +1513,7 @@ class ParkingRecommender:
                 )
                 fb_tx = float(nearest_zs["map_x"] + nearest_zs["map_w"] * 0.5)
                 fb_ty = float(nearest_zs["map_y"] + nearest_zs["map_h"] * 0.5)
-            req_gate_fb = str(entry_gate_id or "").strip()
-            strict_gate_fb = bool(req_gate_fb and req_gate_fb.lower() != "auto")
-            fb_route = extract_route_guidance_path(
-                routes=topo.get("routes") or [],
-                gates=topo.get("gates") or [],
-                preferred_gate_id=req_gate_fb or "auto",
-                target_x=fb_tx,
-                target_y=fb_ty,
-                roads=topo.get("roads") or [],
-                strict_entry_gate=strict_gate_fb,
-            )
+            # Zero free spots available (`has_recommendation == False`) -> NEVER draw a misleading driving loop on the map!
             return {
                 "has_recommendation": False,
                 "unit": unit_info,
@@ -1534,7 +1524,7 @@ class ParkingRecommender:
                 "tag_effective_free": 0 if norm_tag else total_eff,
                 "primary": None,
                 "backup": None,
-                "recommended_route": fb_route,
+                "recommended_route": None,
                 "door_walk_path": None,
                 "voice_text": voice,
                 "repeat_voice_text": repeat_core,

@@ -247,17 +247,26 @@
     if (favEl && favEl.getAttribute("href") !== url) favEl.setAttribute("href", url);
   }
 
-  function fetchWithTimeout(urlStr, opts, timeoutMs = 4800) {
+  function fetchWithTimeout(urlStr, opts, timeoutMs = 4800, parentSignal = null) {
     if (typeof AbortController === "undefined") return fetch(urlStr, opts);
     const ctrl = new AbortController();
-    const tid = setTimeout(() => {
+    const onParentAbort = () => {
       try {
         ctrl.abort();
       } catch (_) {}
-    }, timeoutMs);
-    return fetch(urlStr, Object.assign({}, opts || {}, { signal: ctrl.signal })).finally(() =>
-      clearTimeout(tid)
-    );
+    };
+    if (parentSignal) {
+      if (parentSignal.aborted) {
+        onParentAbort();
+      } else {
+        parentSignal.addEventListener("abort", onParentAbort, { once: true });
+      }
+    }
+    const tid = setTimeout(onParentAbort, timeoutMs);
+    return fetch(urlStr, Object.assign({}, opts || {}, { signal: ctrl.signal })).finally(() => {
+      clearTimeout(tid);
+      if (parentSignal) parentSignal.removeEventListener("abort", onParentAbort);
+    });
   }
 
   async function shareOrCopyText(shareTitle, shareText, shareUrl, toastCopiedMsg, fallbackPassObj = null) {
@@ -2252,18 +2261,22 @@
       }
 
       const askUrl = applyWsParam(new URL("/api/voice/ask", window.location.origin));
-      const res = await fetch(askUrl.toString(), {
-        method: "POST",
-        headers: authHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({
-          question: q,
-          unit_id: state.unitId,
-          vehicle_type: state.vehicle,
-          tag_filter: state.tagFilter || undefined,
-          voice_lang: state.voiceLang || "zh-CN",
-          my_invite_tokens: myInviteToks,
-        }),
-      });
+      const res = await fetchWithTimeout(
+        askUrl.toString(),
+        {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            question: q,
+            unit_id: state.unitId,
+            vehicle_type: state.vehicle,
+            tag_filter: state.tagFilter || undefined,
+            voice_lang: state.voiceLang || "zh-CN",
+            my_invite_tokens: myInviteToks,
+          }),
+        },
+        6200
+      );
       const data = await res.json();
       if (!res.ok) {
         showToast(data.error || "提问失败");
@@ -4133,6 +4146,7 @@
     let isListening = false;
     let accText = "";
     let submitted = false;
+    let pillGen = 0;
 
     const getFallbackInp = () =>
       typeof fallbackInputElOrId === "string" ? el(fallbackInputElOrId) : fallbackInputElOrId;
@@ -4212,6 +4226,7 @@
         clearTimeout(watchdogTimer);
         watchdogTimer = null;
       }
+      const curGen = pillGen;
       isListening = false;
       btnEl.classList.remove("is-listening");
       btnEl.classList.add("is-processing");
@@ -4219,12 +4234,15 @@
       btnEl.textContent = isCompactOrb ? "…" : "识别中…";
       try {
         await onResultAsync(trimmed);
+        if (curGen !== pillGen) return;
         btnEl.classList.remove("is-processing");
         btnEl.classList.add("is-done");
         btnEl.textContent = isCompactOrb ? "✓" : "✓ 已识别";
-        setTimeout(resetToIdle, 1100);
+        setTimeout(() => {
+          if (curGen === pillGen) resetToIdle();
+        }, 900);
       } catch (_e) {
-        resetToIdle();
+        if (curGen === pillGen) resetToIdle();
       }
     };
 
@@ -4327,11 +4345,15 @@
                   fr.readAsDataURL(blob);
                 });
                 const trUrl = applyWsParam(new URL("/api/voice/transcribe", window.location.origin));
-                const r = await fetch(trUrl.toString(), {
-                  method: "POST",
-                  headers: authHeaders({ "Content-Type": "application/json" }),
-                  body: JSON.stringify({ audio_base64: b64, mime_type: actualMime, language: "zh-CN" }),
-                });
+                const r = await fetchWithTimeout(
+                  trUrl.toString(),
+                  {
+                    method: "POST",
+                    headers: authHeaders({ "Content-Type": "application/json" }),
+                    body: JSON.stringify({ audio_base64: b64, mime_type: actualMime, language: "zh-CN" }),
+                  },
+                  7500
+                );
                 const d = await r.json();
                 if (r.ok && d.ok && d.text) {
                   await handleTranscript(d.text);
@@ -4449,6 +4471,13 @@
       }
       startListeningPill();
     });
+    const forceCancelAndReset = () => {
+      pillGen += 1;
+      submitted = true;
+      stopNow();
+      resetToIdle();
+    };
+    return { stop: stopNow, reset: resetToIdle, cancel: forceCancelAndReset };
   }
 
   // iOS Native-Feel Live Camera Viewfinder Sheet (`getUserMedia` on PC & Mobile, graceful fallback to `<input>`)
@@ -7320,7 +7349,63 @@
     const ALL_PLATE_LTRS = "ABCDEFGHJKLMNPQRSTUVWXYZ".split(""); // Strictly excludes I and O
     const ALL_PLATE_DIGS = "0123456789".split("");
 
-    const closeCopilotSheet = () => el("vgCopilotSheetModal")?.classList.add("hidden");
+    const cpMicSvg = `<svg viewBox="0 0 18 18" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3.5 7.5v3M6.8 4.8v8.4M10.2 3.6v10.8M13.5 6.2v5.6"/></svg>`;
+    let copilotInFlightSeq = 0;
+    let copilotAbortCtrl = null;
+    let copilotBusy = false;
+    let copilotMicCtrl = null;
+
+    const setCopilotBusyUI = (busy) => {
+      copilotBusy = Boolean(busy);
+      el("vgCopilotSheetModal")?.querySelector(".vg-copilot-bar")?.classList.toggle("is-busy", copilotBusy);
+      const sendB = el("vgCopilotSendBtn");
+      const inpEl = el("vgCopilotInput");
+      const plusB = el("vgCopilotArrangeShortcutBtn");
+      const micB = el("vgCopilotVoiceBtn");
+      if (inpEl) inpEl.readOnly = copilotBusy;
+      if (plusB) plusB.disabled = copilotBusy;
+      if (sendB) {
+        if (copilotBusy) {
+          sendB.classList.remove("hidden");
+          sendB.disabled = true;
+          sendB.textContent = "识别中…";
+        } else {
+          sendB.disabled = false;
+          sendB.textContent = "发送";
+          sendB.classList.toggle("hidden", !Boolean(inpEl?.value?.trim()));
+        }
+      }
+      if (micB) {
+        if (copilotBusy) {
+          micB.disabled = true;
+          micB.classList.add("is-processing");
+          micB.textContent = "…";
+        } else {
+          micB.disabled = false;
+          micB.classList.remove("is-processing");
+          if (!micB.classList.contains("is-done") && !micB.classList.contains("is-listening")) {
+            micB.innerHTML = cpMicSvg;
+          }
+        }
+      }
+    };
+
+    const abortCopilotInFlight = () => {
+      copilotInFlightSeq += 1;
+      if (copilotAbortCtrl) {
+        try {
+          copilotAbortCtrl.abort();
+        } catch (_) {}
+        copilotAbortCtrl = null;
+      }
+      if (copilotMicCtrl) copilotMicCtrl.cancel();
+      setCopilotBusyUI(false);
+    };
+
+    const closeCopilotSheet = () => {
+      abortCopilotInFlight();
+      el("vgCopilotSheetModal")?.classList.add("hidden");
+    };
     const renderCopilotStarters = () => {
       const box = el("vgCopilotStarters");
       if (!box) return;
@@ -7343,6 +7428,7 @@
         if (!b) return;
         const item = list[Number(b.getAttribute("data-cp-starter"))];
         if (!item) return;
+        abortCopilotInFlight();
         if (item.action === "speak_today") {
           const d = lastTodayBrief || (await fetchAndRenderTodayBriefing(false, true));
           const txt = d?.summary_lead || "今日车位与通行正常。";
@@ -7721,10 +7807,13 @@
     el("vgCopilotSheetBackdrop")?.addEventListener("click", closeCopilotSheet);
 
     el("vgCopilotInput")?.addEventListener("input", (ev) => {
+      if (copilotBusy) return;
       const hasTxt = Boolean(ev.target.value.trim());
       el("vgCopilotSendBtn")?.classList.toggle("hidden", !hasTxt);
     });
     el("vgCopilotArrangeShortcutBtn")?.addEventListener("click", () => {
+      if (copilotBusy) return;
+      abortCopilotInFlight();
       renderInteractivePlateEditor({
         intent: "arrange_visitor",
         unit_id: state.unitId || "8-1",
@@ -7738,123 +7827,258 @@
       });
     });
 
+    const parseLocalVisitorFallback = (rawQ) => {
+      const s = String(rawQ || "").trim();
+      const sClean = s.replace(/[\s·•\-_.,，。！？、!?:：;；"'“”‘’]+/g, "");
+      const isPoi = /(?:加油站|加油|超充|快充|洗车|补胎|汽修|保养|驿站|菜鸟|哪里有|在哪|多久到期|几张码)/.test(s);
+      if (isPoi) return null;
+      const isCour = /(?:外卖|快递|闪送|跑腿|送餐|美团|饿了么|骑手)/.test(s);
+      const isVis = /(?:访客|来客|客人|朋友|亲戚|爸妈|父母|过来|汇过来|会过来|到访|来访|探访|探亲|放行|通行码|访客码|过夜|搬家|送货)/.test(s);
+      const mExact = sClean.match(/([京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼][A-Za-z][A-Za-z0-9]{5,6})/);
+      if (mExact) {
+        const pl = mExact[1].toUpperCase();
+        return {
+          intent: "arrange_visitor",
+          unit_id: state.unitId || "8-1",
+          pass_kind: /过夜/.test(s) ? "overnight" : /探亲|常住/.test(s) ? "family_long" : "short_visit",
+          duration_key: /过夜/.test(s) ? "24h" : /探亲|常住/.test(s) ? "7d" : "today",
+          plate: pl,
+          energy_type: pl.length === 8 ? "nev_8" : "oil_7",
+          province_missing: false,
+          partial_slots: pl.split(""),
+          plate_uncertain: false,
+          prov_candidates: [pl[0], "鄂", "粤", "沪", "京", "浙", "苏"],
+          letter_candidates: [pl[1], "A", "B", "C", "D"],
+          alt_plates: [],
+        };
+      }
+      const m2a = sClean.match(/2([A-HJ-NP-Za-hj-np-z][A-Za-z0-9]{5,6})/);
+      if (m2a) {
+        const pl2 = `鄂${m2a[1].toUpperCase()}`;
+        return {
+          intent: "arrange_visitor",
+          unit_id: state.unitId || "8-1",
+          pass_kind: "short_visit",
+          duration_key: "today",
+          plate: pl2,
+          energy_type: pl2.length === 8 ? "nev_8" : "oil_7",
+          province_missing: false,
+          partial_slots: pl2.split(""),
+          phonetic_hint: "首字「2」已匹配省简称「鄂」，可点第 1 格调整",
+          plate_uncertain: true,
+          prov_candidates: ["鄂", "粤", "沪", "京", "浙", "苏"],
+          letter_candidates: [pl2[1], "A", "B", "C", "D"],
+          alt_plates: [],
+        };
+      }
+      if (isCour || isVis) {
+        return {
+          intent: isCour ? "arrange_courier" : "arrange_visitor",
+          unit_id: state.unitId || "8-1",
+          pass_kind: isCour ? "courier" : "short_visit",
+          duration_key: isCour ? "45m" : "today",
+          plate: "",
+          energy_type: "oil_7",
+          province_missing: false,
+          partial_slots: [],
+          plate_uncertain: false,
+          prov_candidates: ["鄂", "粤", "沪", "京", "浙", "苏"],
+          letter_candidates: ["A", "B", "C", "D"],
+          alt_plates: [],
+        };
+      }
+      return null;
+    };
+
     const runCopilotIntent = async (rawText) => {
       const q = String(rawText || "").trim();
-      if (!q) return;
+      if (!q || copilotBusy) return;
       const stg = el("vgCopilotStage");
       if (!stg) return;
       stg.classList.remove("hidden");
+
+      // Fast-path 0: Local 0ms Mic-Check / Greeting (`"hello hello"`, `"喂喂"`, `"你好"`, `"在吗"`) — ZERO network wait!
+      const qCompact = q.replace(/[，。！？,.!?、~\-_\s]+/g, "").toLowerCase();
+      if (/^(?:hello|hi|hey|ok|test|testing|哈喽|嗨|喂|你好|您好|在吗|在不在|听到吗|能听到吗|测试)+$/.test(qCompact)) {
+        const greetMsg = "我在呢！您可以直接说「回几号楼停哪」、「附近哪里有加油站」，或报车牌号生成访客通行码。";
+        stg.innerHTML = `<p class="vg-copilot-ans-body" style="margin:0;">${escHtmlAd(greetMsg)}</p>`;
+        speakText(greetMsg);
+        return;
+      }
+
+      const mySeq = ++copilotInFlightSeq;
+      if (copilotAbortCtrl) {
+        try {
+          copilotAbortCtrl.abort();
+        } catch (_) {}
+      }
+      const reqCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      copilotAbortCtrl = reqCtrl;
+      setCopilotBusyUI(true);
       stg.innerHTML = `<span style="font-size:12.5px;color:var(--muted);">正在识别意图…</span>`;
 
-      // Step 1: AI + Phonetic Intent Hub (`/api/voice/intent-hub`) — prevents off-topic parking replies when guests are coming!
-      if (!activeInviteToken) {
-        try {
-          const uHub = applyWsParam(new URL("/api/voice/intent-hub", window.location.origin));
-          const rH = await fetch(uHub.toString(), {
-            method: "POST",
-            headers: authHeaders({ "Content-Type": "application/json" }),
-            body: JSON.stringify({
-              text: q,
-              unit_id: state.unitId || "8-1",
-              tenant_token: activeTenantToken || "",
-            }),
-          });
-          if (rH.ok) {
-            const dH = await rH.json();
-            if (dH.ok && dH.intent === "today_brief") {
-              const dT = await fetchAndRenderTodayBriefing(false, true);
-              const txt = dT?.summary_lead || "今日车位与通行正常。";
-              stg.innerHTML = `<p class="vg-copilot-ans-body" style="margin:0;">${escHtmlAd(txt)}</p>
-                <div style="display:flex;gap:8px;"><button type="button" class="vg-today-mini-btn" id="vgCpOpenToday2">查看详情 ›</button></div>`;
-              el("vgCpOpenToday2")?.addEventListener("click", () => {
-                closeCopilotSheet();
-                switchPage("today");
-              });
-              speakText(txt);
-              return;
+      try {
+        // Step 1: Bounded 3.2s AI + Phonetic Intent Hub (`/api/voice/intent-hub`)
+        if (!activeInviteToken) {
+          let hubHandled = false;
+          try {
+            const uHub = applyWsParam(new URL("/api/voice/intent-hub", window.location.origin));
+            const rH = await fetchWithTimeout(
+              uHub.toString(),
+              {
+                method: "POST",
+                headers: authHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({
+                  text: q,
+                  unit_id: state.unitId || "8-1",
+                  tenant_token: activeTenantToken || "",
+                }),
+              },
+              3200,
+              reqCtrl ? reqCtrl.signal : null
+            );
+            if (mySeq !== copilotInFlightSeq) return;
+            if (rH.ok) {
+              const dH = await rH.json();
+              if (mySeq !== copilotInFlightSeq) return;
+              if (dH.ok && dH.intent === "greeting_check") {
+                const gTxt = dH.reply_text || "我在呢！请直接说出目的地或来访车牌。";
+                stg.innerHTML = `<p class="vg-copilot-ans-body" style="margin:0;">${escHtmlAd(gTxt)}</p>`;
+                speakText(gTxt);
+                return;
+              }
+              if (dH.ok && dH.intent === "today_brief") {
+                const dT = await fetchAndRenderTodayBriefing(false, true);
+                if (mySeq !== copilotInFlightSeq) return;
+                const txt = dT?.summary_lead || "今日车位与通行正常。";
+                stg.innerHTML = `<p class="vg-copilot-ans-body" style="margin:0;">${escHtmlAd(txt)}</p>
+                  <div style="display:flex;gap:8px;"><button type="button" class="vg-today-mini-btn" id="vgCpOpenToday2">查看详情 ›</button></div>`;
+                el("vgCpOpenToday2")?.addEventListener("click", () => {
+                  closeCopilotSheet();
+                  switchPage("today");
+                });
+                speakText(txt);
+                return;
+              }
+              if (dH.ok && (dH.intent === "arrange_visitor" || dH.intent === "arrange_courier")) {
+                renderInteractivePlateEditor(dH);
+                const spokenHint = dH.province_missing
+                  ? "已识别来访车牌后几位，请点选第一格补全省份简称后生成通行码"
+                  : dH.plate
+                  ? `已识别访客车牌 ${dH.plate}，请核对后生成通行码`
+                  : "已为您打开来访通行卡，可点选车牌或直接生成通行码";
+                speakText(spokenHint);
+                return;
+              }
+              hubHandled = true;
             }
-            if (dH.ok && (dH.intent === "arrange_visitor" || dH.intent === "arrange_courier")) {
-              renderInteractivePlateEditor(dH);
-              const spokenHint = dH.province_missing
-                ? "已识别来访车牌后几位，请点选第一格补全省份简称后生成通行码"
-                : dH.plate
-                ? `已识别访客车牌 ${dH.plate}，请核对后生成通行码`
-                : "已为您打开来访通行卡，可点选车牌或直接生成通行码";
-              speakText(spokenHint);
+          } catch (_hubErr) {
+            if (mySeq !== copilotInFlightSeq || (reqCtrl && reqCtrl.signal.aborted)) return;
+          }
+
+          // Instant 0ms Local Fallback if `/api/voice/intent-hub` timed out on cellular/VPN for a visitor/plate sentence!
+          if (!hubHandled) {
+            const localVis = parseLocalVisitorFallback(q);
+            if (localVis) {
+              renderInteractivePlateEditor(localVis);
+              speakText(localVis.plate ? `已识别访客车牌 ${localVis.plate}，请核对后生成通行码` : "已为您打开来访通行卡");
               return;
             }
           }
-        } catch (_) {}
-      }
+        }
 
-      // Step 2: Live Parking / EV / Partner / My-Passes Q&A via `/api/voice/ask`
-      try {
-        const myToksCp = loadMySavedPasses().map((x) => x.invite_token).filter(Boolean);
-        const askU = applyWsParam(new URL("/api/voice/ask", window.location.origin));
-        const rA = await fetch(askU.toString(), {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({
-            question: q,
-            unit_id: state.unitId,
-            vehicle_type: state.vehicle,
-            tag_filter: state.tagFilter || undefined,
-            voice_lang: state.voiceLang || "zh-CN",
-            my_invite_tokens: myToksCp,
-          }),
-        });
-        const dA = await rA.json();
-        if (!rA.ok) {
-          stg.innerHTML = `<span style="color:#dc2626;font-size:13px;">${escHtmlAd(dA.error || "提问失败")}</span>`;
-          return;
-        }
-        const ans = dA.answer || dA.speech_text || "";
-        const poiKw = String(dA.nav_poi_keyword || "").trim();
-        state.latestAnswer = ans;
-        stg.innerHTML = `<p class="vg-copilot-ans-body" style="margin:0;">${escHtmlAd(ans)}</p>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="vg-today-mini-btn" id="vgCpReplayAnsBtn">🔊 重播</button>
-            ${
-              poiKw
-                ? `<button type="button" class="vg-today-mini-btn" id="vgCpNavPoiBtn" style="color:var(--accent);">🧭 搜附近${escHtmlAd(
-                    poiKw
-                  )}</button>`
-                : `<button type="button" class="vg-today-mini-btn" id="vgCpSeeMapBtn">🗺️ 看图</button>`
-            }
+        // Step 2: Bounded 5.2s Live Parking / EV / Partner / My-Passes Q&A via `/api/voice/ask`
+        try {
+          const myToksCp = loadMySavedPasses().map((x) => x.invite_token).filter(Boolean);
+          const askU = applyWsParam(new URL("/api/voice/ask", window.location.origin));
+          const rA = await fetchWithTimeout(
+            askU.toString(),
+            {
+              method: "POST",
+              headers: authHeaders({ "Content-Type": "application/json" }),
+              body: JSON.stringify({
+                question: q,
+                unit_id: state.unitId,
+                vehicle_type: state.vehicle,
+                tag_filter: state.tagFilter || undefined,
+                voice_lang: state.voiceLang || "zh-CN",
+                my_invite_tokens: myToksCp,
+              }),
+            },
+            5200,
+            reqCtrl ? reqCtrl.signal : null
+          );
+          if (mySeq !== copilotInFlightSeq) return;
+          const dA = await rA.json();
+          if (mySeq !== copilotInFlightSeq) return;
+          if (!rA.ok) {
+            stg.innerHTML = `<span style="color:#dc2626;font-size:13px;">${escHtmlAd(dA.error || "提问失败")}</span>`;
+            return;
+          }
+          const ans = dA.answer || dA.speech_text || "";
+          const poiKw = String(dA.nav_poi_keyword || "").trim();
+          state.latestAnswer = ans;
+          stg.innerHTML = `<p class="vg-copilot-ans-body" style="margin:0;">${escHtmlAd(ans)}</p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="vg-today-mini-btn" id="vgCpReplayAnsBtn">🔊 重播</button>
+              ${
+                poiKw
+                  ? `<button type="button" class="vg-today-mini-btn" id="vgCpNavPoiBtn" style="color:var(--accent);">🧭 搜附近${escHtmlAd(
+                      poiKw
+                    )}</button>`
+                  : `<button type="button" class="vg-today-mini-btn" id="vgCpSeeMapBtn">🗺️ 看图</button>`
+              }
+            </div>`;
+          el("vgCpReplayAnsBtn")?.addEventListener("click", () => speakText(ans));
+          el("vgCpNavPoiBtn")?.addEventListener("click", () => openNearbyPoiSearch(poiKw));
+          el("vgCpSeeMapBtn")?.addEventListener("click", () => {
+            closeCopilotSheet();
+            switchPage("live");
+            renderVoiceMapSvg();
+          });
+          if (dA.unit_id && dA.unit_id !== state.unitId) {
+            state.unitId = dA.unit_id;
+            localStorage.setItem(LS_UNIT, state.unitId);
+            populateUnitDropdown(state.units, state.unitId);
+            refreshBrief(false);
+          }
+          speakText(ans);
+        } catch (_askErr) {
+          if (mySeq !== copilotInFlightSeq || (reqCtrl && reqCtrl.signal.aborted)) return;
+          const localVis2 = parseLocalVisitorFallback(q);
+          if (localVis2) {
+            renderInteractivePlateEditor(localVis2);
+            return;
+          }
+          stg.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span style="color:var(--amber);font-size:13px;">当前网络响应较慢，请点右侧重试</span>
+            <button type="button" class="vg-today-mini-btn" id="vgCpRetryIntentBtn">重试</button>
           </div>`;
-        el("vgCpReplayAnsBtn")?.addEventListener("click", () => speakText(ans));
-        el("vgCpNavPoiBtn")?.addEventListener("click", () => openNearbyPoiSearch(poiKw));
-        el("vgCpSeeMapBtn")?.addEventListener("click", () => {
-          closeCopilotSheet();
-          switchPage("live");
-          renderVoiceMapSvg();
-        });
-        if (dA.unit_id && dA.unit_id !== state.unitId) {
-          state.unitId = dA.unit_id;
-          localStorage.setItem(LS_UNIT, state.unitId);
-          populateUnitDropdown(state.units, state.unitId);
-          refreshBrief(false);
+          el("vgCpRetryIntentBtn")?.addEventListener("click", () => runCopilotIntent(q));
         }
-        speakText(ans);
-      } catch (err) {
-        stg.innerHTML = `<span style="color:var(--amber);font-size:13px;">网络波动，请稍后重试</span>`;
+      } finally {
+        if (mySeq === copilotInFlightSeq) {
+          copilotAbortCtrl = null;
+          setCopilotBusyUI(false);
+        }
       }
     };
 
     el("vgCopilotSendBtn")?.addEventListener("click", () => {
+      if (copilotBusy) return;
       const v = el("vgCopilotInput")?.value?.trim() || "";
       if (v) runCopilotIntent(v);
     });
     el("vgCopilotInput")?.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
         ev.preventDefault();
+        if (copilotBusy) return;
         const v = el("vgCopilotInput")?.value?.trim() || "";
         if (v) runCopilotIntent(v);
       }
     });
 
-    const cpMicSvg = `<svg viewBox="0 0 18 18" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3.5 7.5v3M6.8 4.8v8.4M10.2 3.6v10.8M13.5 6.2v5.6"/></svg>`;
-    bindSiriVoicePill(
+    copilotMicCtrl = bindSiriVoicePill(
       el("vgCopilotVoiceBtn"),
       cpMicSvg,
       async (spoken) => {

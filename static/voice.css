@@ -4187,6 +4187,15 @@ body {
   flex-shrink: 0;
 }
 
+.vg-copilot-bar.is-busy {
+  opacity: 0.92;
+}
+
+.vg-copilot-plus:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
 .vg-copilot-inp {
   flex: 1;
   min-width: 0;
@@ -4195,7 +4204,12 @@ body {
   background: transparent;
   color: var(--text);
   outline: none;
-  font-size: 15px;
+  font-size: 16px;
+}
+
+.vg-copilot-inp[readonly] {
+  opacity: 0.62;
+  cursor: default;
 }
 
 .vg-copilot-send {
@@ -4207,8 +4221,25 @@ body {
   color: #fff;
   font-size: 12.5px !important;
   font-weight: 700;
+  white-space: nowrap;
   cursor: pointer;
   flex-shrink: 0;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.vg-copilot-send:disabled {
+  background: #94a3b8;
+  color: #f8fafc;
+  opacity: 0.72;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.vg-copilot-mic-orb:disabled {
+  background: #94a3b8;
+  box-shadow: none;
+  opacity: 0.68;
+  cursor: not-allowed;
 }
 
 .vg-copilot-mic-orb {

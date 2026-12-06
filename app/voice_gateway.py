@@ -2242,8 +2242,12 @@ class VoiceGatewayService:
 
         cooldown_s = float(vlm_cfg.get("cooldown_seconds") or 60.0)
         last_err = "大模型暂不可用"
+        total_deadline = time.perf_counter() + 3.8
 
         for node in candidates[:3]:
+            rem_budget = total_deadline - time.perf_counter()
+            if rem_budget <= 0.4:
+                break
             nid = node.get("_mesh_id") or "primary"
             url, api_style, primary_headers, fallback_headers = VisionPipeline.resolve_vlm_request_target(node)
             auth_mode = str(node.get("auth_mode") or "auto").strip().lower()
@@ -2266,7 +2270,8 @@ class VoiceGatewayService:
                 if not has_head:
                     return None, "已达每日 AI 预算熔断上限"
 
-            timeout = min(6.0, float(node.get("timeout_seconds") or vlm_cfg.get("timeout_seconds") or 4.5))
+            read_to = min(3.4, max(0.8, rem_budget), float(node.get("timeout_seconds") or vlm_cfg.get("timeout_seconds") or 3.4))
+            timeout: Any = (min(1.5, read_to), read_to)
             model_name = str(node.get("model") or vlm_cfg.get("model") or "gpt-4o").strip()
 
             if api_style == "responses":
@@ -2465,6 +2470,36 @@ class VoiceGatewayService:
                 "engine": "fast_brief",
                 "question": clean_q,
                 "answer": brief["single_text"],
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        # 2b) Fast-path: Mic-check / Greeting ("hello hello", "喂喂", "你好", "在吗") -> <5ms polite ready reply, 0 LLM calls!
+        if not detected_tag and re.fullmatch(
+            r"(?:hello|hi|hey|ok|test|testing|哈喽|嗨|喂|你好|您好|在吗|在不在|听到吗|能听到吗|测试)+",
+            normalized_wake.lower(),
+        ):
+            brief_g = self.build_voice_brief(
+                unit_id=effective_unit,
+                repeat=1,
+                vehicle_type=vehicle_type,
+                channel=channel,
+                external_uid=external_uid,
+                voice_lang=voice_lang,
+            )
+            eff_g_lang = str(brief_g.get("voice_lang") or "zh-CN")
+            greet_ans = (
+                "I'm here! Ask where to park, check EV chargers, or state a license plate to issue a visitor pass."
+                if eff_g_lang == "en-US"
+                else "我在呢！您可以直接说「回几号楼停哪」、「附近哪里有加油站」，或报车牌号安排访客通行码。"
+            )
+            rep_g = int(repeat) if repeat is not None else 1
+            return {
+                **brief_g,
+                "engine": "fast_greeting",
+                "intent": "greeting_check",
+                "question": clean_q,
+                "answer": greet_ans,
+                "speech_text": self.format_repeated_speech(greet_ans, rep_g, voice_lang=eff_g_lang),
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
 

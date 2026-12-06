@@ -10807,7 +10807,7 @@ class CommunityParkingSystemTests(unittest.TestCase):
             ).json()
             self.assertEqual(wf_pk["origin"]["kind"], "parking")
 
-            # 3) Full-lot (`0` free stalls) driving route fallback: `recommender.recommend` still returns `recommended_route`!
+            # 3) Full-lot (`0` free stalls): `recommender.recommend` MUST suppress `recommended_route` & `door_walk_path`!
             for sp in self.db.list_spots():
                 self.db.update_spot_state(
                     sp["spot_id"],
@@ -10815,8 +10815,8 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 )
             full_rec = ctx.recommender.recommend(unit_id="1-1", vehicle_type="sedan", acquire_lock=False)
             self.assertFalse(full_rec["has_recommendation"])
-            self.assertIsNotNone(full_rec["recommended_route"])
-            self.assertTrue(len(full_rec["recommended_route"]["points"]) >= 2)
+            self.assertIsNone(full_rec["recommended_route"])
+            self.assertIsNone(full_rec["door_walk_path"])
         finally:
             auth_shield.reset_all()
             voice_srv.shutdown()
@@ -12007,6 +12007,97 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 ai_mesh._circuits.clear()
             reg.update_workspace("default", {"clear_patrol_token": True, "clear_access_token": True})
             config_manager.update({"voice_gateway": orig_vg, "vlm": orig_vlm})
+            auth_shield.reset_all()
+            voice_srv.shutdown()
+            voice_srv.server_close()
+
+    def test_prod_council_round20_zero_spot_no_guidance_line_and_wechat_mobile_map_nav_null_guard(self):
+        """
+        Round-20 permanent regression suite:
+          1) Permanent Static DOM-ID Null-Dereference Guard (`voice.html` x `voice.js`):
+             - Any `el("id").prop` without optional chaining `?.` or `if (el("id"))` on the same line MUST exist in `voice.html` or dynamic JS templates!
+          2) Gate GPS (`lat`, `lon`) propagation on `/api/visitor/invite` `wayfinding.gates` + Universal-Link / H5 map launcher (`launchExternalMapUrl`).
+          3) Zero-Spot Guidance Line Suppression:
+             - When `total_effective_free == 0` (or selected `tag_filter` has `0` free spots), `recommended_route` and `door_walk_path` are `None`,
+               and both `voice.js` & `mobile.js` guard `hasFreeRecommendation` + `Number(g.effective_free || 0) > 0`.
+        """
+        import re
+        import requests
+        from app.server import ParkingAppContext
+        from app.voice_gateway import create_voice_http_server
+        from app.security_shield import auth_shield
+
+        root_dir = Path(__file__).resolve().parents[1]
+        v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+        v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+        m_js = (root_dir / "static" / "mobile.js").read_text(encoding="utf-8")
+
+        # 1) Permanent DOM-ID Null-Dereference Static Scanner
+        known_ids = set(re.findall(r'id=["\']([^"\']+)["\']', v_html)) | set(re.findall(r'id=["\']([^"\']+)["\']', v_js))
+        unguarded_missing = []
+        for m in re.finditer(r'\bel\(\s*["\']([A-Za-z0-9_-]+)["\']\s*\)\.', v_js):
+            eid = m.group(1)
+            if eid in known_ids:
+                continue
+            ln_idx = v_js[: m.start()].count("\n")
+            ln_txt = v_js.splitlines()[ln_idx]
+            if f'if (el("{eid}"))' in ln_txt or f"if (el('{eid}'))" in ln_txt:
+                continue
+            unguarded_missing.append((ln_idx + 1, eid, ln_txt.strip()))
+        self.assertEqual(
+            unguarded_missing,
+            [],
+            f"Found unguarded el(missingId).prop calls that will throw TypeError at runtime: {unguarded_missing}",
+        )
+
+        # Verify Universal-Link / WeChat-safe map navigation & zero-free-spot guards in JS
+        self.assertIn("function launchExternalMapUrl(", v_js)
+        self.assertNotIn("launchSchemeWithFallback(", v_js)
+        self.assertIn("https://uri.amap.com/", v_js)
+        self.assertIn("https://api.map.baidu.com/", v_js)
+        self.assertIn("https://apis.map.qq.com/uri/v1/", v_js)
+        self.assertIn("https://maps.apple.com/?q=", v_js)
+        self.assertIn("const hasFreeRecommendation =", v_js)
+        self.assertIn("const hasFreeRecommendation =", m_js)
+
+        # 2) Verify `/api/visitor/invite` exposes gate `lat`/`lon` and `recommender` suppresses route when 0 free
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace("default", {"clear_patrol_token": True, "clear_access_token": True})
+        auth_shield.reset_all()
+
+        smap = self.db.get_site_map(include_backdrop=False)
+        topo = dict(smap.get("topology") or {})
+        gates = [dict(g) for g in (topo.get("gates") or [])]
+        if gates:
+            gates[0]["lat"] = 30.499123
+            gates[0]["lon"] = 114.408456
+            self.db.apply_sitemap_layout(topology_patch={"gates": gates})
+
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        vp = voice_srv.server_address[1]
+        threading.Thread(target=voice_srv.serve_forever, daemon=True).start()
+        try:
+            vp_rec = ctx.visitor_passes.create_pass(unit_id="8-1", unit_name="8号楼1单元", pass_kind="short_visit", plate_number="鄂A23658")
+            inv_json = requests.get(
+                f"http://127.0.0.1:{vp}/api/visitor/invite?invite_token={vp_rec['invite_token']}",
+                timeout=4,
+            ).json()
+            self.assertTrue(inv_json["ok"])
+            wf_gates = inv_json["wayfinding"]["gates"]
+            self.assertTrue(any(isinstance(g.get("lat"), float) and isinstance(g.get("lon"), float) for g in wf_gates))
+
+            # Mark all spots OCCUPIED -> `/api/voice/map-overview` MUST return `recommended_route: None` and `door_walk_path: None`!
+            for sp in self.db.list_spots():
+                self.db.update_spot_state(
+                    sp["spot_id"],
+                    {"status": "OCCUPIED", "free_units": 0, "occupied_units": max(1, int(sp.get("capacity") or 1))},
+                )
+            ov_json = requests.get(f"http://127.0.0.1:{vp}/api/voice/map-overview?unit=8-1", timeout=4).json()
+            self.assertEqual(ov_json["recommendation"]["has_recommendation"], False)
+            self.assertIsNone(ov_json["recommendation"]["recommended_route"])
+            self.assertIsNone(ov_json["recommendation"]["door_walk_path"])
+        finally:
             auth_shield.reset_all()
             voice_srv.shutdown()
             voice_srv.server_close()

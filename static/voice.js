@@ -1268,7 +1268,8 @@
       </g>`;
     });
 
-    const recRoute = rec && rec.recommended_route;
+    const hasFreeRecommendation = Boolean(rec && rec.has_recommendation !== false && rec.primary);
+    const recRoute = hasFreeRecommendation ? rec.recommended_route : null;
     if (recRoute && Array.isArray(recRoute.points) && recRoute.points.length >= 2) {
       const recPts = recRoute.points.map(([rx, ry]) => [px(rx), py(ry)]);
       const recStr = recPts.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(" ");
@@ -1386,24 +1387,23 @@
     });
 
     let walkObj =
-      rec && rec.door_walk_path && rec.door_walk_path.unit_id === state.unitId
+      hasFreeRecommendation && rec.door_walk_path && rec.door_walk_path.unit_id === state.unitId
         ? rec.door_walk_path
         : null;
-    if (!walkObj && state.unitId && Array.isArray(ov.spot_groups)) {
+    if (!walkObj && hasFreeRecommendation && state.unitId && Array.isArray(ov.spot_groups)) {
       const pref = ov.spot_groups
         .filter(
           (g) =>
             g.map_placed !== false &&
+            Number(g.effective_free || 0) > 0 &&
             g.selected_door_walk &&
             Array.isArray(g.selected_door_walk.path_points) &&
             g.selected_door_walk.path_points.length >= 2
         )
-        .sort((a, b) => {
-          const af = Number(a.effective_free || 0) > 0 ? 0 : 1;
-          const bf = Number(b.effective_free || 0) > 0 ? 0 : 1;
-          if (af !== bf) return af - bf;
-          return Number(a.selected_door_walk.walk_meters ?? 9999) - Number(b.selected_door_walk.walk_meters ?? 9999);
-        })[0];
+        .sort(
+          (a, b) =>
+            Number(a.selected_door_walk.walk_meters ?? 9999) - Number(b.selected_door_walk.walk_meters ?? 9999)
+        )[0];
       if (pref) {
         walkObj = {
           unit_id: state.unitId,
@@ -2688,8 +2688,8 @@
       btn.classList.toggle("is-active", active);
       btn.setAttribute("aria-selected", active ? "true" : "false");
     });
-    el("vgPanelApple").classList.toggle("hidden", isAndroid);
-    el("vgPanelAndroid").classList.toggle("hidden", !isAndroid);
+    el("vgPanelApple")?.classList.toggle("hidden", isAndroid);
+    el("vgPanelAndroid")?.classList.toggle("hidden", !isAndroid);
   }
 
   // ---------------------------------------------------------------------------
@@ -2807,7 +2807,7 @@
       btn.addEventListener("click", () => {
         const chosenText = p.title || p.full_address || "";
         state.arrivalPlace = chosenText;
-        el("vgArrivalPlaceInput").value = chosenText;
+        if (el("vgArrivalPlaceInput")) el("vgArrivalPlaceInput").value = chosenText;
         localStorage.setItem(LS_SC_ARRIVAL_PLACE, state.arrivalPlace);
         if (typeof p.lat === "number" && typeof p.lon === "number") {
           state.arrivalCoords = { lat: p.lat, lon: p.lon, source: p.source || "" };
@@ -2891,7 +2891,7 @@
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         try {
-          el("vgGeoPermGuide").classList.add("hidden");
+          el("vgGeoPermGuide")?.classList.add("hidden");
           const lat = pos.coords.latitude;
           const lon = pos.coords.longitude;
           const u = applyWsParam(new URL("/api/voice/places", window.location.origin));
@@ -2904,7 +2904,7 @@
             const p0 = places[0];
             state.arrivalPlace = p0.title || p0.full_address || "";
             state.arrivalCoords = { lat, lon, source: p0.source || "" };
-            el("vgArrivalPlaceInput").value = state.arrivalPlace;
+            if (el("vgArrivalPlaceInput")) el("vgArrivalPlaceInput").value = state.arrivalPlace;
             localStorage.setItem(LS_SC_ARRIVAL_PLACE, state.arrivalPlace);
             localStorage.setItem(LS_SC_ARRIVAL_COORDS, JSON.stringify(state.arrivalCoords));
             syncSelectedPlaceMetaUI();
@@ -2966,88 +2966,90 @@
     return { lat: lat + dLat, lon: lon + dLon };
   }
 
-  function openSelectedMapApp() {
-    const rawSite = String(el("vgTitle").textContent || "").split(/[·.．｜|\-—\s]/)[0].trim();
-    const q = (state.arrivalPlace || el("vgArrivalPlaceInput").value || rawSite || "停车场").trim();
-    const encQ = encodeURIComponent(q);
+  function launchExternalMapUrl(destName, coordsObj, appChoice) {
+    const cleanName = String(destName || "停车场").trim() || "停车场";
+    const encQ = encodeURIComponent(cleanName);
     const ua = navigator.userAgent || "";
+    const isWeChat = isWeChatBrowser();
     const isIOS = /iphone|ipad|ipod/i.test(ua);
     const isAndroid = /android/i.test(ua);
     const isMac = /macintosh|mac os/i.test(ua) && !isIOS;
-    const app = state.mapApp || "amap";
+    const isMobile = isIOS || isAndroid || isWeChat;
+    const app = appChoice || state.mapApp || "amap";
 
     let gcj = null;
-    if (state.arrivalCoords && typeof state.arrivalCoords.lat === "number") {
-      // Apple MapKit in Mainland China already returns GCJ-02; OSM Nominatim returns WGS-84
+    if (coordsObj && typeof coordsObj.lat === "number" && typeof coordsObj.lon === "number") {
       gcj =
-        state.arrivalCoords.source === "osm_map"
-          ? wgs84ToGcj02(state.arrivalCoords.lat, state.arrivalCoords.lon)
-          : { lat: state.arrivalCoords.lat, lon: state.arrivalCoords.lon };
+        coordsObj.source === "osm_map"
+          ? wgs84ToGcj02(coordsObj.lat, coordsObj.lon)
+          : { lat: coordsObj.lat, lon: coordsObj.lon };
     }
 
-    const launchSchemeWithFallback = (schemeUrl, webFallbackUrl) => {
-      const startAt = Date.now();
-      window.location.href = schemeUrl;
-      setTimeout(() => {
-        if (!document.hidden && Date.now() - startAt < 2200) {
-          window.open(webFallbackUrl, "_blank", "noopener");
-        }
-      }, 1350);
+    const openUrlReliably = (targetUrl) => {
+      if (isMobile) {
+        // Synchronous navigation inside user gesture: 100% immune to WeChat & iOS/Android popup blockers,
+        // triggers Universal Links / App Links when the map app is installed, and opens H5 web map if not!
+        window.location.href = targetUrl;
+        return;
+      }
+      const win = window.open(targetUrl, "_blank", "noopener");
+      if (!win) {
+        window.location.href = targetUrl;
+      }
     };
 
     if (app === "apple") {
       const llPart = gcj ? `&ll=${gcj.lat},${gcj.lon}` : "";
-      if (isIOS || isMac) {
+      if ((isIOS || isMac) && !isWeChat) {
         window.location.href = `maps://?q=${encQ}${llPart}`;
       } else {
-        window.open(`https://maps.apple.com/?q=${encQ}${llPart}`, "_blank", "noopener");
-      }
-      return;
-    }
-
-    if (app === "amap") {
-      const webUrl = gcj
-        ? `https://uri.amap.com/marker?position=${gcj.lon},${gcj.lat}&name=${encQ}&callnative=1`
-        : `https://uri.amap.com/search?keyword=${encQ}&callnative=1`;
-      if (isIOS) {
-        const scheme = gcj
-          ? `iosamap://viewMap?sourceApplication=CommunityParking&poiname=${encQ}&lat=${gcj.lat}&lon=${gcj.lon}&dev=0`
-          : `iosamap://poi?sourceApplication=CommunityParking&name=${encQ}&dev=0`;
-        launchSchemeWithFallback(scheme, webUrl);
-      } else if (isAndroid) {
-        const scheme = gcj
-          ? `androidamap://viewMap?sourceApplication=CommunityParking&poiname=${encQ}&lat=${gcj.lat}&lon=${gcj.lon}&dev=0`
-          : `androidamap://poi?sourceApplication=CommunityParking&keywords=${encQ}&dev=0`;
-        launchSchemeWithFallback(scheme, webUrl);
-      } else {
-        window.open(webUrl, "_blank", "noopener");
+        openUrlReliably(`https://maps.apple.com/?q=${encQ}${llPart}`);
       }
       return;
     }
 
     if (app === "baidu") {
-      const webUrl = `https://api.map.baidu.com/geocoder?address=${encQ}&output=html&src=CommunityParking`;
-      if (isIOS || isAndroid) {
-        const scheme = gcj
-          ? `baidumap://map/marker?location=${gcj.lat},${gcj.lon}&title=${encQ}&coord_type=gcj02&src=CommunityParking`
-          : `baidumap://map/geocoder?address=${encQ}&src=CommunityParking`;
-        launchSchemeWithFallback(scheme, webUrl);
-      } else {
-        window.open(webUrl, "_blank", "noopener");
-      }
+      const baiduWeb = gcj
+        ? `https://api.map.baidu.com/marker?location=${gcj.lat},${gcj.lon}&title=${encQ}&content=${encQ}&coord_type=gcj02&output=html&src=webapp.community.parking`
+        : `https://api.map.baidu.com/geocoder?address=${encQ}&output=html&src=webapp.community.parking`;
+      openUrlReliably(baiduWeb);
       return;
     }
 
-    // Tencent Map (`tencent`)
-    const qqWeb = `https://apis.map.qq.com/uri/v1/search?keyword=${encQ}&referer=CommunityParking`;
-    if (isIOS || isAndroid) {
-      const scheme = gcj
-        ? `qqmap://map/marker?marker=coord:${gcj.lat},${gcj.lon};title:${encQ}&referer=CommunityParking`
-        : `qqmap://map/search?keyword=${encQ}&referer=CommunityParking`;
-      launchSchemeWithFallback(scheme, qqWeb);
-    } else {
-      window.open(qqWeb, "_blank", "noopener");
+    if (app === "tencent") {
+      const qqWeb = gcj
+        ? `https://apis.map.qq.com/uri/v1/marker?marker=coord:${gcj.lat},${gcj.lon};title:${encQ}&referer=CommunityParking`
+        : `https://apis.map.qq.com/uri/v1/search?keyword=${encQ}&referer=CommunityParking`;
+      openUrlReliably(qqWeb);
+      return;
     }
+
+    // Default: Amap (`amap`) — official Universal Link + H5 Web Map (`callnative=1` auto-wakes Amap App!)
+    const amapWeb = gcj
+      ? `https://uri.amap.com/marker?position=${gcj.lon},${gcj.lat}&name=${encQ}&coordinate=gaode&src=CommunityParking&callnative=1`
+      : `https://uri.amap.com/search?keyword=${encQ}&view=map&src=CommunityParking&callnative=1`;
+    openUrlReliably(amapWeb);
+  }
+
+  function openSelectedMapApp() {
+    const rawSite = String(el("vgTitle")?.textContent || "").split(/[·.．｜|\-—\s]/)[0].trim();
+    const gatesPool =
+      (Array.isArray(state.wayfindingGates) && state.wayfindingGates.length ? state.wayfindingGates : null) ||
+      (state.mapOverview && state.mapOverview.topology && state.mapOverview.topology.gates) ||
+      [];
+    const nearGate = gatesPool.find((g) => g && g.is_nearest) || gatesPool[0] || null;
+    const gateName = nearGate && nearGate.name ? String(nearGate.name).trim() : "";
+    const siteWithGate =
+      rawSite && gateName && !rawSite.includes(gateName) ? `${rawSite}${gateName}` : rawSite || gateName;
+    const manualInpVal = el("vgArrivalPlaceInput")?.value || "";
+    const q = (state.arrivalPlace || manualInpVal || siteWithGate || "停车场").trim();
+
+    let effCoords =
+      state.arrivalCoords && typeof state.arrivalCoords.lat === "number" ? state.arrivalCoords : null;
+    if (!effCoords && nearGate && typeof nearGate.lat === "number" && typeof nearGate.lon === "number") {
+      effCoords = { lat: nearGate.lat, lon: nearGate.lon, source: "gate_gps" };
+    }
+    launchExternalMapUrl(q, effCoords, state.mapApp || "amap");
   }
 
   // Universal Clipboard Copy — works on BOTH HTTPS and LAN HTTP (`http://192.168.x.x`) across Android & iOS!
@@ -3676,6 +3678,7 @@
       state.mapApp = e.target.value || "amap";
       localStorage.setItem(LS_MAP_APP, state.mapApp);
       syncShortcutBuilderUI();
+      openSelectedMapApp();
     });
     el("vgOpenNativeMapBtn")?.addEventListener("click", openSelectedMapApp);
 
@@ -3934,37 +3937,12 @@
 
   function openVoiceMerchantNav(ad) {
     const dest = String(ad.nav_name || ad.advertiser_name || ad.title || "").trim();
-    const enc = encodeURIComponent(dest || "周边商户");
     const hasCoords = typeof ad.nav_lat === "number" && typeof ad.nav_lon === "number";
-    const ua = navigator.userAgent || "";
-    const isWeChat = /MicroMessenger/i.test(ua);
-    const isIOS = /iPhone|iPad|iPod/i.test(ua);
-    const isAndroid = /Android/i.test(ua);
-    postVoiceAdEvent(ad.campaign_id, "navigate", "18791_modal");
-
-    const amapWeb = hasCoords
-      ? `https://uri.amap.com/marker?position=${ad.nav_lon},${ad.nav_lat}&name=${enc}&src=community_parking`
-      : `https://uri.amap.com/search?keyword=${enc}&src=community_parking`;
-    if (isWeChat) {
-      window.location.href = amapWeb;
-      return;
+    if (ad.campaign_id) {
+      postVoiceAdEvent(ad.campaign_id, "navigate", "18791_modal");
     }
-    if (isIOS) {
-      window.location.href = `maps://?q=${enc}${hasCoords ? `&ll=${ad.nav_lat},${ad.nav_lon}` : ""}`;
-      return;
-    }
-    if (isAndroid) {
-      const scheme = hasCoords
-        ? `androidamap://viewMap?sourceApplication=CommunityParking&poiname=${enc}&lat=${ad.nav_lat}&lon=${ad.nav_lon}&dev=0`
-        : `androidamap://poi?sourceApplication=CommunityParking&keywords=${enc}&dev=0`;
-      const t0 = Date.now();
-      window.location.href = scheme;
-      setTimeout(() => {
-        if (!document.hidden && Date.now() - t0 < 2100) window.open(amapWeb, "_blank", "noopener");
-      }, 1250);
-      return;
-    }
-    window.open(amapWeb, "_blank", "noopener");
+    const coords = hasCoords ? { lat: ad.nav_lat, lon: ad.nav_lon, source: "gcj02" } : null;
+    launchExternalMapUrl(dest || "周边商户", coords, state.mapApp || "amap");
   }
 
   function openNearbyPoiSearch(poiKeyword) {
@@ -5759,6 +5737,9 @@
     const renderWayfindingCard = (wf) => {
       if (!wf || !wf.ok) return;
       lastWfData = wf;
+      if (Array.isArray(wf.gates) && wf.gates.length) {
+        state.wayfindingGates = wf.gates;
+      }
       const card = el("vgWayfindingCard");
       const svg = el("vgWfSvg");
       if (!card || !svg) return;
@@ -6213,6 +6194,9 @@
       el("vgGuestGoIndoorMapBtn")?.classList.toggle("hidden", isCourier);
       el("vgGuestToggleWayfindingBtn")?.classList.toggle("hidden", isCourier);
       if (p.plate_number && el("vgGuestPlateInput")) el("vgGuestPlateInput").value = p.plate_number;
+      if (d.wayfinding && Array.isArray(d.wayfinding.gates) && d.wayfinding.gates.length) {
+        state.wayfindingGates = d.wayfinding.gates;
+      }
 
       if (isCourier) {
         el("vgGuestParkingHint").textContent = isUsedOnce

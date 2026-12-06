@@ -775,6 +775,14 @@ def build_sanitized_wayfinding_payload(
         w_cand = compute_walk_between_map_points(gx_c, gy_c, door_x, door_y, road_graph=road_graph, buildings=units)
         gm = max(3, int(round(float(w_cand.get("walk_meters") or 9999))))
         gid_c = str(g_cand.get("gate_id") or "")
+        g_lat = g_cand.get("lat")
+        g_lon = g_cand.get("lon")
+        has_g_gps = (
+            g_lat is not None
+            and g_lon is not None
+            and str(g_lat).strip() != ""
+            and str(g_lon).strip() != ""
+        )
         gates_enriched.append(
             {
                 "gate_id": gid_c,
@@ -782,6 +790,8 @@ def build_sanitized_wayfinding_payload(
                 "x": gx_c,
                 "y": gy_c,
                 "walk_meters": gm,
+                "lat": float(g_lat) if has_g_gps else None,
+                "lon": float(g_lon) if has_g_gps else None,
             }
         )
         if gm < best_gate_m:

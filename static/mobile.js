@@ -1078,8 +1078,9 @@
       `;
     });
 
-    // 3. Active Driver Recommended Guidance Route Highlight
-    const recRoute = rec && rec.recommended_route;
+    // 3. Active Driver Recommended Guidance Route Highlight (ONLY when >=1 free spot is recommended!)
+    const hasFreeRecommendation = Boolean(rec && rec.has_recommendation !== false && rec.primary);
+    const recRoute = hasFreeRecommendation ? rec.recommended_route : null;
     if (recRoute && Array.isArray(recRoute.points) && recRoute.points.length >= 2) {
       const recPts = recRoute.points.map(([rx, ry]) => [px(rx), py(ry)]);
       const recStr = recPts
@@ -1372,15 +1373,16 @@
       html += `</g>`;
     });
 
-    // 5. Walking Path from Selected Unit Door 🚪 to Recommended/Nearest Stall Strip
+    // 5. Walking Path from Selected Unit Door 🚪 to Recommended/Nearest FREE Stall Strip
     let walkObj =
-      rec && rec.door_walk_path && rec.door_walk_path.unit_id === state.unitId
+      hasFreeRecommendation && rec.door_walk_path && rec.door_walk_path.unit_id === state.unitId
         ? rec.door_walk_path
         : null;
-    if (!walkObj && state.unitId && Array.isArray(ov.spot_groups)) {
+    if (!walkObj && hasFreeRecommendation && state.unitId && Array.isArray(ov.spot_groups)) {
       const candidates = ov.spot_groups.filter(
         (g) =>
           g.map_placed !== false &&
+          Number(g.effective_free || 0) > 0 &&
           g.selected_door_walk &&
           Array.isArray(g.selected_door_walk.path_points) &&
           g.selected_door_walk.path_points.length >= 2
@@ -2803,14 +2805,15 @@
     const isIOS = /iPhone|iPad|iPod/i.test(ua);
     const isAndroid = /Android/i.test(ua);
 
-    postMobileAdEvent(ad.campaign_id, "navigate");
+    if (ad.campaign_id) {
+      postMobileAdEvent(ad.campaign_id, "navigate");
+    }
 
     const amapWeb = hasCoords
-      ? `https://uri.amap.com/marker?position=${ad.nav_lon},${ad.nav_lat}&name=${encName}&src=community_parking`
-      : `https://uri.amap.com/search?keyword=${encName}&src=community_parking`;
+      ? `https://uri.amap.com/marker?position=${ad.nav_lon},${ad.nav_lat}&name=${encName}&coordinate=gaode&src=community_parking&callnative=1`
+      : `https://uri.amap.com/search?keyword=${encName}&view=map&src=community_parking&callnative=1`;
 
-    // Inside WeChat WebView, custom URL schemes are blocked — open mobile H5 map directly!
-    if (isWeChat) {
+    if (isWeChat || isAndroid) {
       window.location.href = amapWeb;
       return;
     }
@@ -2819,20 +2822,10 @@
       window.location.href = `maps://?q=${encName}${ll}`;
       return;
     }
-    if (isAndroid) {
-      const scheme = hasCoords
-        ? `androidamap://viewMap?sourceApplication=CommunityParking&poiname=${encName}&lat=${ad.nav_lat}&lon=${ad.nav_lon}&dev=0`
-        : `androidamap://poi?sourceApplication=CommunityParking&keywords=${encName}&dev=0`;
-      const t0 = Date.now();
-      window.location.href = scheme;
-      setTimeout(() => {
-        if (!document.hidden && Date.now() - t0 < 2100) {
-          window.open(amapWeb, "_blank", "noopener");
-        }
-      }, 1250);
-      return;
+    const win = window.open(amapWeb, "_blank", "noopener");
+    if (!win) {
+      window.location.href = amapWeb;
     }
-    window.open(amapWeb, "_blank", "noopener");
   }
 
   function observeAdViewability(slotEl, campaignId) {

@@ -2047,7 +2047,7 @@ body {
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
-  padding: 9px 9px;
+  padding: 9px 7px;
   border-radius: 12px;
   border: 1px solid var(--line-strong);
   background: var(--surface-sub);
@@ -2060,11 +2060,13 @@ body {
 .vg-vp-kind-btn strong {
   font-size: 13px;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .vg-vp-kind-btn span {
   font-size: 11px;
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .vg-vp-kind-btn.is-active {
@@ -3700,7 +3702,7 @@ body {
 }
 
 .vg-pass-live-main {
-  flex: 1 1 165px;
+  flex: 1 1 225px;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -3727,6 +3729,8 @@ body {
   font-size: 11.5px;
   color: var(--green);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  word-break: keep-all;
 }
 
 .vg-pass-live-card.is-urgent .vg-pass-exp-line {
@@ -3739,6 +3743,15 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+}
+
+@media (max-width: 440px) {
+  .vg-pass-live-acts {
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: 5px;
+    border-top: 0.5px solid var(--line);
+  }
 }
 
 .vg-today-topics::-webkit-scrollbar {

@@ -4112,28 +4112,82 @@
   // ==================== Visitor Pass, Courier Wayfinding, Tenant Delegation, Live Shutter & Siri Voice Pills ====================
   const VP_PRESET_DURATIONS = {
     short_visit: [
-      { key: "today", label: "今日有效 (至23:59)", hint: "短时来访未绑车牌也可凭 4 位码放行；绑牌享门岗秒过" },
-      { key: "4h", label: "4 小时临停", hint: "适合短时接送、取物或聚餐" },
-    ],
-    courier: [
-      { key: "45m", label: "45 分钟外卖/闪送寻楼", hint: "🛵 纯步导脱敏寻楼卡：骑手一眼看清左右拐，不可抬机动车杆" },
-      { key: "30m", label: "30 分钟极速达", hint: "🛵 骑手免填车牌，打开即看面朝大门左右拐指引" },
+      { key: "4h", label: "4 小时（聚餐/串门，发码起算）", hint: "自签发时刻起算 4 小时可多次进出；未绑车牌也可凭 4 位码放行" },
+      { key: "8h", label: "8 小时（半天做客，发码起算）", hint: "适合亲友半天相聚或周末长聚，有效期内可多次进出" },
+      { key: "12h", label: "12 小时（全天来访，发码起算）", hint: "适合白天至夜间跨零点聚会，不受 23:59 截断限制" },
+      { key: "2h", label: "2 小时（短时接送，发码起算）", hint: "适合短时接送、取送物品" },
     ],
     overnight: [
-      { key: "24h", label: "24 小时亲友过夜", hint: "有效期内可多次进出，建议绑定车牌方便挪车", actualKind: "overnight" },
-      { key: "72h", label: "3 天周末小住", hint: "适合周末亲友小住", actualKind: "overnight" },
-      { key: "daytime", label: "日间装修/家政 (至18:30)", hint: "日间服务有效，超点滞留自动提醒巡检", actualKind: "service" },
+      { key: "24h", label: "24 小时（留宿 1 晚，发码起算）", hint: "自签发时刻起算满 24 小时可多次进出，建议绑定车牌方便挪车", actualKind: "overnight" },
+      { key: "48h", label: "48 小时（2 天小住 / 次日来访）", hint: "适合提前一晚预约次日访客或两日留宿", actualKind: "overnight" },
+      { key: "72h", label: "72 小时（3 天周末小住）", hint: "适合周末或小长假亲友小住", actualKind: "overnight" },
     ],
     service: [
-      { key: "daytime", label: "日间装修/家政 (至18:30)", hint: "日间服务有效，超点滞留自动提醒巡检", actualKind: "service" },
-      { key: "4h", label: "4 小时搬家/配送", hint: "适合搬家、大件送货即装即走", actualKind: "service" },
+      { key: "2h", label: "2 小时（送货/搬家即装即走）", hint: "自签发时刻起算 2 小时，适合大件配送、搬家车辆临停", actualKind: "service" },
+      { key: "6h", label: "6 小时（装修/安装/保洁）", hint: "自签发时刻起算 6 小时，适合家电安装、维修或家政服务", actualKind: "service" },
     ],
     family_long: [
       { key: "7d", label: "7 天短期探亲", hint: "⚠️ 长期亲情卡需绑定车牌，门岗拍车牌免报码放行" },
       { key: "30d", label: "30 天月度常住", hint: "⚠️ 需绑定车牌，每单元限同时激活 2 张长期卡" },
       { key: "90d", label: "90 天季度亲情卡", hint: "⚠️ 需绑定车牌，父母/子女长住免报码" },
     ],
+    courier: [
+      { key: "60m", label: "60 分钟外卖/快递单次寻楼", hint: "🛵 纯步导脱敏寻楼卡：骑手核销即失效，转发他人无效" },
+      { key: "45m", label: "45 分钟闪送寻楼", hint: "🛵 骑手免填车牌，打开即看面朝大门左右拐指引" },
+      { key: "30m", label: "30 分钟极速达", hint: "🛵 短时极速配送单次有效" },
+    ],
   };
+
+  function formatLocalPassCountdown(validUntilSec, createdAtSec) {
+    const vSec = Number(validUntilSec || 0);
+    if (!vSec) return { label: "有效中", urgent: false, expired: false };
+    const nowSec = Date.now() / 1000;
+    const diff = vSec - nowSec;
+    if (diff <= 0) return { label: "已到期失效", urgent: true, expired: true };
+
+    const dt = new Date(vSec * 1000);
+    const nowDt = new Date(nowSec * 1000);
+    const hm = `${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}`;
+    const startOfToday = new Date(nowDt.getFullYear(), nowDt.getMonth(), nowDt.getDate()).getTime();
+    const startOfTarget = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime();
+    const dayDelta = Math.round((startOfTarget - startOfToday) / 86400000);
+    const dayLbl =
+      dayDelta === 0
+        ? "今日"
+        : dayDelta === 1
+        ? "明日"
+        : dayDelta === 2
+        ? "后日"
+        : `${dt.getMonth() + 1}月${dt.getDate()}日`;
+
+    const cSec = Number(createdAtSec || 0);
+    const spanSec = cSec > 0 ? Math.max(diff, vSec - cSec) : diff;
+    const isUrg =
+      spanSec <= 14 * 3600
+        ? diff <= 2700
+        : spanSec <= 4 * 86400
+        ? diff <= 3 * 3600
+        : diff <= 48 * 3600;
+
+    const totalMins = Math.max(1, Math.round(diff / 60));
+    if (totalMins < 60) {
+      return { label: `${dayLbl} ${hm} 到期 · 剩 ${totalMins} 分钟`, urgent: isUrg, expired: false };
+    }
+    if (totalMins < 1440) {
+      const hPart = Math.floor(totalMins / 60);
+      const mPart = totalMins % 60;
+      const remTxt = mPart === 0 ? `剩 ${hPart} 小时` : `剩 ${hPart}小时${String(mPart).padStart(2, "0")}分`;
+      return { label: `${dayLbl} ${hm} 到期 · ${remTxt}`, urgent: isUrg, expired: false };
+    }
+    const dPart = Math.floor(totalMins / 1440);
+    const remH = Math.floor((totalMins % 1440) / 60);
+    if (dPart < 3) {
+      const remTxt = remH > 0 ? `剩 ${dPart}天${remH}小时` : `剩 ${dPart} 天`;
+      return { label: `${dayLbl} ${hm} 到期 · ${remTxt}`, urgent: isUrg, expired: false };
+    }
+    const daysRound = Math.max(1, Math.round(diff / 86400));
+    return { label: `${dt.getMonth() + 1}月${dt.getDate()}日 到期 · 剩 ${daysRound} 天`, urgent: isUrg, expired: false };
+  }
 
   function cleanSpokenVerifyInput(raw) {
     return String(raw || "")
@@ -4645,7 +4699,7 @@
       }
       const qSub = el("vgQuickCourierSub");
       if (qSub && curUid) {
-        qSub.textContent = `送往 ${curUid.replace("-", "栋")}单元 · 45 分钟人行指路（点一下直接出卡复制）`;
+        qSub.textContent = `送往 ${curUid.replace("-", "栋")}单元 · 60 分钟单次人行指路（点一下直接出卡复制）`;
       }
     };
 
@@ -4909,7 +4963,7 @@
           body: JSON.stringify({
             unit_id: unitVal,
             pass_kind: "courier",
-            duration_key: "45m",
+            duration_key: "60m",
             note: "外卖/快递寻楼",
             tenant_token: activeTenantToken || "",
           }),
@@ -5162,28 +5216,6 @@
       syncDurationOptions();
     });
 
-    const formatLocalPassCountdown = (validUntilSec) => {
-      const vSec = Number(validUntilSec || 0);
-      if (!vSec) return { label: "有效中", urgent: false, expired: false };
-      const nowSec = Date.now() / 1000;
-      const diff = vSec - nowSec;
-      if (diff <= 0) return { label: "已到期失效", urgent: true, expired: true };
-      const dt = new Date(vSec * 1000);
-      const nowDt = new Date();
-      const hm = `${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}`;
-      const sameDay = dt.toDateString() === nowDt.toDateString();
-      const hrs = diff / 3600;
-      if (hrs <= 1) {
-        const mins = Math.max(1, Math.round(diff / 60));
-        return { label: `今日 ${hm} 到期 · 剩 ${mins} 分钟`, urgent: true, expired: false };
-      }
-      if (sameDay) {
-        return { label: `今日 ${hm} 到期 · 剩 ${Math.round(hrs)} 小时`, urgent: hrs <= 4, expired: false };
-      }
-      const days = Math.max(1, Math.ceil(diff / 86400));
-      return { label: `${dt.getMonth() + 1}月${dt.getDate()}日 到期 · 剩 ${days} 天`, urgent: days <= 2, expired: false };
-    };
-
     const stripNestedUnitParens = (uName) =>
       String(uName || "")
         .replace(/[（(].*?[）)]/g, "")
@@ -5214,6 +5246,7 @@
         invite_token: p.invite_token,
         unit_name: p.unit_name,
         unit_short_name: p.unit_short_name || stripNestedUnitParens(p.unit_name),
+        pass_kind: p.pass_kind || "short_visit",
         pass_kind_label: p.pass_kind_label,
         short_kind_tag: p.short_kind_tag || "",
         duration_label: p.duration_label,
@@ -5222,7 +5255,10 @@
         multi_entry: p.multi_entry !== false,
         entry_count: Number(p.entry_count || 0),
         status: p.status || "ACTIVE",
+        created_at: Number(p.created_at || Date.now() / 1000),
         valid_until: Number(p.valid_until || 0),
+        extend_hours: Number(p.extend_hours || (["overnight", "family_long"].includes(p.pass_kind) ? 24 : 4)),
+        extend_label: p.extend_label || (["overnight", "family_long"].includes(p.pass_kind) ? "延期1天" : "延期4小时"),
         when_label: p.when_label || "",
       });
       const trimmed = cur.slice(0, 10);
@@ -5250,7 +5286,7 @@
       if (autoOpenIfNonEmpty) wrap.classList.remove("hidden");
       box.innerHTML = list
         .map((p) => {
-          const cd = formatLocalPassCountdown(p.valid_until);
+          const cd = formatLocalPassCountdown(p.valid_until, p.created_at);
           const uShort = p.unit_short_name || stripNestedUnitParens(p.unit_name);
           const rawKind = String(p.short_kind_tag || p.pass_kind_label || "访客")
             .replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+\s*/, "")
@@ -5261,8 +5297,10 @@
             ? " · 单次寻楼"
             : " · 多次进出";
           const entryBit = Number(p.entry_count || 0) > 0 ? ` · 已入园${p.entry_count}次` : "";
-          const expTxt = p.status === "USED" ? "🛵 已核销单次入园" : `${cd.urgent ? "⏰ " : "🟢 "}${p.when_label || cd.label}${entryBit}`;
+          const expTxt = p.status === "USED" ? "🛵 已核销单次入园" : `${cd.urgent ? "⏰ " : "🟢 "}${cd.label || p.when_label}${entryBit}`;
           const canExt = !p.pedestrian_only && p.status !== "USED" && p.invite_token;
+          const extHours = Number(p.extend_hours || (["overnight", "family_long"].includes(p.pass_kind) ? 24 : 4));
+          const extLabel = p.extend_label || (extHours >= 24 ? "延期1天" : "延期4小时");
           return `<div class="vg-pass-live-card ${cd.urgent ? "is-urgent" : ""}">
             <div class="vg-pass-live-main">
               <div class="vg-pass-live-top">
@@ -5279,7 +5317,7 @@
               }
               ${
                 canExt
-                  ? `<button type="button" class="vg-today-mini-btn" data-ext-tok="${escHtmlAd(p.invite_token)}">延期4小时</button>`
+                  ? `<button type="button" class="vg-today-mini-btn" data-ext-tok="${escHtmlAd(p.invite_token)}" data-ext-hours="${extHours}">${escHtmlAd(extLabel)}</button>`
                   : ""
               }
               <button type="button" class="vg-today-mini-btn" style="color:#dc2626;" data-revoke-pid="${escHtmlAd(p.pass_id)}" data-revoke-tok="${escHtmlAd(p.invite_token || "")}">作废</button>
@@ -5312,6 +5350,7 @@
           invite_token: p.invite_token,
           unit_name: p.unit_name,
           unit_short_name: p.unit_short_name || stripNestedUnitParens(p.unit_name),
+          pass_kind: p.pass_kind || "short_visit",
           pass_kind_label: p.pass_kind_label,
           short_kind_tag: p.short_kind_tag || "",
           duration_label: p.duration_label,
@@ -5320,7 +5359,10 @@
           multi_entry: p.multi_entry !== false,
           entry_count: Number(p.entry_count || 0),
           status: p.status || "ACTIVE",
+          created_at: Number(p.created_at || 0),
           valid_until: Number(p.valid_until || 0),
+          extend_hours: Number(p.extend_hours || (["overnight", "family_long"].includes(p.pass_kind) ? 24 : 4)),
+          extend_label: p.extend_label || (["overnight", "family_long"].includes(p.pass_kind) ? "延期1天" : "延期4小时"),
           when_label: p.when_label || "",
         }));
         localStorage.setItem(LS_MY_PASSES, JSON.stringify(synced));
@@ -5333,6 +5375,20 @@
     renderMyPassesList(true);
     syncMyPassesFromServer();
     setInterval(syncMyPassesFromServer, 30000);
+    // Live 15s local minute-granularity countdown refresh (zero extra network traffic; purges immediately on expiry!)
+    setInterval(() => {
+      if (document.hidden) return;
+      const listNow = loadMySavedPasses();
+      if (!listNow.length) return;
+      const anyJustExpired = listNow.some(
+        (x) => x.valid_until && Number(x.valid_until) <= Date.now() / 1000
+      );
+      if (anyJustExpired) {
+        syncMyPassesFromServer();
+      } else {
+        renderMyPassesList(false);
+      }
+    }, 15000);
 
     el("vgMyPassesList")?.addEventListener("click", async (ev) => {
       const shareBtn = ev.target.closest("[data-share-tok]");
@@ -5356,18 +5412,19 @@
       const extBtn = ev.target.closest("[data-ext-tok]");
       if (extBtn) {
         const itok = extBtn.getAttribute("data-ext-tok");
+        const addH = Number(extBtn.getAttribute("data-ext-hours") || 4);
         extBtn.disabled = true;
         const u = applyWsParam(new URL("/api/visitor/extend", window.location.origin));
         const r = await fetch(u.toString(), {
           method: "POST",
           headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ invite_token: itok, add_hours: 4 }),
+          body: JSON.stringify({ invite_token: itok, add_hours: addH }),
         }).catch(() => null);
         const d = r ? await r.json().catch(() => ({})) : {};
         if (r && r.ok && d.ok) {
           saveMyPassLocal(d.pass);
           await syncMyPassesFromServer();
-          showToast(`✅ 通行码 ${d.pass.pass_code} 已顺延 4 小时`);
+          showToast(`✅ 通行码 ${d.pass.pass_code} 已顺延 ${addH >= 24 ? "1 天" : addH + " 小时"}`);
         } else {
           extBtn.disabled = false;
           showToast(d.error || "顺延失败");
@@ -5433,7 +5490,7 @@
       }
       try {
         const unitVal = activeTenantInfo ? activeTenantInfo.unit_id : el("vgHostUnitSelect")?.value || state.unitId || "8-1";
-        const selDurKey = el("vgPassDurationSelect")?.value || (activePassKind === "courier" ? "45m" : "today");
+        const selDurKey = el("vgPassDurationSelect")?.value || (activePassKind === "courier" ? "60m" : "4h");
         const durMeta = (VP_PRESET_DURATIONS[activePassKind] || []).find((x) => x.key === selDurKey);
         const effKind = (durMeta && durMeta.actualKind) || activePassKind;
         const unitVerifyTok = getHostVerifyTokenForUnit(unitVal);
@@ -6942,17 +6999,19 @@
       if (!act || !act.type) return;
       el("vgTodayPopupModal")?.classList.add("hidden");
       if (act.type === "extend_pass" && act.invite_token) {
+        const addH = Number(act.add_hours || 4);
         const u = applyWsParam(new URL("/api/visitor/extend", window.location.origin));
         const r = await fetch(u.toString(), {
           method: "POST",
           headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ invite_token: act.invite_token, add_hours: 4 }),
+          body: JSON.stringify({ invite_token: act.invite_token, add_hours: addH }),
         });
         const d = await r.json().catch(() => ({}));
         if (r.ok && d.ok) {
           saveMyPassLocal(d.pass);
-          showToast(`已顺延通行码 ${d.pass.pass_code}（+4小时）`);
-          speakText(`已为您顺延通行码 ${String(d.pass.pass_code || "").split("").join(" ")} 四小时`);
+          const durTxt = addH >= 24 ? "1天" : `${addH}小时`;
+          showToast(`已顺延通行码 ${d.pass.pass_code}（+${durTxt}）`);
+          speakText(`已为您顺延通行码 ${String(d.pass.pass_code || "").split("").join(" ")} ${addH >= 24 ? "一天" : "四小时"}`);
           await fetchAndRenderTodayBriefing(false, true);
         } else {
           showToast(d.error || "顺延失败");
@@ -7065,6 +7124,11 @@
           const tlHtml = (c.timeline || []).length
             ? `<div class="vg-tl-list">${c.timeline
                 .map((tl) => {
+                  const liveCd = tl.valid_until ? formatLocalPassCountdown(tl.valid_until) : null;
+                  const whenShow = (liveCd && !liveCd.expired ? liveCd.label : tl.when) || "";
+                  const urgShow = liveCd ? liveCd.urgent : Boolean(tl.urgent);
+                  const extH = Number(tl.extend_hours || 4);
+                  const extLbl = tl.extend_label || (extH >= 24 ? "延期1天" : "延期4小时");
                   const whatDisplay = tl.pass_code
                     ? `<span class="vg-tl-capsule"><span class="vg-tl-capsule-kind">${escHtmlAd(
                         tl.kind_tag || "访客"
@@ -7072,16 +7136,16 @@
                         tl.plate_masked ? `<span>·</span><span>${escHtmlAd(tl.plate_masked)}</span>` : ""
                       }</span>`
                     : `<span class="vg-tl-what">${escHtmlAd(tl.what)}</span>`;
-                  return `<div class="vg-tl-item ${tl.urgent ? "is-urgent" : ""}">
+                  return `<div class="vg-tl-item ${urgShow ? "is-urgent" : ""}">
                     <span class="vg-tl-dot" aria-hidden="true"></span>
-                    <span class="vg-tl-when">${escHtmlAd(tl.when)}</span>
+                    <span class="vg-tl-when">${escHtmlAd(whenShow)}</span>
                     <div class="vg-tl-what-row">
                       ${whatDisplay}
                       ${
                         tl.can_extend && tl.invite_token
                           ? `<button type="button" class="vg-today-mini-btn" data-tl-extend="${escHtmlAd(
                               tl.invite_token
-                            )}">延期4小时</button>`
+                            )}" data-tl-hours="${extH}">${escHtmlAd(extLbl)}</button>`
                           : ""
                       }
                     </div>
@@ -7145,7 +7209,11 @@
       feedBox.onclick = (ev) => {
         const extB = ev.target.closest("[data-tl-extend]");
         if (extB) {
-          executeTodayAction({ type: "extend_pass", invite_token: extB.getAttribute("data-tl-extend") });
+          executeTodayAction({
+            type: "extend_pass",
+            invite_token: extB.getAttribute("data-tl-extend"),
+            add_hours: Number(extB.getAttribute("data-tl-hours") || 4),
+          });
           return;
         }
         const actB = ev.target.closest("[data-card-act-idx]");
@@ -7188,7 +7256,14 @@
         const hlRows = [];
         (d.cards || []).slice(0, 3).forEach((c) => {
           if ((c.timeline || []).length) {
-            c.timeline.slice(0, 2).forEach((t) => hlRows.push({ when: t.when, what: t.what, urgent: t.urgent }));
+            c.timeline.slice(0, 2).forEach((t) => {
+              const liveCd = t.valid_until ? formatLocalPassCountdown(t.valid_until) : null;
+              hlRows.push({
+                when: (liveCd && !liveCd.expired ? liveCd.label : t.when) || "",
+                what: t.what,
+                urgent: liveCd ? liveCd.urgent : t.urgent,
+              });
+            });
           } else {
             hlRows.push({ when: c.badge || c.time_ago, what: c.title, urgent: c.priority >= 88 });
           }
@@ -7483,7 +7558,7 @@
             intent: "arrange_visitor",
             unit_id: state.unitId || "8-1",
             pass_kind: "short_visit",
-            duration_key: "today",
+            duration_key: "4h",
             plate: "",
             energy_type: "oil_7",
             prov_candidates: ["鄂", "粤", "沪", "京", "浙", "苏"],
@@ -7503,7 +7578,7 @@
       stg.classList.remove("hidden");
 
       let pKind = hubData.pass_kind || "short_visit";
-      let durKey = hubData.duration_key || (pKind === "courier" ? "45m" : "today");
+      let durKey = hubData.duration_key || (pKind === "courier" ? "60m" : "4h");
       let targetU = activeTenantInfo ? activeTenantInfo.unit_id : hubData.unit_id || state.unitId || "8-1";
       let slots = new Array(8).fill("");
       const initP = String(hubData.plate || "").trim().toUpperCase();
@@ -7654,11 +7729,13 @@
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
             <select id="vgCpUnitSel" class="vg-sub-select" ${activeTenantInfo ? "disabled" : ""}>${unitOpts}</select>
             <select id="vgCpKindDurSel" class="vg-sub-select">
-              <option value="short_visit:today" ${pKind === "short_visit" && durKey !== "4h" ? "selected" : ""}>访客通行 · 今日多次</option>
-              <option value="short_visit:4h" ${pKind === "short_visit" && durKey === "4h" ? "selected" : ""}>访客临停 · 4小时</option>
-              <option value="overnight:24h" ${pKind === "overnight" ? "selected" : ""}>访客过夜 · 24小时</option>
+              <option value="short_visit:4h" ${pKind === "short_visit" && !["8h", "12h"].includes(durKey) ? "selected" : ""}>亲友来访 · 4小时</option>
+              <option value="short_visit:8h" ${pKind === "short_visit" && durKey === "8h" ? "selected" : ""}>亲友半天 · 8小时</option>
+              <option value="overnight:24h" ${pKind === "overnight" && durKey !== "48h" && durKey !== "72h" ? "selected" : ""}>过夜小住 · 24小时</option>
+              <option value="overnight:48h" ${pKind === "overnight" && (durKey === "48h" || durKey === "72h") ? "selected" : ""}>次日/两日 · 48小时</option>
+              <option value="service:2h" ${pKind === "service" ? "selected" : ""}>送货/家政 · 2小时</option>
               <option value="family_long:7d" ${pKind === "family_long" ? "selected" : ""}>家人探亲 · 7天</option>
-              <option value="courier:45m" ${pKind === "courier" ? "selected" : ""}>外卖/快递 · 单次45分</option>
+              <option value="courier:60m" ${pKind === "courier" ? "selected" : ""}>外卖/快递 · 单次60分</option>
             </select>
           </div>
           ${slotsHtml}
@@ -7670,7 +7747,7 @@
           targetU = e.target.value;
         });
         el("vgCpKindDurSel")?.addEventListener("change", (e) => {
-          const [k, d] = String(e.target.value || "short_visit:today").split(":");
+          const [k, d] = String(e.target.value || "short_visit:4h").split(":");
           pKind = k;
           durKey = d;
           rerenderCard();
@@ -7841,7 +7918,7 @@
         intent: "arrange_visitor",
         unit_id: state.unitId || "8-1",
         pass_kind: "short_visit",
-        duration_key: "today",
+        duration_key: "4h",
         plate: "",
         energy_type: "oil_7",
         prov_candidates: ["鄂", "粤", "沪", "京", "浙", "苏"],
@@ -7857,14 +7934,22 @@
       if (isPoi) return null;
       const isCour = /(?:外卖|快递|闪送|跑腿|送餐|美团|饿了么|骑手)/.test(s);
       const isVis = /(?:访客|来客|客人|朋友|亲戚|爸妈|父母|过来|汇过来|会过来|到访|来访|探访|探亲|放行|通行码|访客码|过夜|搬家|送货)/.test(s);
+      const inferKindDurLocal = (txt) => {
+        if (/探亲|常住|爸妈|父母/.test(txt)) return ["family_long", "7d"];
+        if (/明天|明日|明早|明晚/.test(txt)) return ["overnight", "48h"];
+        if (/过夜|住一晚/.test(txt)) return ["overnight", "24h"];
+        if (/搬家|送货|拉货|装修|安装|保洁|家政|师傅/.test(txt)) return ["service", "2h"];
+        return ["short_visit", "4h"];
+      };
       const mExact = sClean.match(/([京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼][A-Za-z][A-Za-z0-9]{5,6})/);
       if (mExact) {
         const pl = mExact[1].toUpperCase();
+        const [lk, ld] = inferKindDurLocal(s);
         return {
           intent: "arrange_visitor",
           unit_id: state.unitId || "8-1",
-          pass_kind: /过夜/.test(s) ? "overnight" : /探亲|常住/.test(s) ? "family_long" : "short_visit",
-          duration_key: /过夜/.test(s) ? "24h" : /探亲|常住/.test(s) ? "7d" : "today",
+          pass_kind: lk,
+          duration_key: ld,
           plate: pl,
           energy_type: pl.length === 8 ? "nev_8" : "oil_7",
           province_missing: false,
@@ -7878,11 +7963,12 @@
       const m2a = sClean.match(/2([A-HJ-NP-Za-hj-np-z][A-Za-z0-9]{5,6})/);
       if (m2a) {
         const pl2 = `鄂${m2a[1].toUpperCase()}`;
+        const [lk2, ld2] = inferKindDurLocal(s);
         return {
           intent: "arrange_visitor",
           unit_id: state.unitId || "8-1",
-          pass_kind: "short_visit",
-          duration_key: "today",
+          pass_kind: lk2,
+          duration_key: ld2,
           plate: pl2,
           energy_type: pl2.length === 8 ? "nev_8" : "oil_7",
           province_missing: false,
@@ -7895,11 +7981,12 @@
         };
       }
       if (isCour || isVis) {
+        const [lk3, ld3] = inferKindDurLocal(s);
         return {
           intent: isCour ? "arrange_courier" : "arrange_visitor",
           unit_id: state.unitId || "8-1",
-          pass_kind: isCour ? "courier" : "short_visit",
-          duration_key: isCour ? "45m" : "today",
+          pass_kind: isCour ? "courier" : lk3,
+          duration_key: isCour ? "60m" : ld3,
           plate: "",
           energy_type: "oil_7",
           province_missing: false,

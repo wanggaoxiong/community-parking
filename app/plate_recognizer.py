@@ -1187,7 +1187,7 @@ def classify_voice_intent_hub(
             "reply_text": "我在呢！您可以直接说「回几号楼停哪」、「附近哪里有加油站」，或报车牌号生成访客通行码。",
             "unit_id": current_unit_id or (units[0]["unit_id"] if units else "1-1"),
             "pass_kind": "short_visit",
-            "duration_key": "today",
+            "duration_key": "4h",
             "plate": "",
             "energy_type": "oil_7",
             "province_missing": False,
@@ -1262,7 +1262,7 @@ def classify_voice_intent_hub(
                 "1. 语音常把首字『鄂』听成数字『2』或『呃/饿』（如『2A3Q7X9』实为7位油车『鄂A3Q7X9』，严禁在2A前再套鄂A导致吞掉末位9！）；『粤B』常听成『月币』。\n"
                 "2. 若用户完全没说首字省份（如只说『车牌A3Q7X9』或『3Q7X9』），plate必须填空字符串\"\"，不要擅自编造省份。\n"
                 f"本小区单元号参考：[{unit_ids_sample}]。\n"
-                '仅输出一行JSON：{"intent":"arrange_visitor","plate":"鄂A3Q7X9","unit_id":"","pass_kind":"short_visit","duration_key":"today"}'
+                '仅输出一行JSON：{"intent":"arrange_visitor","plate":"鄂A3Q7X9","unit_id":"","pass_kind":"short_visit","duration_key":"4h"}'
             )
             http_post = post_fn or requests.post
             t_llm0 = time.perf_counter()
@@ -1328,8 +1328,18 @@ def classify_voice_intent_hub(
 
     eff_energy = "nev_8" if len(eff_plate) == 8 else ("oil_7" if len(eff_plate) == 7 else phonetic_res["energy_type"])
     eff_unit = ai_unit or base_inv.get("unit_id") or current_unit_id or (units[0]["unit_id"] if units else "1-1")
-    eff_kind = "courier" if final_intent == "arrange_courier" else (ai_kind if ai_kind in ("short_visit", "overnight", "family_long", "service") else base_inv.get("pass_kind") or "short_visit")
-    eff_dur = "45m" if eff_kind == "courier" else (ai_dur or base_inv.get("duration_key") or "today")
+    base_kind = base_inv.get("pass_kind") or "short_visit"
+    base_dur = base_inv.get("duration_key") or "4h"
+    if final_intent == "arrange_courier":
+        eff_kind = "courier"
+        eff_dur = base_dur if base_kind == "courier" else "60m"
+    elif base_kind != "short_visit" or base_dur != "4h":
+        # Deterministic spoken time words ("明天"->48h, "送货"->2h, "7天"->7d) take precedence over generic LLM defaults
+        eff_kind = base_kind
+        eff_dur = base_dur
+    else:
+        eff_kind = ai_kind if ai_kind in ("short_visit", "overnight", "family_long", "service") else base_kind
+        eff_dur = ai_dur if ai_dur and ai_dur != "today" else base_dur
 
     return {
         "ok": True,

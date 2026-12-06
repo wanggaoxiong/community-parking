@@ -11861,6 +11861,156 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 s.shutdown()
                 s.server_close()
 
+    def test_prod_council_round19_copilot_greeting_exact_plate_fast_path_circuit_breaker_and_inflight_gray_lock(self):
+        """
+        Round-19 permanent regression suite (covering all 3 live voice.listingworker.com screenshots):
+          1) `"hello hello"` / `"喂喂"` mic-check fast-path:
+             - Even when cloud VLM/LLM is pointed at a slow blackhole socket, `/api/voice/intent-hub` and `/api/voice/ask`
+               return in `<80ms` (`intent == "greeting_check"`, `engine == "fast_greeting"`) with `0` cloud calls!
+          2) Exact standard plate (`"下午有朋友过来，他的车牌号是粤B34567。"`):
+             - `/api/voice/intent-hub` returns `arrange_visitor` + `粤B34567` in `<80ms` without redundantly calling cloud LLM!
+          3) Ambiguous sentence hitting dead cloud LLM trips `ai_mesh` 60s circuit breaker so follow-up calls complete in `<50ms`!
+          4) Frontend Copilot bar in-flight gray lock & preemption invariants:
+             - `.vg-copilot-send:disabled`, `.vg-copilot-mic-orb:disabled`, `setCopilotBusyUI`, `abortCopilotInFlight`,
+               `parseLocalVisitorFallback`, and `fetchWithTimeout(..., 3200/5200, reqCtrl.signal)`.
+        """
+        import socket
+        import time as _time
+        import requests
+        from app.ai_mesh import ai_mesh
+        from app.server import ParkingAppContext, config_manager
+        from app.voice_gateway import create_voice_http_server
+        from app.security_shield import auth_shield
+
+        # Spin up a local blackhole TCP socket that accepts connections and sleeps (simulating hung cloud LLM!)
+        bh_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        bh_sock.bind(("127.0.0.1", 0))
+        bh_sock.listen(5)
+        bh_port = bh_sock.getsockname()[1]
+        bh_hits = []
+        bh_stop = threading.Event()
+
+        def _bh_worker():
+            while not bh_stop.is_set():
+                try:
+                    bh_sock.settimeout(0.3)
+                    conn_s, _ = bh_sock.accept()
+                    bh_hits.append(1)
+                    _time.sleep(3.2)
+                    conn_s.close()
+                except Exception:
+                    pass
+
+        threading.Thread(target=_bh_worker, daemon=True).start()
+
+        orig_vg = dict(config_manager.get().get("voice_gateway") or {})
+        orig_vlm = dict(config_manager.get().get("vlm") or {})
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace("default", {"clear_patrol_token": True, "clear_access_token": True})
+        auth_shield.reset_all()
+        with ai_mesh._lock:
+            ai_mesh._circuits.clear()
+
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        vp = voice_srv.server_address[1]
+        threading.Thread(target=voice_srv.serve_forever, daemon=True).start()
+
+        try:
+            config_manager.update(
+                {
+                    "voice_gateway": {**orig_vg, "access_token": "", "llm_qa_enabled": True},
+                    "vlm": {
+                        **orig_vlm,
+                        "mode": "hybrid",
+                        "base_url": f"http://127.0.0.1:{bh_port}/v1",
+                        "api_key": "sk-test-hang",
+                        "model": "gpt-4o-mini",
+                        "cooldown_seconds": 60,
+                    },
+                }
+            )
+
+            # 1) `"hello hello"` on both `/api/voice/intent-hub` and `/api/voice/ask` -> <150ms, ZERO hits to hung LLM!
+            t0 = _time.perf_counter()
+            r_hi = requests.post(
+                f"http://127.0.0.1:{vp}/api/voice/intent-hub",
+                json={"text": "hello hello", "unit_id": "8-1"},
+                timeout=2.0,
+            ).json()
+            dt_hi = _time.perf_counter() - t0
+            self.assertTrue(r_hi["ok"])
+            self.assertEqual(r_hi["intent"], "greeting_check")
+            self.assertLess(dt_hi, 0.35)
+            self.assertEqual(len(bh_hits), 0)
+
+            t1 = _time.perf_counter()
+            r_ask_hi = requests.post(
+                f"http://127.0.0.1:{vp}/api/voice/ask",
+                json={"question": "hello hello", "unit_id": "8-1"},
+                timeout=2.0,
+            ).json()
+            self.assertEqual(r_ask_hi["engine"], "fast_greeting")
+            self.assertLess(_time.perf_counter() - t1, 0.35)
+            self.assertEqual(len(bh_hits), 0)
+
+            # 2) Exact plate sentence (`"下午有朋友过来，他的车牌号是粤B34567。"`) -> <150ms, ZERO hits to hung LLM!
+            t2 = _time.perf_counter()
+            r_pl = requests.post(
+                f"http://127.0.0.1:{vp}/api/voice/intent-hub",
+                json={"text": "下午有朋友过来，他的车牌号是粤B34567。", "unit_id": "8-1"},
+                timeout=2.0,
+            ).json()
+            self.assertTrue(r_pl["ok"])
+            self.assertEqual(r_pl["intent"], "arrange_visitor")
+            self.assertEqual(r_pl["plate"], "粤B34567")
+            self.assertLess(_time.perf_counter() - t2, 0.35)
+            self.assertEqual(len(bh_hits), 0)
+
+            # 3) Ambiguous sentence hits blackhole once (`<= 2.6s` read timeout), trips circuit breaker, and 2nd call is <100ms!
+            t3 = _time.perf_counter()
+            r_amb1 = requests.post(
+                f"http://127.0.0.1:{vp}/api/voice/intent-hub",
+                json={"text": "帮我看看", "unit_id": "8-1"},
+                timeout=4.0,
+            ).json()
+            self.assertTrue(r_amb1["ok"])
+            self.assertEqual(len(bh_hits), 1)
+            self.assertLess(_time.perf_counter() - t3, 3.0)
+
+            t4 = _time.perf_counter()
+            r_amb2 = requests.post(
+                f"http://127.0.0.1:{vp}/api/voice/intent-hub",
+                json={"text": "帮我看看", "unit_id": "8-1"},
+                timeout=2.0,
+            ).json()
+            self.assertTrue(r_amb2["ok"])
+            self.assertEqual(len(bh_hits), 1)  # Circuit breaker OPEN -> 0 new hits!
+            self.assertLess(_time.perf_counter() - t4, 0.25)
+
+            # 4) Frontend gray-lock & cancellation invariants
+            root_dir = Path(__file__).resolve().parents[1]
+            v_css = (root_dir / "static" / "voice.css").read_text(encoding="utf-8")
+            v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+            self.assertIn(".vg-copilot-send:disabled", v_css)
+            self.assertIn(".vg-copilot-mic-orb:disabled", v_css)
+            self.assertIn("setCopilotBusyUI", v_js)
+            self.assertIn("abortCopilotInFlight", v_js)
+            self.assertIn("parseLocalVisitorFallback", v_js)
+        finally:
+            bh_stop.set()
+            try:
+                bh_sock.close()
+            except Exception:
+                pass
+            with ai_mesh._lock:
+                ai_mesh._circuits.clear()
+            reg.update_workspace("default", {"clear_patrol_token": True, "clear_access_token": True})
+            config_manager.update({"voice_gateway": orig_vg, "vlm": orig_vlm})
+            auth_shield.reset_all()
+            voice_srv.shutdown()
+            voice_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

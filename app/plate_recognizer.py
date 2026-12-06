@@ -1176,6 +1176,29 @@ def classify_voice_intent_hub(
     if not q:
         return {"ok": False, "error": "请输入或说出内容"}
 
+    # Fast-path 0: Mic-check / Greeting (`"hello hello"`, `"喂喂"`, `"你好"`, `"在吗"`) -> <0.5ms, 0 LLM calls!
+    q_compact = re.sub(r"[，。！？,.!?、~\-_\s]+", "", q).lower()
+    if re.fullmatch(r"(?:hello|hi|hey|ok|test|testing|哈喽|嗨|喂|你好|您好|在吗|在不在|听到吗|能听到吗|测试)+", q_compact):
+        return {
+            "ok": True,
+            "intent": "greeting_check",
+            "engine": "fast_greeting",
+            "raw_speech": q,
+            "reply_text": "我在呢！您可以直接说「回几号楼停哪」、「附近哪里有加油站」，或报车牌号生成访客通行码。",
+            "unit_id": current_unit_id or (units[0]["unit_id"] if units else "1-1"),
+            "pass_kind": "short_visit",
+            "duration_key": "today",
+            "plate": "",
+            "energy_type": "oil_7",
+            "province_missing": False,
+            "partial_slots": [],
+            "phonetic_hint": "",
+            "plate_uncertain": False,
+            "prov_candidates": ["鄂", "粤", "沪", "京", "浙", "苏"],
+            "letter_candidates": ["A", "B", "C", "D"],
+            "alt_plates": [],
+        }
+
     phonetic_res = decode_spoken_plate_phonetics(q, default_prov="鄂", known_plates=known_plates)
     base_inv = parse_spoken_visitor_invite(q, units)
 
@@ -1208,22 +1231,24 @@ def classify_voice_intent_hub(
     elif is_visitor_kw or (phonetic_res["found"] and not is_parking_kw):
         det_intent = "arrange_visitor"
 
-    # Optional AI Intent & Plate Disambiguation when ambiguous or phonetic plate is uncertain
+    # Optional AI Intent & Plate Disambiguation ONLY when genuinely ambiguous or homophone-uncertain:
+    # When an exact standard plate (`粤B34567`, `uncertain=False`) or clear keyword is already matched,
+    # skip the cloud LLM round-trip so the slot card pops up in <5ms even under high cloud latency!
     vlm_cfg = config_manager.get().get("vlm") or {}
     ai_intent = ""
     ai_plate = ""
     ai_unit = ""
     ai_kind = ""
     ai_dur = ""
-    need_ai_refine = allow_llm and (
-        post_fn is not None
-        or phonetic_res["found"]
-        or (not is_parking_kw and not is_courier_kw and not is_today_kw)
-    )
+    has_uncertain_plate = bool(phonetic_res["found"] and phonetic_res.get("uncertain") and not phonetic_res.get("province_missing"))
+    is_ambiguous_sentence = not (is_parking_kw or is_courier_kw or is_today_kw or is_visitor_kw or phonetic_res["found"])
+    need_ai_refine = allow_llm and (post_fn is not None or has_uncertain_plate or is_ambiguous_sentence)
     if need_ai_refine and (str(vlm_cfg.get("mode") or "hybrid") != "local_only" or post_fn is not None):
         nodes = ai_mesh.resolve_candidate_nodes(vlm_cfg, role="llm") or ai_mesh.resolve_candidate_nodes(vlm_cfg, role="vlm")
         if nodes and config_manager.has_finops_headroom("vlm", cost_cny=0.001, workspace_id=ws_id)[0]:
             node = nodes[0]
+            nid = node.get("_mesh_id") or "primary"
+            cooldown_s = float(vlm_cfg.get("cooldown_seconds") or 60.0)
             url, api_style, pri_h, fb_h = VisionPipeline.resolve_vlm_request_target(node)
             unit_ids_sample = ", ".join(str(u.get("unit_id") or "") for u in (units or [])[:20])
             sys_p = (
@@ -1240,6 +1265,7 @@ def classify_voice_intent_hub(
                 '仅输出一行JSON：{"intent":"arrange_visitor","plate":"鄂A3Q7X9","unit_id":"","pass_kind":"short_visit","duration_key":"today"}'
             )
             http_post = post_fn or requests.post
+            t_llm0 = time.perf_counter()
             try:
                 if api_style == "responses":
                     pl_body: Dict[str, Any] = {
@@ -1257,12 +1283,13 @@ def classify_voice_intent_hub(
                         "max_tokens": 120,
                         "messages": [{"role": "system", "content": sys_p}, {"role": "user", "content": q}],
                     }
-                resp = http_post(url, headers=pri_h or fb_h, json=pl_body, timeout=(1.4, 3.0))
+                resp = http_post(url, headers=pri_h or fb_h, json=pl_body, timeout=(1.2, 2.2))
                 if resp.status_code == 400 and api_style != "responses":
                     pl_body.pop("temperature", None)
                     pl_body["max_completion_tokens"] = pl_body.pop("max_tokens", 120)
-                    resp = http_post(url, headers=pri_h or fb_h, json=pl_body, timeout=(1.4, 3.0))
+                    resp = http_post(url, headers=pri_h or fb_h, json=pl_body, timeout=(1.2, 2.2))
                 if 200 <= resp.status_code < 300:
+                    ai_mesh.mark_node_success(nid, (time.perf_counter() - t_llm0) * 1000.0)
                     txt_ai = VisionPipeline._extract_responses_api_text(resp.json())
                     mj = re.search(r"\{.*\}", txt_ai, re.DOTALL)
                     if mj:
@@ -1276,8 +1303,11 @@ def classify_voice_intent_hub(
                         ai_unit = str(obj.get("unit_id") or "").strip()
                         ai_kind = str(obj.get("pass_kind") or "").strip()
                         ai_dur = str(obj.get("duration_key") or "").strip()
-            except Exception:
-                pass
+                elif resp.status_code in (429, 500, 502, 503, 504) and post_fn is None:
+                    ai_mesh.mark_node_failure(nid, f"HTTP {resp.status_code}", cooldown_sec=cooldown_s)
+            except Exception as exc:
+                if post_fn is None:
+                    ai_mesh.mark_node_failure(nid, str(exc), cooldown_sec=cooldown_s)
 
     final_intent = ai_intent or det_intent
     prov_missing = bool(phonetic_res.get("province_missing"))

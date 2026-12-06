@@ -2797,9 +2797,21 @@
   }
 
   function openCrossPlatformMerchantNav(ad) {
-    const destName = String(ad.nav_name || ad.advertiser_name || ad.title || "").trim();
-    const encName = encodeURIComponent(destName || "周边商户");
-    const hasCoords = typeof ad.nav_lat === "number" && typeof ad.nav_lon === "number";
+    const rawDest = String(ad.nav_name || ad.advertiser_name || ad.title || "").trim() || "周边商户";
+    const rawCity = String(
+      (state.overview && (state.overview.arrival_city || (state.overview.workspace && state.overview.workspace.arrival_city))) || ""
+    )
+      .trim()
+      .replace(/市$/, "");
+    const qualifiedDest =
+      rawCity && rawCity !== "全国" && !rawDest.includes(rawCity) ? `${rawCity}${rawDest}` : rawDest;
+    const encName = encodeURIComponent(qualifiedDest);
+    const hasCoords =
+      typeof ad.nav_lat === "number" &&
+      typeof ad.nav_lon === "number" &&
+      Number.isFinite(ad.nav_lat) &&
+      Number.isFinite(ad.nav_lon) &&
+      (Math.abs(ad.nav_lat) > 0.1 || Math.abs(ad.nav_lon) > 0.1);
     const ua = navigator.userAgent || "";
     const isWeChat = /MicroMessenger/i.test(ua);
     const isIOS = /iPhone|iPad|iPod/i.test(ua);
@@ -2809,9 +2821,10 @@
       postMobileAdEvent(ad.campaign_id, "navigate");
     }
 
+    const amapCityParam = rawCity && rawCity !== "全国" ? `&city=${encodeURIComponent(rawCity)}` : "";
     const amapWeb = hasCoords
       ? `https://uri.amap.com/marker?position=${ad.nav_lon},${ad.nav_lat}&name=${encName}&coordinate=gaode&src=community_parking&callnative=1`
-      : `https://uri.amap.com/search?keyword=${encName}&view=map&src=community_parking&callnative=1`;
+      : `https://uri.amap.com/search?keyword=${encName}${amapCityParam}&view=map&src=community_parking&callnative=1`;
 
     if (isWeChat || isAndroid) {
       window.location.href = amapWeb;

@@ -2835,7 +2835,7 @@
             </div>
           </div>
 
-          <div class="field-grid-3" style="margin-top:8px;">
+          <div class="field-grid-2" style="margin-top:8px;align-items:end;">
             <div class="field">
               <label for="wsAccessTokenInput">
                 业主/员工查看与播报口令 <span id="wsViewerTokPill" class="saved-key-pill"></span>
@@ -2848,13 +2848,23 @@
               </label>
               <input type="text" id="wsAdminTokenInput" style="-webkit-text-security:disc;" placeholder="可选独立后台管理口令" autocomplete="off" spellcheck="false" />
             </div>
+          </div>
+
+          <div class="field-grid-3" style="margin-top:8px;align-items:end;">
             <div class="field">
-              <label for="wsArrivalPlaceInput">到达自动播报大门地标（选填）</label>
-              <input type="text" id="wsArrivalPlaceInput" placeholder="如：阳光花园东门 / 万科中心南门" />
+              <label for="wsArrivalCityInput">所属城市（防同名跨城）</label>
+              <input type="text" id="wsArrivalCityInput" placeholder="如：武汉 / 深圳 / 重庆" />
             </div>
             <div class="field">
-              <label for="wsArrivalCoordsInput">大门经纬度（供 Web 车载近门250m自动播报，选填）</label>
-              <input type="text" id="wsArrivalCoordsInput" placeholder="格式：纬度, 经度（如 30.5812, 114.3055）" />
+              <label for="wsArrivalPlaceInput">大门地标（导航与近门播报）</label>
+              <input type="text" id="wsArrivalPlaceInput" placeholder="如：武汉万科锦程东门 / 阳光花园南门" />
+            </div>
+            <div class="field">
+              <label for="wsArrivalCoordsInput" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                <span style="white-space:nowrap;">大门经纬度（选填）</span>
+                <button type="button" id="btnResolveWsCoords" class="btn-apple btn-apple-xs btn-apple-tinted" style="padding:2px 8px;min-height:22px;white-space:nowrap;flex-shrink:0;">📍 解析坐标</button>
+              </label>
+              <input type="text" id="wsArrivalCoordsInput" placeholder="格式：纬度, 经度（如 30.4960, 114.4064）" />
             </div>
           </div>
 

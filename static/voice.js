@@ -85,10 +85,24 @@
     return [];
   }
 
+  function isValidGeoCoord(lat, lon) {
+    return (
+      typeof lat === "number" &&
+      typeof lon === "number" &&
+      Number.isFinite(lat) &&
+      Number.isFinite(lon) &&
+      (Math.abs(lat) > 0.1 || Math.abs(lon) > 0.1) &&
+      lat >= -90 &&
+      lat <= 90 &&
+      lon >= -180 &&
+      lon <= 180
+    );
+  }
+
   function loadSavedArrivalCoords() {
     try {
       const raw = JSON.parse(localStorage.getItem(LS_SC_ARRIVAL_COORDS) || "null");
-      if (raw && typeof raw.lat === "number" && typeof raw.lon === "number") {
+      if (raw && isValidGeoCoord(raw.lat, raw.lon)) {
         return raw;
       }
     } catch (_e) {}
@@ -128,6 +142,7 @@
     shortcutAction: localStorage.getItem(LS_SC_ACTION) || "brief",
     popupMode: loadSavedPopupMode(),
     arrivalEnabled: localStorage.getItem(LS_SC_ARRIVAL_ON) === "1",
+    arrivalCity: "",
     arrivalPlace: localStorage.getItem(LS_SC_ARRIVAL_PLACE) || "",
     arrivalCoords: loadSavedArrivalCoords(),
     arrivalRadius: localStorage.getItem(LS_SC_ARRIVAL_RADIUS) || "200",
@@ -1965,10 +1980,14 @@
     }
     el("vgAuthBar").classList.add("hidden");
 
+    const srvCity = String(data.arrival_city || data.workspace?.arrival_city || gw.arrival_city || "").trim();
+    if (srvCity) {
+      state.arrivalCity = srvCity;
+    }
     if (!state.arrivalPlace && (data.arrival_place || gw.arrival_place)) {
       state.arrivalPlace = data.arrival_place || gw.arrival_place || "";
     }
-    if (typeof data.arrival_lat === "number" && typeof data.arrival_lon === "number") {
+    if (isValidGeoCoord(data.arrival_lat, data.arrival_lon)) {
       state.arrivalCoords = { lat: data.arrival_lat, lon: data.arrival_lon, source: "workspace" };
     }
     state.arrivalRadiusM = Number(data.arrival_radius_m || gw.arrival_radius_m || 250);
@@ -2809,7 +2828,7 @@
         state.arrivalPlace = chosenText;
         if (el("vgArrivalPlaceInput")) el("vgArrivalPlaceInput").value = chosenText;
         localStorage.setItem(LS_SC_ARRIVAL_PLACE, state.arrivalPlace);
-        if (typeof p.lat === "number" && typeof p.lon === "number") {
+        if (isValidGeoCoord(p.lat, p.lon)) {
           state.arrivalCoords = { lat: p.lat, lon: p.lon, source: p.source || "" };
           localStorage.setItem(LS_SC_ARRIVAL_COORDS, JSON.stringify(state.arrivalCoords));
         } else {
@@ -2966,9 +2985,22 @@
     return { lat: lat + dLat, lon: lon + dLon };
   }
 
-  function launchExternalMapUrl(destName, coordsObj, appChoice) {
+  function launchExternalMapUrl(destName, coordsObj, appChoice, cityHint) {
     const cleanName = String(destName || "停车场").trim() || "停车场";
-    const encQ = encodeURIComponent(cleanName);
+    const rawCity = String(
+      cityHint ||
+        state.arrivalCity ||
+        state.mapOverview?.arrival_city ||
+        state.mapOverview?.workspace?.arrival_city ||
+        ""
+    )
+      .trim()
+      .replace(/市$/, "");
+    const regionVal = rawCity && rawCity !== "全国" ? rawCity : "全国";
+    const qualifiedName =
+      rawCity && rawCity !== "全国" && !cleanName.includes(rawCity) ? `${rawCity}${cleanName}` : cleanName;
+    const encQ = encodeURIComponent(qualifiedName);
+    const encRegion = encodeURIComponent(regionVal);
     const ua = navigator.userAgent || "";
     const isWeChat = isWeChatBrowser();
     const isIOS = /iphone|ipad|ipod/i.test(ua);
@@ -2978,7 +3010,7 @@
     const app = appChoice || state.mapApp || "amap";
 
     let gcj = null;
-    if (coordsObj && typeof coordsObj.lat === "number" && typeof coordsObj.lon === "number") {
+    if (coordsObj && isValidGeoCoord(coordsObj.lat, coordsObj.lon)) {
       gcj =
         coordsObj.source === "osm_map"
           ? wgs84ToGcj02(coordsObj.lat, coordsObj.lon)
@@ -3011,7 +3043,7 @@
     if (app === "baidu") {
       const baiduWeb = gcj
         ? `https://api.map.baidu.com/marker?location=${gcj.lat},${gcj.lon}&title=${encQ}&content=${encQ}&coord_type=gcj02&output=html&src=webapp.community.parking`
-        : `https://api.map.baidu.com/geocoder?address=${encQ}&output=html&src=webapp.community.parking`;
+        : `https://api.map.baidu.com/place/search?query=${encQ}&region=${encRegion}&output=html&src=webapp.community.parking`;
       openUrlReliably(baiduWeb);
       return;
     }
@@ -3019,15 +3051,16 @@
     if (app === "tencent") {
       const qqWeb = gcj
         ? `https://apis.map.qq.com/uri/v1/marker?marker=coord:${gcj.lat},${gcj.lon};title:${encQ}&referer=CommunityParking`
-        : `https://apis.map.qq.com/uri/v1/search?keyword=${encQ}&referer=CommunityParking`;
+        : `https://apis.map.qq.com/uri/v1/search?keyword=${encQ}&region=${encRegion}&referer=CommunityParking`;
       openUrlReliably(qqWeb);
       return;
     }
 
     // Default: Amap (`amap`) — official Universal Link + H5 Web Map (`callnative=1` auto-wakes Amap App!)
+    const amapCityParam = rawCity && rawCity !== "全国" ? `&city=${encodeURIComponent(rawCity)}` : "";
     const amapWeb = gcj
       ? `https://uri.amap.com/marker?position=${gcj.lon},${gcj.lat}&name=${encQ}&coordinate=gaode&src=CommunityParking&callnative=1`
-      : `https://uri.amap.com/search?keyword=${encQ}&view=map&src=CommunityParking&callnative=1`;
+      : `https://uri.amap.com/search?keyword=${encQ}${amapCityParam}&view=map&src=CommunityParking&callnative=1`;
     openUrlReliably(amapWeb);
   }
 
@@ -3045,11 +3078,13 @@
     const q = (state.arrivalPlace || manualInpVal || siteWithGate || "停车场").trim();
 
     let effCoords =
-      state.arrivalCoords && typeof state.arrivalCoords.lat === "number" ? state.arrivalCoords : null;
-    if (!effCoords && nearGate && typeof nearGate.lat === "number" && typeof nearGate.lon === "number") {
+      state.arrivalCoords && isValidGeoCoord(state.arrivalCoords.lat, state.arrivalCoords.lon)
+        ? state.arrivalCoords
+        : null;
+    if (!effCoords && nearGate && isValidGeoCoord(nearGate.lat, nearGate.lon)) {
       effCoords = { lat: nearGate.lat, lon: nearGate.lon, source: "gate_gps" };
     }
-    launchExternalMapUrl(q, effCoords, state.mapApp || "amap");
+    launchExternalMapUrl(q, effCoords, state.mapApp || "amap", state.arrivalCity);
   }
 
   // Universal Clipboard Copy — works on BOTH HTTPS and LAN HTTP (`http://192.168.x.x`) across Android & iOS!
@@ -6154,7 +6189,11 @@
           );
         } catch (_) {}
       }
-      if (d.arrival_place && !state.arrivalPlace) state.arrivalPlace = d.arrival_place;
+      if (d.arrival_city) state.arrivalCity = String(d.arrival_city).trim();
+      if (d.arrival_place) state.arrivalPlace = d.arrival_place;
+      if (isValidGeoCoord(d.arrival_lat, d.arrival_lon)) {
+        state.arrivalCoords = { lat: d.arrival_lat, lon: d.arrival_lon, source: "invite" };
+      }
       const p = d.pass;
       activeGuestPass = p;
       state.unitId = p.unit_id;

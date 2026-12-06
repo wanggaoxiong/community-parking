@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import hmac
 import json
+import math
 import re
 import secrets
 import shutil
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -15,6 +17,402 @@ from app.database import Database
 
 WORKSPACES_DIR = DATA_DIR / "workspaces"
 REGISTRY_FILE = WORKSPACES_DIR / "registry.json"
+
+KNOWN_CHINA_CITIES: Tuple[str, ...] = (
+    "乌鲁木齐",
+    "呼和浩特",
+    "石家庄",
+    "哈尔滨",
+    "秦皇岛",
+    "连云港",
+    "景德镇",
+    "马鞍山",
+    "驻马店",
+    "三门峡",
+    "张家口",
+    "葫芦岛",
+    "攀枝花",
+    "六盘水",
+    "北京",
+    "上海",
+    "天津",
+    "重庆",
+    "武汉",
+    "深圳",
+    "广州",
+    "成都",
+    "杭州",
+    "南京",
+    "苏州",
+    "西安",
+    "长沙",
+    "郑州",
+    "东莞",
+    "佛山",
+    "宁波",
+    "青岛",
+    "合肥",
+    "无锡",
+    "福州",
+    "厦门",
+    "济南",
+    "大连",
+    "沈阳",
+    "昆明",
+    "南昌",
+    "南宁",
+    "贵阳",
+    "太原",
+    "长春",
+    "海口",
+    "三亚",
+    "兰州",
+    "银川",
+    "西宁",
+    "拉萨",
+    "珠海",
+    "中山",
+    "惠州",
+    "嘉兴",
+    "绍兴",
+    "温州",
+    "金华",
+    "常州",
+    "南通",
+    "徐州",
+    "扬州",
+    "泉州",
+    "烟台",
+    "潍坊",
+    "临沂",
+    "洛阳",
+    "宜昌",
+    "襄阳",
+    "黄石",
+    "十堰",
+    "荆州",
+    "荆门",
+    "鄂州",
+    "孝感",
+    "黄冈",
+    "咸宁",
+    "随州",
+    "恩施",
+    "仙桃",
+    "潜江",
+    "天门",
+    "株洲",
+    "湘潭",
+    "岳阳",
+    "衡阳",
+    "赣州",
+    "九江",
+    "桂林",
+    "柳州",
+    "保定",
+    "唐山",
+    "芜湖",
+)
+
+DISTRICT_TO_CITY_HINTS: Tuple[Tuple[str, str], ...] = (
+    ("光谷", "武汉"),
+    ("洪山", "武汉"),
+    ("武昌", "武汉"),
+    ("汉口", "武汉"),
+    ("汉阳", "武汉"),
+    ("江汉", "武汉"),
+    ("江岸", "武汉"),
+    ("东湖高新", "武汉"),
+    ("东西湖", "武汉"),
+    ("江夏", "武汉"),
+    ("硚口", "武汉"),
+    ("青山", "武汉"),
+    ("蔡甸", "武汉"),
+    ("黄陂", "武汉"),
+    ("新洲", "武汉"),
+    ("南山区", "深圳"),
+    ("福田区", "深圳"),
+    ("罗湖区", "深圳"),
+    ("宝安区", "深圳"),
+    ("龙岗区", "深圳"),
+    ("龙华区", "深圳"),
+    ("前海", "深圳"),
+    ("渝中", "重庆"),
+    ("江北区", "重庆"),
+    ("渝北", "重庆"),
+    ("沙坪坝", "重庆"),
+    ("九龙坡", "重庆"),
+    ("南岸区", "重庆"),
+    ("解放碑", "重庆"),
+    ("观音桥", "重庆"),
+    ("浦东", "上海"),
+    ("徐汇", "上海"),
+    ("静安", "上海"),
+    ("黄浦", "上海"),
+    ("闵行", "上海"),
+    ("陆家嘴", "上海"),
+    ("天河区", "广州"),
+    ("越秀区", "广州"),
+    ("海珠区", "广州"),
+    ("番禺区", "广州"),
+    ("珠江新城", "广州"),
+    ("海淀", "北京"),
+    ("朝阳区", "北京"),
+    ("东城区", "北京"),
+    ("西城区", "北京"),
+    ("丰台区", "北京"),
+    ("西湖区", "杭州"),
+    ("余杭", "杭州"),
+    ("滨江区", "杭州"),
+    ("萧山", "杭州"),
+    ("武侯", "成都"),
+    ("锦江区", "成都"),
+    ("天府新区", "成都"),
+)
+
+CITY_CENTERS_LATLON: Tuple[Tuple[str, float, float], ...] = (
+    ("武汉", 30.5928, 114.3055),
+    ("深圳", 22.5431, 114.0579),
+    ("广州", 23.1291, 113.2644),
+    ("重庆", 29.5630, 106.5516),
+    ("上海", 31.2304, 121.4737),
+    ("北京", 39.9042, 116.4074),
+    ("天津", 39.3434, 117.3616),
+    ("成都", 30.5728, 104.0668),
+    ("杭州", 30.2741, 120.1551),
+    ("南京", 32.0603, 118.7969),
+    ("苏州", 31.2989, 120.5853),
+    ("西安", 34.3416, 108.9398),
+    ("长沙", 28.2282, 112.9388),
+    ("郑州", 34.7466, 113.6253),
+    ("东莞", 23.0207, 113.7518),
+    ("佛山", 23.0215, 113.1214),
+    ("宁波", 29.8683, 121.5440),
+    ("青岛", 36.0671, 120.3826),
+    ("合肥", 31.8206, 117.2272),
+    ("无锡", 31.4912, 120.3119),
+    ("福州", 26.0745, 119.2965),
+    ("厦门", 24.4798, 118.0894),
+    ("济南", 36.6512, 117.1201),
+    ("大连", 38.9140, 121.6147),
+    ("沈阳", 41.8057, 123.4315),
+    ("昆明", 24.8801, 102.8329),
+    ("南昌", 28.6820, 115.8579),
+    ("南宁", 22.8170, 108.3665),
+    ("贵阳", 26.6470, 106.6302),
+    ("宜昌", 30.6920, 111.2865),
+    ("襄阳", 32.0090, 112.1224),
+    ("珠海", 22.2710, 113.5767),
+    ("惠州", 23.1115, 114.4162),
+    ("中山", 22.5176, 113.3928),
+)
+
+PLATE_PREFIX_TO_CITY: Dict[str, str] = {
+    "鄂A": "武汉",
+    "鄂W": "武汉",
+    "鄂B": "黄石",
+    "鄂C": "十堰",
+    "鄂D": "荆州",
+    "鄂E": "宜昌",
+    "鄂F": "襄阳",
+    "鄂G": "鄂州",
+    "鄂H": "荆门",
+    "鄂J": "黄冈",
+    "鄂K": "孝感",
+    "鄂L": "咸宁",
+    "鄂M": "仙桃",
+    "鄂N": "潜江",
+    "鄂Q": "恩施",
+    "鄂R": "天门",
+    "鄂S": "随州",
+    "粤A": "广州",
+    "粤B": "深圳",
+    "粤C": "珠海",
+    "粤E": "佛山",
+    "粤L": "惠州",
+    "粤S": "东莞",
+    "粤T": "中山",
+    "浙A": "杭州",
+    "浙B": "宁波",
+    "浙C": "温州",
+    "浙D": "绍兴",
+    "浙F": "嘉兴",
+    "浙G": "金华",
+    "苏A": "南京",
+    "苏B": "无锡",
+    "苏C": "徐州",
+    "苏D": "常州",
+    "苏E": "苏州",
+    "苏U": "苏州",
+    "苏F": "南通",
+    "苏K": "扬州",
+    "川A": "成都",
+    "川G": "成都",
+    "陕A": "西安",
+    "湘A": "长沙",
+    "湘B": "株洲",
+    "湘C": "湘潭",
+    "湘D": "衡阳",
+    "湘F": "岳阳",
+    "豫A": "郑州",
+    "豫C": "洛阳",
+    "鲁A": "济南",
+    "鲁B": "青岛",
+    "鲁U": "青岛",
+    "鲁F": "烟台",
+    "鲁G": "潍坊",
+    "鲁Q": "临沂",
+    "皖A": "合肥",
+    "皖B": "芜湖",
+    "闽A": "福州",
+    "闽C": "泉州",
+    "闽D": "厦门",
+    "赣A": "南昌",
+    "赣B": "赣州",
+    "赣G": "九江",
+    "辽A": "沈阳",
+    "辽B": "大连",
+    "吉A": "长春",
+    "黑A": "哈尔滨",
+    "云A": "昆明",
+    "贵A": "贵阳",
+    "桂A": "南宁",
+    "桂B": "柳州",
+    "桂C": "桂林",
+    "琼A": "海口",
+    "琼B": "三亚",
+    "冀A": "石家庄",
+    "冀B": "唐山",
+    "冀F": "保定",
+    "晋A": "太原",
+    "甘A": "兰州",
+    "新A": "乌鲁木齐",
+    "宁A": "银川",
+    "青A": "西宁",
+    "蒙A": "呼和浩特",
+    "藏A": "拉萨",
+}
+
+MUNICIPALITY_PLATE_TO_CITY: Dict[str, str] = {
+    "京": "北京",
+    "沪": "上海",
+    "津": "天津",
+    "渝": "重庆",
+}
+
+
+def normalize_city_name(raw_city: Any) -> str:
+    s = re.sub(r"\s+", "", str(raw_city or "")).strip()
+    if not s or s == "全国":
+        return ""
+    if len(s) >= 3 and s.endswith("市"):
+        s = s[:-1]
+    return s
+
+
+def extract_city_from_text(text: Any) -> str:
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    for c in KNOWN_CHINA_CITIES:
+        if c in s:
+            return c
+    for kw, c in DISTRICT_TO_CITY_HINTS:
+        if kw in s:
+            return c
+    return ""
+
+
+def is_valid_geo_coord(lat: Any, lon: Any) -> bool:
+    try:
+        lat_f = float(lat)
+        lon_f = float(lon)
+    except (TypeError, ValueError):
+        return False
+    if not (math.isfinite(lat_f) and math.isfinite(lon_f)):
+        return False
+    if abs(lat_f) < 0.1 and abs(lon_f) < 0.1:
+        return False
+    return -90.0 <= lat_f <= 90.0 and -180.0 <= lon_f <= 180.0
+
+
+def infer_city_from_coords(lat: Any, lon: Any, max_km: float = 95.0) -> str:
+    if not is_valid_geo_coord(lat, lon):
+        return ""
+    lat_f = float(lat)
+    lon_f = float(lon)
+    best_city = ""
+    best_km = max_km
+    for c_name, c_lat, c_lon in CITY_CENTERS_LATLON:
+        d_lat = math.radians(c_lat - lat_f)
+        d_lon = math.radians(c_lon - lon_f)
+        a = (
+            math.sin(d_lat / 2.0) ** 2
+            + math.cos(math.radians(lat_f)) * math.cos(math.radians(c_lat)) * math.sin(d_lon / 2.0) ** 2
+        )
+        km = 6371.0 * 2.0 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+        if km < best_km:
+            best_km = km
+            best_city = c_name
+    return best_city
+
+
+def infer_city_from_plate_prefix(plate_text: Any) -> str:
+    s = re.sub(r"[\s·•.\-_*]+", "", str(plate_text or "")).upper()
+    if not s:
+        return ""
+    if s[0] in MUNICIPALITY_PLATE_TO_CITY:
+        return MUNICIPALITY_PLATE_TO_CITY[s[0]]
+    if len(s) >= 2:
+        return PLATE_PREFIX_TO_CITY.get(s[:2], "")
+    return ""
+
+
+def resolve_workspace_city(prof: Dict[str, Any], db: Any = None, workspace_id: str = "default") -> str:
+    explicit_c = normalize_city_name(prof.get("arrival_city"))
+    if explicit_c:
+        return explicit_c
+
+    for txt_field in ("arrival_place", "name", "short_name"):
+        found_txt = extract_city_from_text(prof.get(txt_field))
+        if found_txt:
+            return found_txt
+
+    found_coord = infer_city_from_coords(prof.get("arrival_lat"), prof.get("arrival_lon"))
+    if found_coord:
+        return found_coord
+
+    if db is not None:
+        try:
+            smap = db.get_site_map(include_backdrop=False)
+            for g in (smap.get("gates") or []):
+                g_city = infer_city_from_coords(g.get("lat"), g.get("lon"))
+                if g_city:
+                    return g_city
+        except Exception:
+            pass
+        try:
+            conn = getattr(db, "_conn", None)
+            lock = getattr(db, "_lock", None)
+            if conn is not None and lock is not None:
+                with lock:
+                    rows = conn.execute(
+                        "SELECT plate_masked FROM owner_roster WHERE workspace_id = ? AND plate_masked != '' LIMIT 200",
+                        (str(workspace_id or "default"),),
+                    ).fetchall()
+                counts: Counter[str] = Counter()
+                for r in rows:
+                    pm = r[0] if not isinstance(r, dict) else r.get("plate_masked")
+                    rc = infer_city_from_plate_prefix(pm)
+                    if rc:
+                        counts[rc] += 1
+                if counts:
+                    return counts.most_common(1)[0][0]
+        except Exception:
+            pass
+
+    cfg_city = normalize_city_name(config_manager.get().get("voice_gateway", {}).get("arrival_city"))
+    return cfg_city or "武汉"
 
 SCENE_PRESETS: Dict[str, Dict[str, Any]] = {
     "community": {
@@ -377,6 +775,7 @@ class WorkspaceRegistry:
             "greeting_template": SCENE_PRESETS["community"]["greeting_template"],
             "full_template": SCENE_PRESETS["community"]["full_template"],
             "preferred_voice_lang": "",
+            "arrival_city": normalize_city_name(vg.get("arrival_city")),
             "arrival_place": str(vg.get("arrival_place") or ""),
             "arrival_radius_m": int(vg.get("arrival_radius_m") or 200),
             "access_token": str(vg.get("access_token") or ""),
@@ -443,6 +842,9 @@ class WorkspaceRegistry:
             if ws_id == "default" and not raw_tok:
                 raw_tok = str(config_manager.get().get("voice_gateway", {}).get("access_token") or "").strip()
             raw_adm = str(prof.get("admin_token") or "").strip()
+            ws_ctx = self._contexts.get(prof["workspace_id"])
+            ws_db = getattr(ws_ctx, "db", None) if ws_ctx is not None else None
+            has_valid_coords = is_valid_geo_coord(prof.get("arrival_lat"), prof.get("arrival_lon"))
             out: Dict[str, Any] = {
                 "workspace_id": prof["workspace_id"],
                 "name": prof.get("name") or "邻里公益寻位",
@@ -453,10 +855,12 @@ class WorkspaceRegistry:
                 "role_title": prof.get("role_title") or preset["role_title"],
                 "preferred_voice_lang": prof.get("preferred_voice_lang") or "",
                 "brand_logo_preset": prof.get("brand_logo_preset") or "",
+                "arrival_city": resolve_workspace_city(prof, db=ws_db, workspace_id=prof["workspace_id"]),
+                "arrival_city_configured": normalize_city_name(prof.get("arrival_city")),
                 "arrival_place": prof.get("arrival_place") or "",
                 "arrival_radius_m": int(prof.get("arrival_radius_m") or 250),
-                "arrival_lat": float(prof["arrival_lat"]) if prof.get("arrival_lat") is not None else None,
-                "arrival_lon": float(prof["arrival_lon"]) if prof.get("arrival_lon") is not None else None,
+                "arrival_lat": float(prof["arrival_lat"]) if has_valid_coords else None,
+                "arrival_lon": float(prof["arrival_lon"]) if has_valid_coords else None,
                 "default_unit_id": prof.get("default_unit_id") or "",
                 "has_access_token": bool(raw_tok),
                 "access_token_masked": self._mask_secret(raw_tok),
@@ -481,6 +885,8 @@ class WorkspaceRegistry:
                     prof["name"] = cfg["community_name"]
                 if "access_token" in vg:
                     prof["access_token"] = str(vg.get("access_token") or "")
+                if vg.get("arrival_city") and not prof.get("arrival_city"):
+                    prof["arrival_city"] = normalize_city_name(vg["arrival_city"])
                 if vg.get("arrival_place") and not prof.get("arrival_place"):
                     prof["arrival_place"] = vg["arrival_place"]
                 if vg.get("default_unit_id") and not prof.get("default_unit_id"):
@@ -625,8 +1031,17 @@ class WorkspaceRegistry:
                 "greeting_template": greeting_tpl,
                 "full_template": full_tpl,
                 "preferred_voice_lang": str(payload.get("preferred_voice_lang") or "").strip(),
+                "arrival_city": normalize_city_name(payload.get("arrival_city")),
                 "arrival_place": str(payload.get("arrival_place") or "").strip(),
                 "arrival_radius_m": int(payload.get("arrival_radius_m") or 200),
+                **(
+                    {
+                        "arrival_lat": float(payload["arrival_lat"]),
+                        "arrival_lon": float(payload["arrival_lon"]),
+                    }
+                    if is_valid_geo_coord(payload.get("arrival_lat"), payload.get("arrival_lon"))
+                    else {}
+                ),
                 "access_token": str(payload.get("access_token") or "").strip(),
                 "admin_token": str(payload.get("admin_token") or "").strip(),
                 "default_unit_id": def_uid,
@@ -701,14 +1116,23 @@ class WorkspaceRegistry:
             ):
                 if field in patch and patch[field] is not None:
                     prof[field] = str(patch[field]).strip()
+            if "arrival_city" in patch and patch["arrival_city"] is not None:
+                prof["arrival_city"] = normalize_city_name(patch["arrival_city"])
             if "arrival_radius_m" in patch and patch["arrival_radius_m"] is not None:
                 prof["arrival_radius_m"] = max(50, min(2000, int(patch["arrival_radius_m"])))
-            for coord_k in ("arrival_lat", "arrival_lon"):
-                if coord_k in patch:
-                    if patch[coord_k] is None or str(patch[coord_k]).strip() == "":
-                        prof.pop(coord_k, None)
-                    else:
-                        prof[coord_k] = float(patch[coord_k])
+            if "arrival_lat" in patch or "arrival_lon" in patch:
+                cand_lat = patch.get("arrival_lat", prof.get("arrival_lat"))
+                cand_lon = patch.get("arrival_lon", prof.get("arrival_lon"))
+                if (
+                    patch.get("arrival_lat") in (None, "")
+                    or patch.get("arrival_lon") in (None, "")
+                    or not is_valid_geo_coord(cand_lat, cand_lon)
+                ):
+                    prof.pop("arrival_lat", None)
+                    prof.pop("arrival_lon", None)
+                else:
+                    prof["arrival_lat"] = float(cand_lat)
+                    prof["arrival_lon"] = float(cand_lon)
 
             if patch.get("clear_access_token"):
                 prof["access_token"] = ""

@@ -267,6 +267,7 @@ def _build_mobile_overview_payload(
         "workspace_id": ctx.workspace_id,
         "workspace": ws_pub,
         "community_name": ctx.community_name(),
+        "arrival_city": ws_pub.get("arrival_city") or "武汉",
         "mobile_version": _compute_mobile_version(),
         "selected_unit_id": resolved_uid,
         "vehicle_type": vtype,
@@ -481,6 +482,7 @@ class ParkingAppContext:
             "scene_type": "community",
             "role_title": "业主",
             "access_token": str(vg.get("access_token") or ""),
+            "arrival_city": str(vg.get("arrival_city") or "武汉"),
             "arrival_place": str(vg.get("arrival_place") or ""),
             "arrival_radius_m": int(vg.get("arrival_radius_m") or 200),
             "default_unit_id": str(vg.get("default_unit_id") or "8-1"),
@@ -1101,6 +1103,28 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                         return
                     if adm_t_g:
                         auth_shield.record_outcome("8790_admin", ctx.workspace_id, cip_g, True)
+
+                if path in ("/api/places", "/api/voice/places"):
+                    from app.voice_gateway import search_local_map_places
+
+                    q_pl = (qs.get("q") or qs.get("query") or [""])[0]
+                    lat_pl_raw = (qs.get("lat") or [""])[0].strip()
+                    lon_pl_raw = (qs.get("lon") or [""])[0].strip()
+                    city_pl = (qs.get("city") or [""])[0].strip()
+                    if not city_pl:
+                        city_pl = str(ctx.get_public_workspace_profile(include_templates=False).get("arrival_city") or "")
+                    lat_pl_v: Optional[float] = None
+                    lon_pl_v: Optional[float] = None
+                    try:
+                        if lat_pl_raw and lon_pl_raw:
+                            lat_pl_v = float(lat_pl_raw)
+                            lon_pl_v = float(lon_pl_raw)
+                    except ValueError:
+                        lat_pl_v, lon_pl_v = None, None
+                    self._send_json(
+                        search_local_map_places(query=q_pl, lat=lat_pl_v, lon=lon_pl_v, city_hint=city_pl)
+                    )
+                    return
 
                 if path == "/api/spot-tags/catalog":
                     self._send_json({"ok": True, "catalog": SPOT_TAG_CATALOG})

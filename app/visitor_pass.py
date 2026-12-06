@@ -45,9 +45,12 @@ MAX_PLATE_IMAGE_BYTES = 4 * 1024 * 1024  # 4 MB RAM safety cap
 VISITOR_PASS_KINDS: Dict[str, Dict[str, Any]] = {
     "short_visit": {
         "kind": "short_visit",
-        "label": "访客通行",
+        "label": "亲友来访",
         "durations": [
-            {"key": "4h", "label": "4 小时临停", "hours": 4},
+            {"key": "4h", "label": "4 小时（聚餐/串门）", "hours": 4},
+            {"key": "8h", "label": "8 小时（半天做客）", "hours": 8},
+            {"key": "12h", "label": "12 小时（全天来访）", "hours": 12},
+            {"key": "2h", "label": "2 小时（短时接送）", "hours": 2},
             {"key": "today", "label": "今日有效 (至23:59)", "hours": 0},
         ],
         "require_plate_for_entry": False,
@@ -59,7 +62,8 @@ VISITOR_PASS_KINDS: Dict[str, Dict[str, Any]] = {
         "kind": "courier",
         "label": "外卖/快递",
         "durations": [
-            {"key": "45m", "label": "45 分钟寻楼", "minutes": 45},
+            {"key": "60m", "label": "60 分钟单次寻楼", "minutes": 60},
+            {"key": "45m", "label": "45 分钟外卖寻楼", "minutes": 45},
             {"key": "30m", "label": "30 分钟极速达", "minutes": 30},
         ],
         "require_plate_for_entry": False,
@@ -69,10 +73,11 @@ VISITOR_PASS_KINDS: Dict[str, Dict[str, Any]] = {
     },
     "overnight": {
         "kind": "overnight",
-        "label": "访客过夜",
+        "label": "过夜小住",
         "durations": [
-            {"key": "24h", "label": "24 小时过夜", "hours": 24},
-            {"key": "72h", "label": "3 天周末小住", "hours": 72},
+            {"key": "24h", "label": "24 小时（留宿1晚）", "hours": 24},
+            {"key": "48h", "label": "48 小时（2天小住）", "hours": 48},
+            {"key": "72h", "label": "72 小时（3天周末）", "hours": 72},
         ],
         "require_plate_for_entry": False,
         "pedestrian_only": False,
@@ -81,10 +86,12 @@ VISITOR_PASS_KINDS: Dict[str, Dict[str, Any]] = {
     },
     "service": {
         "kind": "service",
-        "label": "搬家/送货",
+        "label": "送货/家政",
         "durations": [
+            {"key": "2h", "label": "2 小时（送货/搬家即走）", "hours": 2},
+            {"key": "6h", "label": "6 小时（装修/安装/保洁）", "hours": 6},
+            {"key": "4h", "label": "4 小时临停服务", "hours": 4},
             {"key": "daytime", "label": "今日日间 (至18:30)", "hours": 10},
-            {"key": "4h", "label": "4 小时即装即走", "hours": 4},
         ],
         "require_plate_for_entry": False,
         "pedestrian_only": False,
@@ -426,14 +433,19 @@ def parse_spoken_visitor_invite(raw_speech: str, units: List[Dict[str, Any]]) ->
                     matched_unit_id = uid
                     break
 
-    # Infer scenario & duration
+    # Infer scenario & duration (all rolling from issuance moment; tomorrow/day-after auto-expand!)
     pass_kind = "short_visit"
-    duration_key = "today"
+    duration_key = "4h"
     note = ""
     if any(k in raw for k in ("外卖", "闪送", "跑腿", "快递", "送餐", "美团", "饿了么", "骑手")):
         pass_kind = "courier"
-        duration_key = "30m" if ("30分" in cal or "半小时" in raw or "15分" in cal) else "45m"
-        note = "外卖/闪送寻楼"
+        if "30分" in cal or "半小时" in raw or "15分" in cal:
+            duration_key = "30m"
+        elif "闪送" in raw or "45分" in cal:
+            duration_key = "45m"
+        else:
+            duration_key = "60m"
+        note = "外卖/快递寻楼"
         plate = ""
     elif any(k in raw for k in ("三个月", "90天", "一季度", "季度")):
         pass_kind, duration_key, note = "family_long", "90d", "家人季度常住"
@@ -443,16 +455,29 @@ def parse_spoken_visitor_invite(raw_speech: str, units: List[Dict[str, Any]]) ->
         pass_kind, duration_key, note = "family_long", "7d", "家人探亲"
     elif any(k in raw for k in ("装修", "搬家", "送货", "拉货", "维修", "安装", "保洁", "家政", "师傅")):
         pass_kind = "service"
-        duration_key = "4h" if ("4小时" in cal or "四小时" in raw or "半天" in raw) else "daytime"
-        note = "装修/搬家/服务"
-    elif any(k in raw for k in ("周末", "三天", "3天", "小住")):
+        if "6小时" in cal or "六小时" in raw or "半天" in raw or "一天" in raw:
+            duration_key = "6h"
+        elif "4小时" in cal or "四小时" in raw:
+            duration_key = "4h"
+        else:
+            duration_key = "2h"
+        note = "送货/家政临停"
+    elif any(k in raw for k in ("后天", "周末", "三天", "3天", "小住")):
         pass_kind, duration_key, note = "overnight", "72h", "亲友周末小住"
-    elif any(k in raw for k in ("过夜", "住一晚", "明早", "24小时")):
+    elif any(k in raw for k in ("明天", "明日", "明早", "明晚", "48小时", "两天", "2天")):
+        pass_kind, duration_key, note = "overnight", "48h", "次日来访/小住"
+    elif any(k in raw for k in ("过夜", "住一晚", "今晚住", "24小时")):
         pass_kind, duration_key, note = "overnight", "24h", "亲友过夜"
-    elif any(k in raw for k in ("4小时", "四小时", "吃个饭", "聚餐", "喝茶", "坐坐", "接人", "送人")):
+    elif "12小时" in cal or "十二小时" in raw or "全天" in raw:
+        pass_kind, duration_key, note = "short_visit", "12h", "亲友全天来访"
+    elif "8小时" in cal or "八小时" in raw or "半天" in raw:
+        pass_kind, duration_key, note = "short_visit", "8h", "亲友半天做客"
+    elif "2小时" in cal or "两小时" in raw or "二小时" in raw or "接人" in raw or "送人" in raw:
+        pass_kind, duration_key, note = "short_visit", "2h", "短时接送来访"
+    elif any(k in raw for k in ("4小时", "四小时", "吃个饭", "聚餐", "喝茶", "坐坐")):
         pass_kind = "short_visit"
-        duration_key = "4h" if ("4小时" in cal or "四小时" in raw) else "today"
-        note = "亲友聚餐探访" if "聚餐" in raw or "吃" in raw else "亲友短时来访"
+        duration_key = "4h"
+        note = "亲友聚餐探访" if ("聚餐" in raw or "吃" in raw) else "亲友短时来访"
 
     return {
         "ok": True,
@@ -1018,26 +1043,55 @@ def _strip_nested_parens(label: str) -> str:
     return cleaned or str(label or "").strip()
 
 
-def _format_rel_time_cn(target_ts: float, now_ts: float) -> Tuple[str, bool]:
+def _format_rel_time_cn(
+    target_ts: float,
+    now_ts: float,
+    created_ts: Optional[float] = None,
+) -> Tuple[str, bool]:
     diff_s = float(target_ts) - float(now_ts)
     dt_t = datetime.datetime.fromtimestamp(target_ts)
     dt_n = datetime.datetime.fromtimestamp(now_ts)
-    same_day = dt_t.date() == dt_n.date()
+    day_delta = (dt_t.date() - dt_n.date()).days
     hm = dt_t.strftime("%H:%M")
     if diff_s <= 0:
         mins_ago = max(1, int(round(abs(diff_s) / 60.0)))
         if mins_ago < 60:
             return f"刚到期 {mins_ago} 分钟（可顺延）", True
         return f"已于 {hm} 到期（可顺延）", True
-    hrs = diff_s / 3600.0
-    if hrs <= 3.0:
-        mins = max(5, int(round(diff_s / 60.0)))
-        rem = f"剩 {mins} 分钟" if mins < 60 else f"剩 {round(hrs, 1):g} 小时"
-        return f"今日 {hm} 到期（{rem}）", True
-    if same_day:
-        return f"今日 {hm} 到期（剩 {int(round(hrs))} 小时）", hrs <= 6.0
-    days = max(1, int(math.ceil(diff_s / 86400.0)))
-    return f"{dt_t.month}月{dt_t.day}日 到期（剩 {days} 天）", days <= 7
+
+    if day_delta == 0:
+        day_lbl = "今日"
+    elif day_delta == 1:
+        day_lbl = "明日"
+    elif day_delta == 2:
+        day_lbl = "后日"
+    else:
+        day_lbl = f"{dt_t.month}月{dt_t.day}日"
+
+    span_s = max(diff_s, float(target_ts) - float(created_ts)) if created_ts else diff_s
+    if span_s <= 14.0 * 3600.0:
+        is_urg = diff_s <= 2700.0  # <= 45 min for short/service/courier passes
+    elif span_s <= 4.0 * 86400.0:
+        is_urg = diff_s <= 3.0 * 3600.0  # <= 3h for overnight/weekend passes
+    else:
+        is_urg = diff_s <= 48.0 * 3600.0  # <= 48h for multi-week family passes
+
+    total_mins = max(1, int(round(diff_s / 60.0)))
+    if total_mins < 60:
+        return f"{day_lbl} {hm} 到期 · 剩 {total_mins} 分钟", is_urg
+    if total_mins < 1440:
+        h_part = total_mins // 60
+        m_part = total_mins % 60
+        rem_txt = f"剩 {h_part} 小时" if m_part == 0 else f"剩 {h_part}小时{m_part:02d}分"
+        return f"{day_lbl} {hm} 到期 · {rem_txt}", is_urg
+
+    d_part = total_mins // 1440
+    rem_h = (total_mins % 1440) // 60
+    if d_part < 3:
+        rem_txt = f"剩 {d_part}天{rem_h}小时" if rem_h > 0 else f"剩 {d_part} 天"
+        return f"{day_lbl} {hm} 到期 · {rem_txt}", is_urg
+    days_round = max(1, int(round(diff_s / 86400.0)))
+    return f"{dt_t.month}月{dt_t.day}日 到期 · 剩 {days_round} 天", is_urg
 
 
 def _synthesize_today_ai_lead(
@@ -1581,12 +1635,15 @@ def build_role_today_briefing(
             )
 
     for mp in my_passes[:5]:
-        when_mp, urg_mp = _format_rel_time_cn(float(mp["valid_until"]), now)
+        when_mp, urg_mp = _format_rel_time_cn(float(mp["valid_until"]), now, created_ts=mp.get("created_at"))
         if urg_mp:
             priority_attention_cnt += 1
             if not extendable_tok and not mp.get("pedestrian_only"):
                 extendable_tok = str(mp["invite_token"])
-        short_kind = _short_pass_kind_tag(mp.get("pass_kind", "short_visit"), mp.get("note", ""))
+        p_kind_mp = str(mp.get("pass_kind") or "short_visit")
+        ext_hrs_mp = 24 if p_kind_mp in ("overnight", "family_long") else 4
+        ext_lbl_mp = "延期1天" if ext_hrs_mp == 24 else "延期4小时"
+        short_kind = _short_pass_kind_tag(p_kind_mp, mp.get("note", ""))
         pl_suffix = f" · {mp['plate_masked']}" if mp.get("plate_masked") else ""
         timeline_items.append(
             {
@@ -1597,7 +1654,10 @@ def build_role_today_briefing(
                 "plate_masked": mp.get("plate_masked") or "",
                 "urgent": urg_mp,
                 "invite_token": mp["invite_token"],
+                "valid_until": float(mp["valid_until"]),
                 "can_extend": not bool(mp.get("pedestrian_only")),
+                "extend_hours": ext_hrs_mp,
+                "extend_label": ext_lbl_mp,
                 "action_type": "extend_pass" if not bool(mp.get("pedestrian_only")) else "",
             }
         )
@@ -2712,7 +2772,7 @@ class VisitorPassManager:
         unit_id: str,
         unit_name: str = "",
         pass_kind: str = "short_visit",
-        duration_key: str = "today",
+        duration_key: str = "4h",
         plate_number: str = "",
         visitor_phone: str = "",
         note: str = "",
@@ -2957,13 +3017,21 @@ class VisitorPassManager:
                 continue
             if st == "USED" and (now - float(proj.get("last_entered_at") or 0.0)) > 600.0:
                 continue
-            when_lbl, is_urg = _format_rel_time_cn(float(proj["valid_until"]), now)
+            when_lbl, is_urg = _format_rel_time_cn(
+                float(proj["valid_until"]),
+                now,
+                created_ts=proj.get("created_at"),
+            )
+            p_kind_s = str(proj.get("pass_kind") or "short_visit")
+            ext_hrs_s = 24 if p_kind_s in ("overnight", "family_long") else 4
             u_short = re.sub(r"[（(].*?[）)]", "", str(proj.get("unit_name") or "")).strip() or str(proj.get("unit_id") or "")
             proj["invite_token"] = rd["invite_token"]
             proj["when_label"] = "单次入园已核销" if st == "USED" else when_lbl
             proj["urgent"] = bool(is_urg) and st != "USED"
             proj["unit_short_name"] = u_short
             proj["can_extend"] = not bool(proj.get("pedestrian_only")) and st != "USED"
+            proj["extend_hours"] = ext_hrs_s
+            proj["extend_label"] = "延期1天" if ext_hrs_s == 24 else "延期4小时"
             active_list.append(proj)
             active_tok_set.add(rd["invite_token"])
         purged = [t for t in clean_toks if t not in active_tok_set]

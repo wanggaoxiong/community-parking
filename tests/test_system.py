@@ -12254,6 +12254,126 @@ class CommunityParkingSystemTests(unittest.TestCase):
                 s.shutdown()
                 s.server_close()
 
+    def test_prod_council_round22_rolling_duration_minute_countdown_and_orthogonal_4grid(self):
+        """
+        Round-22 permanent regression suite:
+          1) Issuance-time rolling validity defaults (`short_visit -> 4h`, `overnight -> 24h`, `service -> 2h`, `courier -> 60m`)
+             while preserving 100% backward compatibility with legacy `today` / `45m` / `daytime` keys.
+          2) Minute-exact non-conflicting relative time (`_format_rel_time_cn`):
+             - Shows exact `今日 HH:MM 到期 · 剩 3小时54分` (never freezing at `剩 4 小时` for 60 minutes!).
+             - Cross-midnight pass at 21:30 + 4h shows `明日 01:30 到期 · 剩 4 小时` instead of truncating at `23:59`.
+             - Newly created `4h` pass is NOT falsely marked `urgent=True` (`urgent=False` until `<=45m`).
+          3) Spoken time disambiguation:
+             - `"明天下午鄂A88990过来"` -> `("overnight", "48h")` (covers all of tomorrow instead of expiring tonight!).
+             - `"师傅开车过来送货"` -> `("service", "2h")`.
+             - `"今天下午朋友鄂A88990过来吃饭"` -> `("short_visit", "4h")`.
+          4) Orthogonal 4-scenario modal grid (`亲友来访`, `过夜小住`, `送货/家政`, `家人探亲`), live 15s JS countdown ticker,
+             and adaptive extension (`+4小时` for short/service vs `+1天` for overnight/family).
+        """
+        import datetime as _dt
+        import requests
+        from app.plate_recognizer import classify_voice_intent_hub
+        from app.server import ParkingAppContext
+        from app.visitor_pass import _format_rel_time_cn, compute_pass_valid_until, parse_spoken_visitor_invite
+        from app.voice_gateway import create_voice_http_server
+        from app.security_shield import auth_shield
+
+        root_dir = Path(__file__).resolve().parents[1]
+        v_html = (root_dir / "static" / "voice.html").read_text(encoding="utf-8")
+        v_js = (root_dir / "static" / "voice.js").read_text(encoding="utf-8")
+
+        # 1) Orthogonal 4-scenario modal grid in `voice.html` & `VP_PRESET_DURATIONS` in `voice.js`
+        self.assertIn('data-kind="short_visit"', v_html)
+        self.assertIn('data-kind="overnight"', v_html)
+        self.assertIn('data-kind="service"', v_html)
+        self.assertIn('data-kind="family_long"', v_html)
+        # No longer stuffing `送货` under `访客过夜` (`24h / 周末 / 送货`)
+        self.assertNotIn("24h / 周末 / 送货", v_html)
+        self.assertIn("4/8/12小时", v_html)
+        self.assertIn("2/6小时临停", v_html)
+        self.assertIn("function formatLocalPassCountdown(", v_js)
+        self.assertIn("cd.label || p.when_label", v_js)
+
+        # 2) Minute-exact countdown & cross-midnight rolling math
+        base_dt = _dt.datetime(2026, 12, 6, 19, 53, 0)
+        base_ts = base_dt.timestamp()
+        # Pass expiring at 23:47 (`3h 54m` left): shows exact `剩 3小时54分` AND `urgent=False`!
+        target_2347 = _dt.datetime(2026, 12, 6, 23, 47, 0).timestamp()
+        lbl_a, urg_a = _format_rel_time_cn(target_2347, base_ts, created_ts=base_ts - 360)
+        self.assertEqual(lbl_a, "今日 23:47 到期 · 剩 3小时54分")
+        self.assertFalse(urg_a)
+
+        # 1 minute later (`19:54`), countdown visibly ticks down to `剩 3小时53分`!
+        lbl_b, _ = _format_rel_time_cn(target_2347, base_ts + 60, created_ts=base_ts - 360)
+        self.assertEqual(lbl_b, "今日 23:47 到期 · 剩 3小时53分")
+
+        # When `<=45m` remains (`23:15` vs `23:47` = 32m), flips to `urgent=True`
+        lbl_u, urg_u = _format_rel_time_cn(target_2347, _dt.datetime(2026, 12, 6, 23, 15, 0).timestamp(), created_ts=base_ts)
+        self.assertIn("剩 32 分钟", lbl_u)
+        self.assertTrue(urg_u)
+
+        # Cross-midnight dinner guest at `21:30` (`short_visit` default `4h`) -> `明日 01:30` (NOT cut off at `23:59`!)
+        t_2130 = _dt.datetime(2026, 12, 6, 21, 30, 0).timestamp()
+        until_4h, _ = compute_pass_valid_until("short_visit", "4h", now_ts=t_2130)
+        lbl_mid, urg_mid = _format_rel_time_cn(until_4h, t_2130 + 120, created_ts=t_2130)
+        self.assertEqual(lbl_mid, "明日 01:30 到期 · 剩 3小时58分")
+        self.assertFalse(urg_mid)
+
+        # 3) Spoken time disambiguation (`明天` -> `48h`, `送货` -> `service:2h`, default -> `short_visit:4h`)
+        units_list = self.db.list_units()
+        sp_tmr = parse_spoken_visitor_invite("明天下午鄂A88990来8栋探访", units_list)
+        self.assertEqual(sp_tmr["pass_kind"], "overnight")
+        self.assertEqual(sp_tmr["duration_key"], "48h")
+
+        sp_srv = parse_spoken_visitor_invite("师傅开鄂A88990过来送货搬家", units_list)
+        self.assertEqual(sp_srv["pass_kind"], "service")
+        self.assertEqual(sp_srv["duration_key"], "2h")
+
+        sp_def = parse_spoken_visitor_invite("今天下午朋友鄂A88990过来聚餐", units_list)
+        self.assertEqual(sp_def["pass_kind"], "short_visit")
+        self.assertEqual(sp_def["duration_key"], "4h")
+
+        ih_tmr = classify_voice_intent_hub("明天下午鄂A88990过来", units=units_list, allow_llm=False)
+        self.assertEqual(ih_tmr["pass_kind"], "overnight")
+        self.assertEqual(ih_tmr["duration_key"], "48h")
+
+        # 4) Live HTTP check: default `create_pass` rolls `4h` (`urgent=False`), overnight exposes `extend_hours=24` (`延期1天`)
+        ctx = ParkingAppContext(self.db)
+        reg = ctx.ensure_workspace_registry()
+        reg.update_workspace("default", {"clear_patrol_token": True, "clear_access_token": True})
+        auth_shield.reset_all()
+        voice_srv = create_voice_http_server("127.0.0.1", 0, ctx)
+        vp = voice_srv.server_address[1]
+        threading.Thread(target=voice_srv.serve_forever, daemon=True).start()
+        try:
+            p_4h = ctx.visitor_passes.create_pass(unit_id="8-1", unit_name="8号楼1单元", plate_number="鄂A34238")
+            self.assertEqual(p_4h["duration_key"], "4h")
+            self.assertAlmostEqual(p_4h["valid_until"] - p_4h["created_at"], 4 * 3600, delta=5.0)
+
+            p_ov = ctx.visitor_passes.create_pass(
+                unit_id="8-1",
+                unit_name="8号楼1单元",
+                pass_kind="overnight",
+                duration_key="24h",
+                plate_number="鄂A99887",
+            )
+            sync_res = requests.post(
+                f"http://127.0.0.1:{vp}/api/visitor/my-passes",
+                json={"invite_tokens": [p_4h["invite_token"], p_ov["invite_token"]]},
+                timeout=4,
+            ).json()
+            self.assertTrue(sync_res["ok"])
+            by_code = {x["pass_code"]: x for x in sync_res["active"]}
+            self.assertFalse(by_code[p_4h["pass_code"]]["urgent"])
+            self.assertEqual(by_code[p_4h["pass_code"]]["extend_hours"], 4)
+            self.assertEqual(by_code[p_4h["pass_code"]]["extend_label"], "延期4小时")
+            self.assertEqual(by_code[p_ov["pass_code"]]["extend_hours"], 24)
+            self.assertEqual(by_code[p_ov["pass_code"]]["extend_label"], "延期1天")
+        finally:
+            auth_shield.reset_all()
+            voice_srv.shutdown()
+            voice_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

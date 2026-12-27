@@ -58,7 +58,7 @@ VLM_PRESETS: Dict[str, Dict[str, str]] = {
 }
 
 DEFAULT_CONFIG: Dict[str, Any] = {
-    "community_name": "阳光花园 · 邻里公益寻位",
+    "community_name": "邻里停",
     "admin_token": os.environ.get("PARKING_ADMIN_TOKEN", ""),
     "debounce_seconds": 3.0,
     "instant_confirm_mode": False,
@@ -134,6 +134,20 @@ DEFAULT_CONFIG: Dict[str, Any] = {
 }
 
 
+def strict_mode() -> bool:
+    return os.environ.get("PARKING_STRICT_MODE") == "1"
+
+
+def release_tokens() -> Tuple[str, str]:
+    admin = os.environ.get("PARKING_ADMIN_TOKEN", "").strip()
+    viewer = os.environ.get("VOICE_GATEWAY_TOKEN", "").strip()
+    if min(len(admin), len(viewer)) < 16 or admin == viewer:
+        raise ValueError("正式发布需要两个不同的管理与查看口令，每个至少 16 个字符")
+    if os.environ.get("PARKING_DEMO_MODE") == "1":
+        raise ValueError("正式发布不允许使用演示库")
+    return admin, viewer
+
+
 class ConfigManager:
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -147,6 +161,11 @@ class ConfigManager:
             "by_workspace": {},
         }
         self._load()
+        if strict_mode():
+            # The release environment owns the platform credentials, even after a volume restore.
+            admin, viewer = release_tokens()
+            self._config["admin_token"] = admin
+            self._config["voice_gateway"]["access_token"] = viewer
 
     @staticmethod
     def _ignore_runtime_disk() -> bool:
@@ -166,8 +185,9 @@ class ConfigManager:
                 if int(saved.get("offline_timeout_seconds", 600)) >= 86400:
                     saved["offline_timeout_seconds"] = 600
                 self._deep_merge(self._config, saved)
-            except Exception:
-                pass
+            except Exception as exc:
+                if strict_mode():
+                    raise RuntimeError("无法读取正式环境运行配置，请检查挂载或恢复备份") from exc
         ledger_fp = self._finops_ledger_path()
         if ledger_fp.exists():
             try:
@@ -431,12 +451,19 @@ class ConfigManager:
                 elif "weixin_bot_token" in vg_patch and vg_patch["weixin_bot_token"] == "":
                     vg_patch.pop("weixin_bot_token", None)
                 patch["voice_gateway"] = vg_patch
-            self._deep_merge(self._config, patch)
+            updated = self.get()
+            self._deep_merge(updated, patch)
+            persisted = updated
+            if strict_mode():
+                gateway = updated.get("voice_gateway")
+                if not isinstance(gateway, dict) or (updated.get("admin_token"), gateway.get("access_token")) != release_tokens():
+                    raise ValueError("正式环境的主站口令只能通过部署环境更新")
+                persisted = {**updated, "voice_gateway": dict(gateway)}
+                persisted.pop("admin_token", None)
+                persisted["voice_gateway"].pop("access_token", None)
             if not self._ignore_runtime_disk():
-                try:
-                    self._atomic_write_json(RUNTIME_CONFIG_PATH, self._config)
-                except Exception:
-                    pass
+                self._atomic_write_json(RUNTIME_CONFIG_PATH, persisted)
+            self._config = updated
             return self.get_public()
 
 

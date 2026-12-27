@@ -592,6 +592,7 @@
   }
 
   function speakBroadcast(text, passes, _reason) {
+    if (!guidance.current()) return;
     const cleanText = String(text || "").trim();
     const targetPasses = Math.max(1, Math.min(2, Number(passes) || 1));
     if (!cleanText) return;
@@ -781,7 +782,7 @@
     const b = rec.backup || {};
     return [
       unitId || "",
-      rec.has_recommendation ? "REC" : "FULL",
+      rec.availability || (rec.has_recommendation ? "REC" : "FULL"),
       p.zone_id || "NONE",
       p.group_code || "",
       p.effective_free ?? 0,
@@ -895,6 +896,10 @@
   function renderFloorPlanSvg() {
     const ov = state.overview;
     if (!ov) return;
+    if (ParkingGuidance.renderEmpty(els.mapSvg, ov)) {
+      state.lastSvgHtml = "";
+      return;
+    }
     const smap = ov.site_map || {};
     const { worldW, worldH, px, py } = getSiteMapMetrics(smap);
     state.worldW = worldW;
@@ -1723,7 +1728,12 @@
   }
 
   function populateUnitSelect(units, selectedUnitId) {
-    if (!Array.isArray(units) || !units.length) return;
+    if (!Array.isArray(units) || !units.length) {
+      els.unitSelect.replaceChildren(new Option("待配置单元", ""));
+      els.unitSelect.disabled = true;
+      return;
+    }
+    els.unitSelect.disabled = false;
     const currentOpts = Array.from(els.unitSelect.options).map((o) => o.value);
     const nextIds = units.map((u) => u.unit_id);
     const sameList =
@@ -1742,6 +1752,9 @@
     }
     if (selectedUnitId && nextIds.includes(selectedUnitId)) {
       els.unitSelect.value = selectedUnitId;
+    } else {
+      els.unitSelect.prepend(new Option("请选择单元", ""));
+      els.unitSelect.value = "";
     }
   }
 
@@ -1820,32 +1833,17 @@
 
     if (!rec.has_recommendation || !rec.primary) {
       els.guidanceCard.classList.add("is-full");
-      els.recBadgeTag.textContent = tagLbl ? `${tagLbl}满` : "暂满";
-      els.recZoneName.textContent = tagLbl
-        ? `${tagLbl}空余 0/${rec.tag_total_spots || 0}`
-        : "地面车位暂满";
-      els.recFreePill.textContent = "余 0";
+      const reason = rec.availability || "unverified";
+      els.recBadgeTag.textContent = ParkingGuidance.labels[reason] || "待核验";
+      els.recZoneName.textContent = ParkingGuidance.titles[reason] || "暂无推荐";
       els.recFreePill.hidden = true;
-
-      let nearestWalkM = null;
-      if (Array.isArray(ov.spot_groups)) {
-        for (const g of ov.spot_groups) {
-          const wm = g.selected_door_walk && g.selected_door_walk.walk_meters;
-          if (wm != null && (nearestWalkM == null || wm < nearestWalkM)) {
-            nearestWalkM = wm;
-          }
-        }
-      }
-      els.recWalkPill.textContent =
-        nearestWalkM != null ? `${nearestWalkM}m` : "临停";
-      els.recBackupText.textContent =
-        rec.voice_text || "当前暂无空位，请留意周边临停导引";
-      if (els.btnRerouteFull) els.btnRerouteFull.hidden = true;
+      els.recWalkPill.textContent = "";
+      els.recBackupText.textContent = rec.voice_text || "恢复连接后将自动更新";
+      ParkingGuidance.rerouteButton(els.btnRerouteFull, "", reason === "no_alternative");
       if (els.inTransitPill) els.inTransitPill.hidden = true;
       if (els.freshnessPill) {
         els.freshnessPill.className = "cp-fresh-pill is-warn";
-        els.freshnessPill.textContent =
-          state.excludedGroups.length > 0 ? "已跳过 · 点楼栋重置" : "实时巡检";
+        els.freshnessPill.textContent = ov.demo_mode ? "演示数据" : reason === "full" ? "已核验" : "";
       }
       return;
     }
@@ -1898,10 +1896,7 @@
       }
     }
 
-    if (els.btnRerouteFull) {
-      els.btnRerouteFull.hidden = !(primary.group_code || primary.zone_id);
-      els.btnRerouteFull.dataset.groupCode = primary.group_code || primary.zone_id || "";
-    }
+    ParkingGuidance.rerouteButton(els.btnRerouteFull, primary.group_code || primary.zone_id);
 
     const b0 =
       rec.backup || (Array.isArray(rec.backups) ? rec.backups[0] : null);
@@ -1913,6 +1908,19 @@
       els.recBackupText.textContent = "轻触地图楼栋或门标可快速切换目的地";
     }
   }
+
+  const guidance = ParkingGuidance.watch(() => {
+    state.serverOffline = true;
+    state.lastOverviewEtag = state.latestVoiceText = state.latestRepeatText = state.lastAnnouncedSig = "";
+    clearContinuousTimer();
+    stopBroadcast(false);
+    els.liveDot.classList.add("is-offline");
+    els.totalFreeNum.textContent = "—";
+    if (els.tagFilterBar) els.tagFilterBar.hidden = true;
+    state.overview = ParkingGuidance.floorPlanOnly(state.overview);
+    renderGuidanceStrip({ recommendation: { availability: "offline" } });
+    if (state.overview) renderFloorPlanSvg();
+  });
 
   async function fetchOverview({ forceSpeak = false } = {}) {
     if (state.fetching) {
@@ -1934,7 +1942,7 @@
       : null;
     state.fetchAbortCtrl = ctrl;
     state.fetching = true;
-    const LS_MOB_LKG = `cp_mob_lkg_${state.workspaceId || "default"}`;
+    const request = guidance.begin();
     try {
       const ovParams = new URLSearchParams();
       if (state.unitId) ovParams.set("unit_id", state.unitId);
@@ -1954,78 +1962,40 @@
       if (!forceSpeak && state.lastOverviewEtag && state.overview) {
         reqHeaders["If-None-Match"] = `"${state.lastOverviewEtag}"`;
       }
-      let resp = null;
-      let data = null;
-      let isOfflineSnap = false;
-      try {
-        resp = await fetch(appendWorkspaceQuery(baseOv), {
-          cache: "no-store",
-          headers: reqHeaders,
-          signal: ctrl ? ctrl.signal : undefined,
-        });
-      } catch (netErr) {
-        // Weak-network / underground basement fallback: hydrate from localStorage LKG snapshot if available
-        try {
-          const cachedLkg = JSON.parse(localStorage.getItem(LS_MOB_LKG) || "null");
-          if (cachedLkg && cachedLkg.payload) {
-            data = cachedLkg.payload;
-            isOfflineSnap = true;
-            const ageMin = Math.max(1, Math.round((Date.now() - Number(cachedLkg.ts || Date.now())) / 60000));
-            if (els.liveTagText) {
-              els.liveTagText.hidden = false;
-              els.liveTagText.textContent = `弱网缓存 · ${ageMin}m前`;
-            }
-            els.liveDot.classList.add("is-offline");
-          } else {
-            throw netErr;
-          }
-        } catch (_e2) {
-          throw netErr;
-        }
-      } finally {
-        if (abortTimeoutId) clearTimeout(abortTimeoutId);
+      const resp = await fetch(appendWorkspaceQuery(baseOv), {
+        cache: "no-store", headers: reqHeaders, signal: ctrl?.signal,
+      });
+      if (!guidance.latest(request)) return;
+      if (resp.headers.get("X-Parking-Offline-Snapshot") === "1") return guidance.suspend();
+      if (resp.status === 304 && state.overview) {
+        guidance.accept(state.overview);
+        return;
       }
-
-      if (resp) {
-        if (resp.status === 304 && state.overview) {
-          els.liveDot.classList.remove("is-offline");
-          if (els.liveTagText) els.liveTagText.hidden = true;
-          return true;
+      if (resp.status === 401 || resp.status === 429) {
+        const authErr = await resp.json().catch(() => ({}));
+        if (authErr.workspace_name) {
+          els.communityName.textContent = authErr.workspace_name;
         }
-        if (resp.status === 401 || resp.status === 429) {
-          const authErr = await resp.json().catch(() => ({}));
-          if (authErr.workspace_name) {
-            els.communityName.textContent = authErr.workspace_name;
-          }
-          if (els.authCard) {
-            els.authCard.hidden = false;
-            if (els.authTitle) {
-              els.authTitle.textContent = state.token
-                ? `口令不正确，请重新输入「${authErr.workspace_name || "当前场所"}」访问口令`
-                : `请输入「${authErr.workspace_name || "当前场所"}」访问口令`;
-              els.authTitle.style.color = state.token ? "#dc2626" : "";
-            }
-          }
-          return false;
-        }
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        isOfflineSnap = resp.headers.get("X-Parking-Offline-Snapshot") === "1";
-        const rawEtag = (resp.headers.get("ETag") || "").replace(/"/g, "").trim();
-        if (rawEtag) state.lastOverviewEtag = rawEtag;
         if (els.authCard) {
-          els.authCard.hidden = true;
-          if (els.authTitle) els.authTitle.style.color = "";
+          els.authCard.hidden = false;
+          if (els.authTitle) {
+            els.authTitle.textContent = state.token
+              ? `口令不正确，请重新输入「${authErr.workspace_name || "当前场所"}」访问口令`
+              : `请输入「${authErr.workspace_name || "当前场所"}」访问口令`;
+            els.authTitle.style.color = state.token ? "#dc2626" : "";
+          }
         }
-        data = await resp.json();
-        if (!isOfflineSnap) {
-          try {
-            localStorage.setItem(LS_MOB_LKG, JSON.stringify({ ts: Date.now(), payload: data }));
-          } catch (_) {}
-        }
-        if (els.liveTagText) {
-          els.liveTagText.hidden = !isOfflineSnap;
-          els.liveTagText.textContent = isOfflineSnap ? "弱网暂存" : "";
-        }
+        guidance.suspend();
+        return false;
+      }
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      if (!guidance.latest(request) || !guidance.accept(data)) return;
+      state.lastOverviewEtag = (resp.headers.get("ETag") || "").replace(/"/g, "").trim();
+      if (els.authCard) els.authCard.hidden = true;
+      if (els.liveTagText) {
+        els.liveTagText.hidden = !data.demo_mode;
+        els.liveTagText.textContent = data.demo_mode ? "演示数据" : "";
       }
 
       if (data.workspace && data.workspace.brand_logo_preset) {
@@ -2061,7 +2031,7 @@
           ? data.total_effective_free
           : (data.summary && data.summary.effective_free_spots) || 0
       );
-      els.totalFreeNum.textContent = String(totalFree);
+      els.totalFreeNum.textContent = ["not_configured", "unverified"].includes(data.availability) ? "—" : String(totalFree);
       els.totalFreePill.classList.toggle("is-full", totalFree <= 0);
 
       const totalEvSpots = Number(data.total_ev_spots || 0);
@@ -2130,6 +2100,7 @@
 
       renderMobileTagFilterBar(data);
       renderGuidanceStrip(data);
+      if (data.demo_mode && els.freshnessPill) els.freshnessPill.textContent = "演示数据";
       renderMobileAdSlot(data);
       renderFloorPlanSvg();
 
@@ -2144,7 +2115,7 @@
       const sigChanged = Boolean(newSig && newSig !== state.lastAnnouncedSig);
       state.lastAnnouncedSig = newSig;
 
-      if (state.repeatCount > 0 && voiceText) {
+      if (state.repeatCount > 0 && voiceText && (forceSpeak || rec.has_recommendation || rec.availability === "full")) {
         if (forceSpeak) {
           state.sessionMutedByQuery = false;
           speakBroadcast(voiceText, state.repeatCount, "manual");
@@ -2154,13 +2125,11 @@
           speakBroadcast(voiceText, state.repeatCount, "change");
         }
       }
+      return rec;
     } catch (err) {
-      if (err && err.name === "AbortError") return;
-      state.serverOffline = true;
-      clearContinuousTimer();
-      stopBroadcast(false);
-      els.liveDot.classList.add("is-offline");
+      if (guidance.latest(request)) guidance.suspend();
     } finally {
+      clearTimeout(abortTimeoutId);
       if (state.fetchAbortCtrl === ctrl) {
         state.fetching = false;
         state.fetchAbortCtrl = null;
@@ -2171,6 +2140,9 @@
   function changeDestination(nextUnitId, speakNow = true) {
     const cleanId = String(nextUnitId || "").trim();
     if (!cleanId) return;
+    state.fetchAbortCtrl?.abort();
+    state.fetching = false;
+    guidance.suspend();
     state.unitId = cleanId;
     state.excludedGroups = [];
     state.lastOverviewEtag = "";
@@ -2553,8 +2525,13 @@
     if (els.btnRerouteFull) {
       els.btnRerouteFull.addEventListener("click", async () => {
         const gc = els.btnRerouteFull.dataset.groupCode || "";
-        if (!gc) return;
         state.userInteracted = true;
+        if (els.btnRerouteFull.dataset.reset) {
+          state.excludedGroups = [];
+          state.lastOverviewEtag = "";
+          return fetchOverview({ forceSpeak: true });
+        }
+        if (!gc) return;
         els.btnRerouteFull.disabled = true;
         const lblSpan = els.btnRerouteFull.querySelector("span");
         const prevTxt = lblSpan ? lblSpan.textContent : "换一处";
@@ -2569,11 +2546,12 @@
             headers: { "Content-Type": "application/json", ...mobileAuthHeaders() },
             body: JSON.stringify({ group_code: gc, visitor_fp: adState.visitorFp }),
           }).catch(() => {});
-          await fetchOverview({ forceSpeak: true });
-          showMapToast("已避开该排并切换备选车位");
+          const next = await fetchOverview({ forceSpeak: true });
+          const target = next?.primary?.group_code || next?.primary?.zone_id;
+          if (target && target !== gc) showMapToast("已切换到备选车位");
         } finally {
           els.btnRerouteFull.disabled = false;
-          if (lblSpan) lblSpan.textContent = prevTxt;
+          if (lblSpan && lblSpan.textContent === "切换中…") lblSpan.textContent = prevTxt;
         }
       });
     }
@@ -3113,6 +3091,7 @@
 
   function init() {
     loadPersistedSettings();
+    try { localStorage.removeItem(`cp_mob_lkg_${state.workspaceId || "default"}`); } catch (_) {}
     syncBroadcastControlUi();
     bindControls();
     bindMapGestures();

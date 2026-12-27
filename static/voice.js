@@ -983,6 +983,7 @@
   }
 
   function speakCurrentBrief() {
+    if (!briefWatch.current()) return;
     if (state.latestSingleText) {
       const combined =
         state.repeat >= 2 && state.latestRepeatText
@@ -1162,6 +1163,10 @@
     const svg = el("vgMapSvg");
     const ov = state.mapOverview;
     if (!svg || !ov) return;
+    if (ParkingGuidance.renderEmpty(svg, ov)) {
+      state.lastMapSvgHtml = "";
+      return;
+    }
     const smap = ov.site_map || {};
     const { worldW, worldH, px, py } = getMapMetrics(smap);
     state.mapWorldW = worldW;
@@ -1572,36 +1577,6 @@
     bar.classList.remove("hidden");
   }
 
-  async function refreshVoiceMap() {
-    try {
-      const u = applyWsParam(new URL("/api/voice/map-overview", window.location.origin));
-      if (state.unitId) u.searchParams.set("unit", state.unitId);
-      u.searchParams.set("vehicle", state.vehicle || "sedan");
-      if (state.tagFilter) u.searchParams.set("tag", state.tagFilter);
-      const res = await fetch(u.toString(), { headers: authHeaders(), cache: "no-store" });
-      if (!res.ok) return;
-      const data = await res.json();
-      state.mapOverview = data;
-      if (Array.isArray(data.tag_availability)) {
-        state.tagAvailability = data.tag_availability;
-        renderVoiceTagAvailBar(data.tag_availability, data.total_effective_free);
-      }
-      const hasBackdrop = Boolean(data.site_map && data.site_map.has_backdrop);
-      if (hasBackdrop && !state.mapBackdropTouched) {
-        state.mapShowBackdrop = true;
-      }
-      const bdBtn = el("vgBackdropBtn");
-      if (bdBtn) {
-        bdBtn.classList.toggle("hidden", !hasBackdrop);
-        bdBtn.classList.toggle("is-active", hasBackdrop && state.mapShowBackdrop);
-      }
-      if (hasBackdrop && state.mapShowBackdrop) {
-        ensureMapBackdropLoaded();
-      }
-      renderVoiceMapSvg();
-    } catch (_e) {}
-  }
-
   function bindVoiceMapGestures() {
     const svg = el("vgMapSvg");
     if (!svg) return;
@@ -1928,21 +1903,15 @@
       sel.appendChild(opt);
     });
 
-    if (currentUnitId && !matchedInList) {
-      const customOpt = document.createElement("option");
-      customOpt.value = currentUnitId;
-      customOpt.textContent = `🏠 手动指定：${currentUnitId}`;
-      sel.appendChild(customOpt);
+    if (!matchedInList) {
+      sel.prepend(new Option(units.length ? "请选择单元" : "待配置单元", ""));
     }
-
     const manualOpt = document.createElement("option");
     manualOpt.value = MANUAL_OPT_VAL;
     manualOpt.textContent = "✏️ 手动输入其他单元…";
     sel.appendChild(manualOpt);
 
-    if (currentUnitId) {
-      sel.value = currentUnitId;
-    }
+    sel.value = matchedInList ? currentUnitId : "";
     manualRow.classList.add("hidden");
     manualInput.value = matchedInList ? "" : currentUnitId || "";
   }
@@ -1996,17 +1965,12 @@
 
     state.units = data.units || [];
     const validUnitIds = new Set(state.units.map((u) => String(u.unit_id)));
-    if (state.unitId && validUnitIds.size > 0 && !validUnitIds.has(String(state.unitId))) {
-      state.unitId = "";
-      localStorage.removeItem(LS_UNIT);
-      showToast("原收藏单元已变更，已为您切换至默认单元");
-    }
-    if (!state.unitId) {
-      state.unitId =
-        data.default_unit_id ||
-        gw.default_unit_id ||
-        (state.units[0] && state.units[0].unit_id) ||
-        "8-1";
+    if (state.unitId && !validUnitIds.has(String(state.unitId)) && !state.lockedSingleUnit) {
+      // Keep the invalid ID in the request so the server does not pick another building.
+      showToast("原目的地已变更，请重新选择单元");
+    } else if (!state.unitId) {
+      const preferred = data.default_unit_id || gw.default_unit_id;
+      state.unitId = validUnitIds.has(preferred) ? preferred : state.units[0]?.unit_id || "";
     }
     populateUnitDropdown(state.units, state.unitId);
 
@@ -2057,9 +2021,27 @@
     }
   }
 
+  const briefWatch = ParkingGuidance.watch(() => {
+    state.lastBriefEtag = state.latestSingleText = state.latestRepeatText = state.latestSpeech = "";
+    stopSpeaking();
+    el("vgLiveDot").classList.add("is-offline");
+    el("vgRecTag").textContent = ParkingGuidance.labels.offline;
+    el("vgBriefSummary").textContent = ParkingGuidance.titles.offline;
+    el("vgFreeNum").textContent = "—";
+    el("vgAlternatives").textContent = el("vgBriefWalk").textContent = "";
+    el("vgRerouteFullBtn").hidden = true;
+    el("vgInTransitPill").classList.add("hidden");
+    el("vgFreshnessPill").className = "cp-fresh-pill is-warn";
+    el("vgFreshnessPill").textContent = "等待更新";
+    el("vgTagAvailBar").classList.add("hidden");
+    state.mapOverview = ParkingGuidance.floorPlanOnly(state.mapOverview);
+    if (state.mapOverview) renderVoiceMapSvg();
+  });
+
   async function refreshBrief(speakAfterFetch, isAutoPoll = false) {
+    const request = briefWatch.begin();
     const u = applyWsParam(new URL("/api/voice/brief", window.location.origin));
-    u.searchParams.set("unit", state.unitId || "8-1");
+    if (state.unitId) u.searchParams.set("unit", state.unitId);
     u.searchParams.set("repeat", String(state.repeat || 2));
     u.searchParams.set("vehicle", state.vehicle || "sedan");
     if (state.actorRole && state.actorRole !== "resident") {
@@ -2080,57 +2062,31 @@
     u.searchParams.set("include_map", "1");
     u.searchParams.set("format", "json");
 
-    const LS_BRIEF_LKG = `cp_vg_brief_lkg_${state.workspaceId || "default"}`;
     try {
       const reqHeaders = authHeaders();
       if (!speakAfterFetch && state.lastBriefEtag && state.mapOverview) {
         reqHeaders["If-None-Match"] = `"${state.lastBriefEtag}"`;
       }
-      let res = null;
-      let data = null;
-      let isWeakCache = false;
-      try {
-        res = await fetchWithTimeout(u.toString(), { headers: reqHeaders, cache: "no-store" }, 4600);
-      } catch (netErr) {
-        try {
-          const savedB = JSON.parse(localStorage.getItem(LS_BRIEF_LKG) || "null");
-          if (savedB && savedB.payload) {
-            data = savedB.payload;
-            isWeakCache = true;
-            el("vgLiveDot")?.classList.add("is-offline");
-          } else {
-            throw netErr;
-          }
-        } catch (_e2) {
-          throw netErr;
-        }
+      const res = await fetchWithTimeout(u.toString(), { headers: reqHeaders, cache: "no-store" }, 4600);
+      if (!briefWatch.latest(request)) return;
+      if (res.headers.get("X-Parking-Offline-Snapshot") === "1") return briefWatch.suspend();
+      if (res.status === 304 && state.mapOverview) {
+        briefWatch.accept(state.mapOverview);
+        return;
       }
-      if (res) {
-        if (res.status === 304 && state.mapOverview) {
-          el("vgLiveDot").classList.remove("is-offline");
-          return;
-        }
-        if (res.status === 401) {
-          el("vgAuthBar").classList.remove("hidden");
-          showToast("请输入站点访问口令");
-          return;
-        }
-        const etagRaw = (res.headers.get("ETag") || "").replace(/"/g, "").trim();
-        if (etagRaw) state.lastBriefEtag = etagRaw;
-        isWeakCache = res.headers.get("X-Parking-Offline-Snapshot") === "1";
-        data = await res.json();
-        if (!isWeakCache) {
-          el("vgLiveDot").classList.remove("is-offline");
-          try {
-            localStorage.setItem(LS_BRIEF_LKG, JSON.stringify({ ts: Date.now(), payload: data }));
-          } catch (_) {}
-        } else {
-          el("vgLiveDot").classList.add("is-offline");
-        }
+      if (res.status === 401) {
+        el("vgAuthBar").classList.remove("hidden");
+        showToast("请输入站点访问口令");
       }
-
+      if (!res.ok) return briefWatch.suspend();
+      const data = await res.json();
+      if (!briefWatch.latest(request)) return;
+      if (!data.map_overview) return briefWatch.suspend();
+      if (!briefWatch.accept(data)) return;
+      state.lastBriefEtag = (res.headers.get("ETag") || "").replace(/"/g, "").trim();
+      el("vgLiveDot").classList.remove("is-offline");
       const totFree = Number(data.total_effective_free || 0);
-      el("vgFreeNum").textContent = String(totFree);
+      el("vgFreeNum").textContent = ["not_configured", "unverified"].includes(data.availability) ? "—" : String(totFree);
       el("vgFreeBadge").classList.toggle("is-full", totFree <= 0);
       if (Array.isArray(data.tag_availability)) {
         state.tagAvailability = data.tag_availability;
@@ -2152,26 +2108,22 @@
           transitEl.classList.toggle("hidden", aheadCnt <= 0);
           if (aheadCnt > 0) transitEl.textContent = `前方 ${aheadCnt} 车`;
         }
-        if (rerouteBtn) {
-          rerouteBtn.hidden = false;
-          rerouteBtn.dataset.groupCode = data.primary_zone.group_code || data.primary_zone.zone_id || "";
-        }
+        ParkingGuidance.rerouteButton(rerouteBtn, data.primary_zone.group_code || data.primary_zone.zone_id);
         if (freshEl) {
-          freshEl.className = isWeakCache ? "cp-fresh-pill is-warn" : "cp-fresh-pill is-fresh";
-          freshEl.textContent = isWeakCache ? "弱网缓存" : "实时核验";
+          freshEl.className = data.demo_mode ? "cp-fresh-pill is-warn" : "cp-fresh-pill is-fresh";
+          freshEl.textContent = data.demo_mode ? "演示数据" : "实时核验";
         }
       } else {
         if (transitEl) transitEl.classList.add("hidden");
-        recTag.textContent = data.tag_label ? `${data.tag_label}满` : "暂满";
+        const reason = data.availability || "unverified";
+        recTag.textContent = ParkingGuidance.labels[reason] || "待核验";
         recTag.classList.add("is-empty");
-        el("vgBriefSummary").textContent = data.tag_label
-          ? `${data.tag_label}空余 0/${data.tag_total_spots || 0}`
-          : "地面车位暂满";
-        el("vgBriefWalk").textContent = data.unit_name || "";
-        if (rerouteBtn) rerouteBtn.hidden = true;
+        el("vgBriefSummary").textContent = ParkingGuidance.titles[reason] || "暂无推荐";
+        el("vgBriefWalk").textContent = "";
+        ParkingGuidance.rerouteButton(rerouteBtn, "", reason === "no_alternative");
         if (freshEl) {
           freshEl.className = "cp-fresh-pill is-warn";
-          freshEl.textContent = "实时巡检";
+          freshEl.textContent = data.demo_mode ? "演示数据" : reason === "full" ? "已核验" : "";
         }
       }
 
@@ -2203,8 +2155,6 @@
           renderVoiceMapSvg();
         }
         populateGuardZoneSelects(data.map_overview.zones || []);
-      } else if (state.activePage === "live") {
-        refreshVoiceMap();
       }
       updateSpeakBtnUI();
       if (speakAfterFetch && (state.latestSingleText || state.latestSpeech)) {
@@ -2218,8 +2168,9 @@
       ) {
         speakCurrentBrief();
       }
+      return data;
     } catch (_err) {
-      el("vgLiveDot").classList.add("is-offline");
+      if (briefWatch.latest(request)) briefWatch.suspend();
     }
   }
 
@@ -3276,6 +3227,8 @@
         return;
       }
       el("vgManualUnitRow").classList.add("hidden");
+      if (!val) return;
+      briefWatch.suspend();
       state.unitId = val;
       state.excludedGroups = [];
       localStorage.setItem(LS_UNIT, state.unitId);
@@ -3298,6 +3251,10 @@
     const rerouteBtn = el("vgRerouteFullBtn");
     if (rerouteBtn) {
       rerouteBtn.addEventListener("click", async () => {
+        if (rerouteBtn.dataset.reset) {
+          state.excludedGroups = [];
+          return refreshBrief(true);
+        }
         const gc = rerouteBtn.dataset.groupCode || "";
         if (!gc) return;
         rerouteBtn.disabled = true;
@@ -3307,11 +3264,12 @@
         try {
           if (!Array.isArray(state.excludedGroups)) state.excludedGroups = [];
           if (!state.excludedGroups.includes(gc)) state.excludedGroups.push(gc);
-          await refreshBrief(true);
-          showToast("已切换备选推荐车位");
+          const next = await refreshBrief(true);
+          const target = next?.primary_zone?.group_code || next?.primary_zone?.zone_id;
+          if (target && target !== gc) showToast("已切换备选推荐车位");
         } finally {
           rerouteBtn.disabled = false;
-          if (lblSpan) lblSpan.textContent = orig;
+          if (lblSpan && lblSpan.textContent === "切换中…") lblSpan.textContent = orig;
         }
       });
     }
@@ -3322,6 +3280,12 @@
         showToast("请输入单元号，例如 8-1 或 3-1");
         return;
       }
+      if (!state.units.some(u => u.unit_id === manualVal)) {
+        showToast("未找到这个单元，请从列表选择");
+        return;
+      }
+      briefWatch.suspend();
+      state.excludedGroups = [];
       state.unitId = manualVal;
       localStorage.setItem(LS_UNIT, state.unitId);
       populateUnitDropdown(state.units, state.unitId);
@@ -8219,6 +8183,7 @@
   }
 
   async function init() {
+    try { localStorage.removeItem(`cp_vg_brief_lkg_${state.workspaceId || "default"}`); } catch (_) {}
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }

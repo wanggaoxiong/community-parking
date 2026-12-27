@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 import requests
 
+from app.availability import valid_until
 from app.config import config_manager
 from app.database import Database, compute_next_calib_check_ts
 from app.homography import derive_vehicle_envelope_polygon, extract_spot_patch
@@ -226,7 +227,6 @@ class VisionPipeline:
         self._motion_tracks: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         self._camera_pose_tracks: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         self._dynamic_roi_cache: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
-        self._last_spot_touch_ts: Dict[str, float] = {}
         self._recommender: Any = None
         self._telemetry_getter: Optional[Any] = None
         # Ephemeral RAM-only sandbox spots for benchmark testing on 0-spot cameras (never persisted to DB)
@@ -3146,6 +3146,8 @@ class VisionPipeline:
         car_len_m = float(cfg.get("standard_car_length_m", 5.2))
         gate_ctx = self._collect_gate_entry_context(cam["zone_id"], now)
 
+        timeout = float(cfg["offline_timeout_seconds"])
+        static_observations: List[Tuple[str, float]] = []
         spot_reports: List[Optional[Dict[str, Any]]] = []
         pending_slots: List[Dict[str, Any]] = []
         vlm_jobs: List[Dict[str, Any]] = []
@@ -3174,18 +3176,15 @@ class VisionPipeline:
                     else:
                         diff_score = 1.0
 
-                    # Note: If spot currently has a pending debounce check waiting for confirmation, NEVER skip via framediff!
-                    has_pending = sp.get("pending_status") is not None
-                    if (not force_reanalyze) and (not has_pending) and diff_score < diff_thresh:
+                    # A cached signature cannot revive a stale or unverified observation.
+                    if (not force_reanalyze and sp.get("pending_status") is None and diff_score < diff_thresh
+                            and (sandbox_mode or valid_until(sp, cam, now, timeout, self.db.demo_mode) is not None)):
                         with self._lock:
                             self.privacy_stats["spots_skipped_by_framediff"] += 1
-                            need_batch_touch = (now - self._last_spot_touch_ts.get(camera_id, 0.0)) >= 45.0
-                            if need_batch_touch and not sandbox_mode:
-                                self._last_spot_touch_ts[camera_id] = now
                         if sandbox_mode:
                             sp["last_seen_at"] = now
-                        elif need_batch_touch:
-                            self.db.touch_camera_spots_seen(camera_id, now)
+                        elif now - sp["last_seen_at"] >= min(45.0, timeout / 2):
+                            static_observations.append((sp["spot_id"], sp["last_seen_at"]))
                         spot_reports.append(
                             {
                                 "spot_id": sp["spot_id"],
@@ -3521,6 +3520,8 @@ class VisionPipeline:
             extracted_patches.clear()
             vlm_jobs.clear()
 
+        if static_observations:
+            self.db.touch_observed_spots(camera_id, static_observations, now)
         final_spot_reports = [r for r in spot_reports if r is not None]
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
@@ -5245,6 +5246,8 @@ class VisionPipeline:
         Measures exact CPU milliseconds (averaged over `repeats`), transient/persistent RAM KB,
         Stage-1 static frame-diff cost, cloud VLM escalation rate, and per-spot recognition diffs.
         """
+        # Benchmark inputs and saved calibration pictures must never refresh live occupancy.
+        sync_db = sync_db and self.db.demo_mode
         cfg = config_manager.get()
         car_len_m = float(cfg.get("standard_car_length_m", 5.2))
         tpl_bundle = self._get_or_load_template_bundle(camera_id)

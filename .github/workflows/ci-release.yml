@@ -54,12 +54,16 @@ jobs:
           node --check static/app.js
           node --check static/mobile.js
           node --check static/voice.js
+          node --check static/guidance.js
+          node --check static/sw.js
+          node --test tests/guidance.test.cjs
 
       - name: Run full unit & security regression suite
         env:
           IGNORE_RUNTIME_SETTINGS: "1"
         run: |
           python -m unittest discover -s tests -v
+          python tools/demo_local.py --check
 
   build-verify-and-publish:
     name: 容器三端口真实验证与 GHCR 发布
@@ -124,6 +128,8 @@ jobs:
           docker tag "${IMAGE_REPO}:${PROMOTE_TAG}" community-parking:ci-candidate
 
       - name: Live 3-Port Container Smoke Gate & Legacy Root-Volume Migration Verification
+        env:
+          PROMOTE_TAG: ${{ github.event.inputs.promote_rollback_tag }}
         run: |
           # Simulate an existing production host ./data volume owned by root:root (0755 / 0644)
           sudo rm -rf /tmp/ci-legacy-root-data
@@ -165,12 +171,21 @@ jobs:
             exit 1
           fi
 
+          # New candidates must not synthesize occupancy. Historical promotion images predate this contract.
+          if [[ -z "${PROMOTE_TAG}" ]]; then
+            curl --noproxy '*' -fsS http://127.0.0.1:18790/api/mobile/overview | \
+              python3 -c "import json,sys; o=json.load(sys.stdin); assert not o['demo_mode'] and o['availability']=='not_configured' and o['total_effective_free']==0 and not o['recommendation']['has_recommendation']"
+            curl --noproxy '*' -fsS -X POST http://127.0.0.1:18890/api/units \
+              -H 'Content-Type: application/json' \
+              -d '{"unit_id":"5-1","name":"5-1","map_x":40,"map_y":50}' >/dev/null
+          fi
+
           # Verify actual SQLite write succeeds over HTTP
           curl --noproxy '*' -fsS -X POST http://127.0.0.1:18791/api/visitor/create \
             -H 'Content-Type: application/json' \
             -d '{"unit_id":"5-1","pass_kind":"courier","duration_key":"45m"}' >/dev/null
 
-          MAGIC="$(curl --noproxy '*' -fsS 'http://127.0.0.1:18791/api/voice/siri.shortcut?unit=8-1&show_map=both&raw=1' | head -c 6)"
+          MAGIC="$(curl --noproxy '*' -fsS 'http://127.0.0.1:18791/api/voice/siri.shortcut?unit=5-1&show_map=both&raw=1' | python3 -c 'import sys; print(sys.stdin.buffer.read()[:6].decode("ascii", "ignore"))')"
           if [[ "${MAGIC}" != "bplist" && "${MAGIC::4}" != "AEA1" ]]; then
             echo "❌ Expected valid bplist or AEA1 shortcut header, got: ${MAGIC}"
             exit 1
@@ -181,6 +196,23 @@ jobs:
           docker rm -f ci-smoke
           sudo rm -rf /tmp/ci-legacy-root-data
           echo "✅ All 3 ports + legacy root-volume chown + uid=10001 privilege drop + SQLite write verified!"
+
+      - name: Verify strict release profile against the local candidate
+        if: ${{ (github.event.inputs.promote_rollback_tag || '') == '' }}
+        env:
+          PARKING_RELEASE_IMAGE: community-parking:ci-candidate
+          PUBLIC_MOBILE_URL: https://parking.example.com
+          PUBLIC_VOICE_URL: https://voice.example.com
+        run: |
+          export PARKING_ADMIN_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+          export VOICE_GATEWAY_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+          export PARKING_RELEASE_DATA_DIR="$(mktemp -d)"
+          sudo chown 10001:10001 "${PARKING_RELEASE_DATA_DIR}"
+          trap 'docker compose -f compose.production.yml down; sudo rm -rf -- "${PARKING_RELEASE_DATA_DIR}"' EXIT
+          docker compose -f compose.production.yml up --no-build --pull never -d --wait --wait-timeout 90
+          for port in 8790 18790 18791; do
+            curl --noproxy '*' -fsS "http://127.0.0.1:${port}/api/health" >/dev/null
+          done
 
       - name: Backup current latest as :previous & Publish verified multi-arch image to GHCR
         if: ${{ github.event_name != 'pull_request' }}

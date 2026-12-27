@@ -2,6 +2,7 @@ import datetime
 import heapq
 import json
 import math
+import os
 from pathlib import Path
 import random
 import re
@@ -972,7 +973,7 @@ DEFAULT_SITE_MAP_TOPOLOGY: Dict[str, Any] = {
 
 
 class Database:
-    def __init__(self, db_path: str = "", seed_default: bool = True) -> None:
+    def __init__(self, db_path: str = "", seed_default: bool = False) -> None:
         from app.config import DATA_DIR as _CUR_DATA_DIR
 
         resolved_path = str(db_path).strip() if db_path else str(_CUR_DATA_DIR / "parking.db")
@@ -984,7 +985,9 @@ class Database:
         self._all_conns: set[sqlite3.Connection] = set()
         self._site_map_cache: Optional[Dict[str, Any]] = None
         self._init_schema()
-        if seed_default:
+        # Existing volumes can contain legacy sample rows. Only an explicit demo may serve them.
+        self.demo_mode = bool(seed_default)
+        if self.demo_mode:
             self._seed_if_empty()
         self.reconcile_spot_groups_and_doors()
 
@@ -2569,11 +2572,13 @@ class Database:
                     (safe_ff_b64, camera_id),
                 )
 
-    def touch_camera_spots_seen(self, camera_id: str, seen_ts: float) -> None:
+    def touch_observed_spots(self, camera_id: str, observed: List[Tuple[str, float]], seen_ts: float) -> None:
+        # A frame-diff hit is local to one patch, not a heartbeat for the whole camera.
+        # Match the original timestamp so concurrent edits or newer frames win.
         with self._lock, self._connect() as conn:
-            conn.execute(
-                "UPDATE spots SET last_seen_at = ? WHERE camera_id = ?",
-                (float(seen_ts), str(camera_id)),
+            conn.executemany(
+                "UPDATE spots SET last_seen_at = ? WHERE camera_id = ? AND spot_id = ? AND last_seen_at = ?",
+                [(seen_ts, camera_id, sid, previous) for sid, previous in observed],
             )
 
     def get_camera_ingest_record(self, camera_id: str) -> Optional[Dict[str, Any]]:
@@ -4417,7 +4422,7 @@ class Database:
                         reason,
                         engine,
                         now,
-                        now,
+                        now if self.demo_mode else None,  # A saved reference image is not a live snapshot.
                         ref_sig,
                         obs_type,
                         act_hint,
@@ -7248,6 +7253,8 @@ class Database:
             return [dict(r) for r in rows]
 
     def reset_seed_data(self) -> None:
+        if not self.demo_mode:
+            raise ValueError("只能重置演示工作区")
         with self._lock, self._connect() as conn:
             for tbl in (
                 "spots",
@@ -7285,7 +7292,7 @@ class _LazyDefaultDatabase:
         if self._inst is None:
             with self._init_lock:
                 if self._inst is None:
-                    self._inst = Database()
+                    self._inst = Database(seed_default=os.environ.get("PARKING_DEMO_MODE") == "1")
         return self._inst
 
     def __getattr__(self, name: str) -> Any:

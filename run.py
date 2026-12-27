@@ -154,15 +154,7 @@ def main() -> None:
                 mobile_httpd.server_close()
             except Exception:
                 pass
-        app_ctx.voice_gateway.stop_background_workers()
-        try:
-            app_ctx.ensure_workspace_registry().stop_all_and_checkpoint()
-        except Exception:
-            pass
-        try:
-            app_ctx.db.checkpoint_wal()
-        except Exception:
-            pass
+        # The admin server owns the shared workspace registry and closes it last.
         httpd.server_close()
 
 

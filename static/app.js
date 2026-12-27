@@ -211,7 +211,7 @@ const state = {
     anchorY: 0,
   },
   calib: {
-    cameraId: "CAM_3F_WIN",
+    cameraId: "",
     zoneId: "Z_BLDG3_EAST",
     mode: "smart_edit", // smart_edit | curved_row | perspective_row | irregular_poly | elastic_strip
     bgImage: null, // active display image mirror
@@ -396,7 +396,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     state.calib.cameraId ||
     (state.overview?.cameras && state.overview.cameras[0]?.camera_id) ||
     "";
-  if (firstCamId) {
+  if (firstCamId && state.overview?.cameras?.some(c => c.camera_id === firstCamId)) {
     await loadCameraSpotsForCalib(firstCamId);
   }
 });
@@ -507,9 +507,14 @@ async function refreshOverview() {
   if (totalCapEl) {
     totalCapEl.textContent = data.total_capacity;
   }
+  document.getElementById("btnResetSeed").hidden = !data.demo_mode;
+  document.getElementById("labSimTimeOffset").disabled = !data.demo_mode;
+  document.getElementById("labLiveNotice").hidden = data.demo_mode;
   const railBadgeEl = document.getElementById("railFreeBadge");
   if (railBadgeEl) {
-    railBadgeEl.textContent = `净余 ${data.total_effective_free}/${data.total_capacity} 位`;
+    const context = data.demo_mode ? "演示 · " : "";
+    const status = { not_configured: "待配置", unverified: "待核验", in_transit: "已有车前往" }[data.availability];
+    railBadgeEl.textContent = context + (status || `净余 ${data.total_effective_free}/${data.total_capacity} 位`);
   }
   document.getElementById("ftpInfoHost").textContent = `${location.hostname || "127.0.0.1"}:${data.config.ftp_port || 2121}`;
 
@@ -671,7 +676,7 @@ function populateSelectors(data) {
     : preferredCam?.camera_id || calibCamSel.value || state.calib.cameraId;
   const prevLabCam = state.lab.userSelectedCam
     ? labCamSel.value
-    : preferredCam?.camera_id || labCamSel.value || data.cameras?.[0]?.camera_id || "CAM_3F_WIN";
+    : preferredCam?.camera_id || labCamSel.value || data.cameras?.[0]?.camera_id || "";
   calibCamSel.innerHTML = camOptions;
   labCamSel.innerHTML = camOptions;
   if (data.cameras.some((c) => c.camera_id === prevCalibCam)) {
@@ -680,6 +685,8 @@ function populateSelectors(data) {
   } else if (preferredCam) {
     calibCamSel.value = preferredCam.camera_id;
     state.calib.cameraId = preferredCam.camera_id;
+  } else {
+    state.calib.cameraId = "";
   }
   if (data.cameras.some((c) => c.camera_id === prevLabCam)) {
     labCamSel.value = prevLabCam;
@@ -9654,6 +9661,13 @@ function renderAbstractSvgMap(data) {
   if (!svg || !data) return;
   const selectedUnitId = document.getElementById("unitSelect")?.value || "";
   const smap = data.site_map || {};
+  if (!state.siteMap.editMode && !data.demo_mode && !data.total_capacity && smap.source_type === "seed") {
+    svg.setAttribute("viewBox", "0 0 600 300");
+    svg.innerHTML = `<g text-anchor="middle" fill="#66819a">
+      <text x="300" y="138" font-size="17" font-weight="600">尚未配置停车区</text>
+      <text x="300" y="168" font-size="12">请先编辑平面图、配置车位，然后绑定摄像头</text></g>`;
+    return;
+  }
   const metrics = getSiteMapMetrics(smap);
   const { worldW, worldH, px, py } = metrics;
 
@@ -14589,7 +14603,7 @@ async function runDualLayerBenchmarkUI() {
         image_width: state.calib.imgW,
         image_height: state.calib.imgH,
         spots: state.calib.spots,
-        sync_db: !state.calib.dirty,
+        sync_db: Boolean(state.overview?.demo_mode && !state.calib.dirty),
         repeats: 8,
       }),
     });
@@ -16060,6 +16074,11 @@ async function submitSnapshotDataUrl(
   sandboxPreviewSpots = null
 ) {
   const camId = document.getElementById("labCameraSelect").value;
+  if (!state.overview?.demo_mode) {
+    setLabBusy(false);
+    setLabStatusBanner("is-warn", "实验室抓拍不写入正式工作区，请在隔离的演示环境中测试。");
+    return;
+  }
   const instantConfirm = document.getElementById("labDebounceMode").value === "instant";
   const simOffset = document.getElementById("labSimTimeOffset").checked ? 4.2 : 0.0;
   const forceReanalyze = document.getElementById("labForceReanalyze").checked;
@@ -16152,6 +16171,7 @@ async function submitSnapshotDataUrl(
       image_base64: dataUrl,
       instant_confirm: autoBootstrappedCount > 0 ? true : instantConfirm,
       time_offset_seconds: simOffset,
+      lab_test: true,
       force_reanalyze: autoBootstrappedCount > 0 ? true : forceReanalyze,
       source_label: sourceLabel,
     };

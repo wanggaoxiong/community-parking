@@ -41,6 +41,7 @@ from app.camera_naming import (
     generate_spots_along_route,
     parse_camera_group_codes,
 )
+from app.availability import availability
 from app.config import BASE_DIR, config_manager
 from app.database import Database, db as default_db
 from app.homography import (
@@ -63,6 +64,7 @@ from app.workspaces import (
     BROADCAST_STYLE_TEMPLATES,
     SCENE_PRESETS,
     WorkspaceRegistry,
+    WorkspaceRequestMixin,
     render_workspace_broadcast_text,
 )
 
@@ -82,7 +84,7 @@ def _compute_frontend_version() -> str:
 
 def _compute_mobile_version() -> str:
     h = hashlib.sha1()
-    for name in ("mobile.html", "mobile.js", "mobile.css", "tokens.css", "manifest.webmanifest"):
+    for name in ("mobile.html", "mobile.js", "guidance.js", "mobile.css", "tokens.css", "manifest.webmanifest"):
         fp = STATIC_DIR / name
         if fp.is_file():
             st = fp.stat()
@@ -97,15 +99,15 @@ def _build_mobile_overview_payload(
     entry_gate_id: Optional[str] = None,
     tag_filter: Optional[str] = None,
     exclude_groups: Optional[list[str]] = None,
+    *, voice_snapshot: Optional[Tuple[list[dict], dict]] = None,
 ) -> Dict[str, Any]:
     """
     Build a lightweight, privacy-sanitized read-only payload exclusively for the mobile owner viewer (:18790).
     Never exposes camera IPs/URLs/credentials/VLM keys, and never creates soft locks during passive viewing.
     """
     vtype = vehicle_type if vehicle_type in ("sedan", "suv", "compact", "ev") else "sedan"
-    cfg = config_manager.get_public()
-    ctx.fsm.check_offline_timeouts(float(cfg.get("offline_timeout_seconds", 900)))
-    zones_raw = ctx.recommender.get_zone_summaries(vehicle_type=vtype)
+    # Reuse the exact voice decision; a second ranking could disagree after a frame or a soft lock.
+    zones_raw = voice_snapshot[0] if voice_snapshot else ctx.recommender.get_zone_summaries(vehicle_type=vtype)
     units_list = ctx.db.list_units()
     cams_list = ctx.db.list_cameras()
     smap_meta = ctx.db.get_site_map(include_backdrop=False)
@@ -113,8 +115,8 @@ def _build_mobile_overview_payload(
     units_by_id = {u["unit_id"]: u for u in units_list}
     resolved_uid = (
         unit_id
-        if (unit_id and unit_id in units_by_id)
-        else (units_list[0]["unit_id"] if units_list else "3-1")
+        if unit_id and (unit_id in units_by_id or not ctx.db.demo_mode)
+        else (units_list[0]["unit_id"] if units_list else "")
     )
 
     spatial_gov = ctx.recommender.build_spatial_governance(
@@ -223,7 +225,7 @@ def _build_mobile_overview_payload(
         for lk in ctx.recommender.list_active_locks()
     ]
 
-    rec_raw = ctx.recommender.recommend(
+    rec_raw = voice_snapshot[1] if voice_snapshot else ctx.recommender.recommend(
         unit_id=resolved_uid,
         vehicle_type=vtype,
         driver_tag="手机端查看",
@@ -231,8 +233,11 @@ def _build_mobile_overview_payload(
         entry_gate_id=entry_gate_id or None,
         tag_filter=tag_filter,
         exclude_groups=exclude_groups,
+        preview_zones=zones_raw,
     )
     sanitized_rec = {
+        "availability": rec_raw["availability"],
+        "valid_until": rec_raw["valid_until"],
         "has_recommendation": bool(rec_raw.get("has_recommendation")),
         "unit": rec_raw.get("unit"),
         "vehicle_type": rec_raw.get("vehicle_type", vtype),
@@ -269,6 +274,9 @@ def _build_mobile_overview_payload(
         "community_name": ctx.community_name(),
         "arrival_city": ws_pub.get("arrival_city") or "武汉",
         "mobile_version": _compute_mobile_version(),
+        "availability": rec_raw["availability"],
+        "valid_until": rec_raw["valid_until"],
+        "demo_mode": ctx.db.demo_mode,
         "selected_unit_id": resolved_uid,
         "vehicle_type": vtype,
         "tag_filter": rec_raw.get("tag_filter", ""),
@@ -313,6 +321,10 @@ def extract_workspace_from_request(
     if ws_hdr:
         return raw_path, ws_hdr
     return raw_path, "default"
+
+
+def _excluded_groups(qs: Dict[str, list[str]]) -> list[str]:
+    return [x.strip() for x in (qs.get("exclude_groups") or [""])[0].split(",") if x.strip()]
 
 
 def extract_request_token(qs: Dict[str, list[str]], headers: Any) -> str:
@@ -478,7 +490,7 @@ class ParkingAppContext:
         vg = cfg.get("voice_gateway", {})
         return {
             "workspace_id": self.workspace_id,
-            "name": str(cfg.get("community_name") or "阳光花园 · 邻里公益寻位"),
+            "name": str(cfg.get("community_name") or "邻里停"),
             "scene_type": "community",
             "role_title": "业主",
             "access_token": str(vg.get("access_token") or ""),
@@ -884,7 +896,7 @@ def try_handle_public_ad_post(
 
 
 def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
-    class ParkingRequestHandler(BaseHTTPRequestHandler):
+    class ParkingRequestHandler(WorkspaceRequestMixin, BaseHTTPRequestHandler):
         server_version = "CommunityParking/1.0"
         timeout = 8.0
 
@@ -1175,7 +1187,6 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     vtype = qs.get("vehicle_type", ["sedan"])[0]
                     sel_uid = (qs.get("unit_id") or qs.get("unit") or [""])[0] or None
                     cfg = config_manager.get_public()
-                    ctx.fsm.check_offline_timeouts(float(cfg.get("offline_timeout_seconds", 900)))
                     zones = ctx.recommender.get_zone_summaries(vehicle_type=vtype)
                     units_list = ctx.db.list_units()
                     cams_list = ctx.db.list_cameras()
@@ -1216,6 +1227,8 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                             "community_name": ctx.community_name(),
                             "frontend_version": fe_ver,
                             "total_capacity": total_cap,
+                            "availability": availability(zones) if units_list else "not_configured",
+                            "demo_mode": ctx.db.demo_mode,
                             "total_effective_free": total_free,
                             "total_ev_spots": total_ev,
                             "total_ev_free": total_ev_free,
@@ -1255,6 +1268,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                             vehicle_type=vtype,
                             entry_gate_id=gate_id,
                             tag_filter=tag_flt,
+                            exclude_groups=_excluded_groups(qs),
                         )
                     )
                     return
@@ -1271,7 +1285,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     return
 
                 if path == "/api/mobile/recommend":
-                    unit_id = (qs.get("unit_id") or qs.get("unit") or ["3-1"])[0]
+                    unit_id = (qs.get("unit_id") or qs.get("unit") or [""])[0]
                     vtype = (qs.get("vehicle_type") or ["sedan"])[0]
                     entry_gate_id = (qs.get("entry_gate_id") or qs.get("gate_id") or [""])[0] or None
                     tag_flt = (qs.get("tag") or qs.get("tag_filter") or [""])[0] or None
@@ -1280,11 +1294,14 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                         vehicle_type=vtype if vtype in ("sedan", "suv", "compact", "ev") else "sedan",
                         driver_tag="手机端查看",
                         acquire_lock=False,
+                        exclude_groups=_excluded_groups(qs),
                         entry_gate_id=entry_gate_id,
                         tag_filter=tag_flt,
                     )
                     self._send_json(
                         {
+                            "availability": res["availability"],
+                            "valid_until": res["valid_until"],
                             "has_recommendation": bool(res.get("has_recommendation")),
                             "unit": res.get("unit"),
                             "vehicle_type": res.get("vehicle_type", "sedan"),
@@ -1331,7 +1348,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     return
 
                 if path == "/api/recommend":
-                    unit_id = (qs.get("unit_id") or qs.get("unit") or ["3-1"])[0]
+                    unit_id = (qs.get("unit_id") or qs.get("unit") or [""])[0]
                     vtype = (qs.get("vehicle_type") or [""])[0]
                     if not vtype:
                         car_len = float((qs.get("car_length") or ["4.65"])[0] or 4.65)
@@ -1339,7 +1356,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     acq = (qs.get("acquire_lock") or ["1"])[0] not in ("0", "false", "False")
                     entry_gate_id = (qs.get("entry_gate_id") or qs.get("gate_id") or [""])[0] or None
                     tag_flt = (qs.get("tag") or qs.get("tag_filter") or [""])[0] or None
-                    owner_k = (qs.get("uid") or [""])[0].strip() or f"ip:{extract_handler_client_ip(self)}"
+                    owner_k = (qs.get("uid") or [""])[0].strip()  # A shared IP is not a vehicle.
                     res = ctx.recommender.recommend(
                         unit_id=unit_id,
                         vehicle_type=vtype,
@@ -1348,17 +1365,18 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                         entry_gate_id=entry_gate_id,
                         tag_filter=tag_flt,
                         lock_owner_key=owner_k,
+                        exclude_groups=_excluded_groups(qs),
                     )
                     self._send_json(res)
                     return
 
                 if path == "/api/recommend/voice":
                     # Direct Siri / iOS Shortcuts / CarPlay one-URL endpoint
-                    unit_id = qs.get("unit_id", ["3-1"])[0]
+                    unit_id = (qs.get("unit_id") or qs.get("unit") or [""])[0]
                     vtype = qs.get("vehicle_type", ["sedan"])[0]
                     entry_gate_id = (qs.get("entry_gate_id") or qs.get("gate_id") or [""])[0] or None
                     tag_flt = (qs.get("tag") or qs.get("tag_filter") or [""])[0] or None
-                    owner_k = (qs.get("uid") or [""])[0].strip() or f"ip:{extract_handler_client_ip(self)}"
+                    owner_k = (qs.get("uid") or [""])[0].strip()  # A shared IP is not a vehicle.
                     res = ctx.recommender.recommend(
                         unit_id=unit_id,
                         vehicle_type=vtype,
@@ -1367,6 +1385,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                         entry_gate_id=entry_gate_id,
                         tag_filter=tag_flt,
                         lock_owner_key=owner_k,
+                        exclude_groups=_excluded_groups(qs),
                     )
                     if qs.get("format", ["text"])[0] == "json":
                         self._send_json(res)
@@ -2096,7 +2115,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                             eval_res = ctx.vision.benchmark_dual_layer_bytes(
                                 camera_id=cam_id,
                                 raw_image_bytes=raw_eval,
-                                sync_db=True,
+                                sync_db=ctx.db.demo_mode,
                                 repeats=1,
                             )
                             del raw_eval
@@ -2233,7 +2252,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                             raw_bench = self._decode_base64_image(str(cam_blobs["template_jpeg_b64"]))
                     if not raw_bench:
                         raise ValueError("请先加载当前机位参考画面或上传测试图片后再执行双层识别与算力对比")
-                    sync_db_flag = bool(body.get("sync_db", True))
+                    sync_db_flag = ctx.db.demo_mode and bool(body.get("sync_db", True))
                     res = ctx.vision.benchmark_dual_layer_bytes(
                         camera_id=cam_id,
                         raw_image_bytes=raw_bench,
@@ -2338,6 +2357,9 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                                 return
                     raw_img, opts = self._extract_snapshot_request(qs)
                     sim_offset = float(opts.get("time_offset_seconds", 0.0))
+                    if not ctx.db.demo_mode and (sim_offset or opts.get("lab_test")):
+                        self._send_json({"error": "模拟时间和实验室抓拍仅限演示工作区"}, 403)
+                        return
                     sim_ts = time.time() + sim_offset
                     res = ctx.vision.process_snapshot_bytes(
                         camera_id=cam_id,
@@ -2791,11 +2813,15 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     return
 
                 if path in ("/api/dev/purge-identities", "/api/reset"):
+                    if not ctx.db.demo_mode:
+                        self._send_json({"error": "正式工作区不可重置为演示数据"}, 403)
+                        return
                     ctx.db.reset_seed_data()
                     ctx.telemetry.purge_all()
-                    config_manager.reset_finops_ledger()
-                    auth_shield.reset_all()
-                    ai_mesh.reset_circuits()
+                    if ctx.workspace_id == "default":
+                        config_manager.reset_finops_ledger()
+                        auth_shield.reset_all()
+                        ai_mesh.reset_circuits()
                     ctx.vision.clear_frame_cache()
                     ctx.recommender.clear_locks()
                     ctx.recent_events.clear()
@@ -2977,6 +3003,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     opts["instant_confirm"] = bool(payload["instant_confirm"])
                 if "time_offset_seconds" in payload:
                     opts["time_offset_seconds"] = float(payload["time_offset_seconds"])
+                opts["lab_test"] = bool(payload.get("lab_test"))
                 if "source_label" in payload:
                     opts["source_label"] = payload["source_label"]
                 if isinstance(payload.get("preview_spots"), list) and payload["preview_spots"]:
@@ -3030,6 +3057,7 @@ def make_http_handler(root_ctx: ParkingAppContext = app_ctx):
                 html_txt = content.decode("utf-8")
                 html_txt = re.sub(r'/tokens\.css(?:\?v=[^"]*)?', f"/tokens.css?v={mob_ver}", html_txt)
                 html_txt = re.sub(r'/mobile\.css(?:\?v=[^"]*)?', f"/mobile.css?v={mob_ver}", html_txt)
+                html_txt = html_txt.replace("__ASSET_VER__", mob_ver)
                 html_txt = re.sub(r'/mobile\.js(?:\?v=[^"]*)?', f"/mobile.js?v={mob_ver}", html_txt)
                 html_txt = re.sub(
                     r'<meta\s+name="parking-mobile-version"\s+content="[^"]*"\s*/?>',
@@ -3073,6 +3101,7 @@ MOBILE_ALLOWED_STATIC_FILES = frozenset(
         "mobile.html",
         "mobile.css",
         "mobile.js",
+        "guidance.js",
         "tokens.css",
         "manifest.webmanifest",
         "sw.js",
@@ -3087,7 +3116,7 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
     with per-workspace identity isolation (`/w/<ws_id>` or `?ws=<ws_id>` + optional `token`).
     """
 
-    class MobileViewerRequestHandler(BaseHTTPRequestHandler):
+    class MobileViewerRequestHandler(WorkspaceRequestMixin, BaseHTTPRequestHandler):
         server_version = "CommunityParkingMobile/1.0"
         timeout = 8.0
 
@@ -3373,20 +3402,20 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     sel_uid = scoped_mob_unit or (qs.get("unit_id") or qs.get("unit") or [""])[0] or None
                     gate_id = (qs.get("entry_gate_id") or qs.get("gate_id") or [""])[0] or None
                     tag_flt = (qs.get("tag") or qs.get("tag_filter") or [""])[0] or None
-                    excl_raw = (qs.get("exclude_groups") or [""])[0].strip()
-                    excl_list = [x.strip() for x in excl_raw.split(",") if x.strip()] if excl_raw else None
                     payload_ov = _build_mobile_overview_payload(
                         ctx,
                         unit_id=sel_uid,
                         vehicle_type=vtype,
                         entry_gate_id=gate_id,
                         tag_filter=tag_flt,
-                        exclude_groups=excl_list,
+                        exclude_groups=_excluded_groups(qs),
                     )
                     # Compute deterministic state ETag (excluding `ts` & freshest_seen_age_sec jitter)
                     etag_src = json.dumps(
                         {
                             "v": payload_ov["mobile_version"],
+                            "result": payload_ov["recommendation"],
+                            "demo": payload_ov["demo_mode"],
                             "u": payload_ov["selected_unit_id"],
                             "vt": payload_ov["vehicle_type"],
                             "tf": payload_ov["tag_filter"],
@@ -3397,7 +3426,7 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
                             ],
                             "lk": len(payload_ov.get("active_locks") or []),
                             "ad": [i["campaign_id"] for i in (payload_ov.get("ads") or {}).get("items", [])],
-                            "ex": excl_list or [],
+                            "ex": _excluded_groups(qs),
                         },
                         ensure_ascii=False,
                     )
@@ -3429,7 +3458,7 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
                     return
 
                 if path == "/api/mobile/recommend":
-                    unit_id = (qs.get("unit_id") or qs.get("unit") or ["3-1"])[0]
+                    unit_id = scoped_mob_unit or (qs.get("unit_id") or qs.get("unit") or [""])[0]
                     vtype = (qs.get("vehicle_type") or ["sedan"])[0]
                     entry_gate_id = (qs.get("entry_gate_id") or qs.get("gate_id") or [""])[0] or None
                     tag_flt = (qs.get("tag") or qs.get("tag_filter") or [""])[0] or None
@@ -3438,11 +3467,14 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
                         vehicle_type=vtype if vtype in ("sedan", "suv", "compact", "ev") else "sedan",
                         driver_tag="手机端查看",
                         acquire_lock=False,
+                        exclude_groups=_excluded_groups(qs),
                         entry_gate_id=entry_gate_id,
                         tag_filter=tag_flt,
                     )
                     self._send_json(
                         {
+                            "availability": res["availability"],
+                            "valid_until": res["valid_until"],
                             "has_recommendation": bool(res.get("has_recommendation")),
                             "unit": res.get("unit"),
                             "vehicle_type": res.get("vehicle_type", "sedan"),
@@ -3509,6 +3541,7 @@ def make_mobile_http_handler(root_ctx: ParkingAppContext = app_ctx):
                 html_txt = content.decode("utf-8")
                 html_txt = re.sub(r'/tokens\.css(?:\?v=[^"]*)?', f"/tokens.css?v={mob_ver}", html_txt)
                 html_txt = re.sub(r'/mobile\.css(?:\?v=[^"]*)?', f"/mobile.css?v={mob_ver}", html_txt)
+                html_txt = html_txt.replace("__ASSET_VER__", mob_ver)
                 html_txt = re.sub(r'/mobile\.js(?:\?v=[^"]*)?', f"/mobile.js?v={mob_ver}", html_txt)
                 html_txt = re.sub(
                     r'<meta\s+name="parking-mobile-version"\s+content="[^"]*"\s*/?>',
@@ -3588,8 +3621,8 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
 
     def shutdown(self) -> None:
         if self._ctx_ref is not None:
-            self._ctx_ref.stop_camera_ingestor()
-            self._ctx_ref.stop_calib_scheduler()
+            if self._ctx_ref.workspace_registry is not None:
+                self._ctx_ref.workspace_registry.stop_all_ingestors()
             self._ctx_ref.voice_gateway.stop_background_workers()
             try:
                 self._ctx_ref.db.checkpoint_wal()
@@ -3598,24 +3631,18 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
         super().shutdown()
 
     def server_close(self) -> None:
-        if self._ctx_ref is not None:
-            self._ctx_ref.stop_camera_ingestor()
-            self._ctx_ref.stop_calib_scheduler()
-            self._ctx_ref.spot_guard.stop()
-            self._ctx_ref.voice_gateway.stop_background_workers()
-            try:
-                self._ctx_ref.db.checkpoint_wal()
-                if self._ctx_ref._telemetry_store is not None:
-                    self._ctx_ref._telemetry_store.checkpoint_wal("TRUNCATE")
-                    self._ctx_ref._telemetry_store.close()
-                self._ctx_ref.db.close()
-            except Exception:
-                pass
-        try:
-            self._worker_pool.shutdown(wait=False, cancel_futures=True)
-        except Exception:
-            pass
         super().server_close()
+        self._worker_pool.shutdown(wait=True, cancel_futures=True)
+        if self._ctx_ref is not None:
+            ctx = self._ctx_ref
+            ctx.spot_guard.stop()
+            if ctx.workspace_registry is not None:
+                ctx.workspace_registry.stop_all_and_checkpoint()
+            else:
+                ctx.stop_camera_ingestor()
+                ctx.stop_calib_scheduler()
+                ctx.voice_gateway.stop_background_workers()
+                ctx.db.close()
 
 
 def create_http_server(
@@ -3625,7 +3652,11 @@ def create_http_server(
     srv = ReusableThreadingHTTPServer((host, port), handler_cls, ctx_ref=ctx)
     proc_role = os.environ.get("PARKING_PROCESS_ROLE", "all").strip().lower()
     if proc_role in ("all", "worker", ""):
-        ctx.start_calib_scheduler()
-        ctx.start_camera_ingestor()
-        ctx.spot_guard.start_if_enabled()
+        try:
+            # Cameras must start before any user opens a site, including after VM restarts.
+            ctx.ensure_workspace_registry().start_all_ingestors()
+            ctx.spot_guard.start_if_enabled()
+        except Exception:
+            srv.server_close()
+            raise
     return srv

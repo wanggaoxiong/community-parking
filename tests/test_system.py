@@ -51,7 +51,7 @@ class CommunityParkingSystemTests(unittest.TestCase):
         clean_cfg["admin_token"] = ""
         config_manager._config = clean_cfg
         config_manager.reset_finops_ledger()
-        self.db = Database(self.db_path)
+        self.db = Database(self.db_path, seed_default=True)
         self.fsm = SpotStateMachine(self.db)
         self.vision = VisionPipeline(self.db, self.fsm)
         self.recommender = ParkingRecommender(self.db)
@@ -1348,6 +1348,11 @@ class CommunityParkingSystemTests(unittest.TestCase):
             bound_spots = {s["spot_id"]: s for s in self.db.list_spots(camera_id="CAM_3F_WIN")}
             self.assertIn("MAP_PARALLEL_01", bound_spots)
             self.assertEqual(bound_spots["MAP_PARALLEL_01"]["vehicle_model"], "parallel")
+
+            # Layout binding alone cannot prove occupancy. Observe the five new stalls.
+            for sid in created_ids + ["MAP_PARALLEL_01"]:
+                self.fsm.apply_observation(bound_spots[sid], "FREE", 1, 0, 0.95,
+                                           "synthetic observation", "OpenCV", instant_confirm=True)
 
             # 5. Query /api/recommend and verify `recommended_route` extracts driving waypoints along RT_MAIN_LOOP!
             with urllib.request.urlopen(
@@ -10717,12 +10722,17 @@ class CommunityParkingSystemTests(unittest.TestCase):
             for py_f in sorted((root_dir / "app").glob("*.py")):
                 src_py = py_f.read_text(encoding="utf-8")
                 tree_py = _ast.parse(src_py, filename=str(py_f))
+                # AST offsets are UTF-8 byte offsets. Split once, not once per interpolation.
+                lines_py = src_py.encode("utf-8").split(b"\n")
                 for node in _ast.walk(tree_py):
                     if isinstance(node, _ast.JoinedStr):
                         for v_node in node.values:
                             if isinstance(v_node, _ast.FormattedValue):
-                                seg_py = _ast.get_source_segment(src_py, v_node.value) or ""
-                                self.assertNotIn("\\", seg_py, f"Python 3.11 f-string backslash in {py_f.name}:{v_node.lineno}")
+                                expr = v_node.value
+                                segment = lines_py[expr.lineno - 1:expr.end_lineno]
+                                segment[-1] = segment[-1][:expr.end_col_offset]
+                                segment[0] = segment[0][expr.col_offset:]
+                                self.assertNotIn(b"\\", b"\n".join(segment), f"Python 3.11 f-string backslash in {py_f.name}:{v_node.lineno}")
         finally:
             reg.update_workspace("default", {"clear_admin_token": True, "clear_patrol_token": True, "clear_access_token": True})
             config_manager.update({"community_name": orig_comm, "voice_gateway": orig_vg})

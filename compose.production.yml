@@ -1,0 +1,45 @@
+# Standalone single-host release. Use a verified, immutable image and an existing
+# directory owned by 10001:10001. The host tunnel terminates on loopback only.
+name: community-parking-release
+services:
+  community-parking:
+    image: ${PARKING_RELEASE_IMAGE:?Set a verified release image including its digest}
+    user: "10001:10001"
+    restart: unless-stopped
+    stop_grace_period: 45s
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=128m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+    environment:
+      TZ: Asia/Shanghai
+      PYTHONDONTWRITEBYTECODE: "1"
+      PARKING_STRICT_MODE: "1"
+      PARKING_DEMO_MODE: "0"
+      PARKING_PROCESS_ROLE: all
+      PARKING_ADMIN_TOKEN: ${PARKING_ADMIN_TOKEN:?Set a unique platform admin token}
+      VOICE_GATEWAY_TOKEN: ${VOICE_GATEWAY_TOKEN:?Set a separate viewer token}
+      PUBLIC_MOBILE_URL: ${PUBLIC_MOBILE_URL:?Set the public mobile origin}
+      PUBLIC_VOICE_URL: ${PUBLIC_VOICE_URL:?Set the public voice origin}
+      VOICE_ARRIVAL_CITY: ${VOICE_ARRIVAL_CITY:-}
+    command: ["python", "/app/run.py", "--host", "0.0.0.0", "--port", "8790",
+              "--mobile-host", "0.0.0.0", "--mobile-port", "18790",
+              "--voice-host", "0.0.0.0", "--voice-port", "18791", "--no-ftp"]
+    ports:
+      - "127.0.0.1:8790:8790"
+      - "127.0.0.1:18790:18790"
+      - "127.0.0.1:18791:18791"
+    volumes:
+      - type: bind
+        source: ${PARKING_RELEASE_DATA_DIR:?Set an absolute path to an existing release data directory}
+        target: /app/data
+        bind:
+          create_host_path: false
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

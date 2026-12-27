@@ -434,3 +434,6 @@ html.font-scale-xl .vg-app {
     min-height: 220px;
   }
 }
+
+/* Empty guidance has no distance or freshness claim. */
+#recWalkPill:empty, #vgBriefWalk:empty, .cp-fresh-pill:empty { display: none; }

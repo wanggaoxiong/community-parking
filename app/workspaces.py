@@ -3,16 +3,18 @@ from __future__ import annotations
 import hmac
 import json
 import math
+import os
 import re
 import secrets
 import shutil
+import tempfile
 import threading
 import time
 from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from app.config import DATA_DIR, config_manager
+from app.config import DATA_DIR, config_manager, release_tokens, strict_mode
 from app.database import Database
 
 WORKSPACES_DIR = DATA_DIR / "workspaces"
@@ -573,7 +575,7 @@ def render_workspace_broadcast_text(
     handling_note: str = "",
 ) -> str:
     prof = profile or {}
-    cfg_comm_name = str(config_manager.get().get("community_name") or "阳光花园 · 邻里公益寻位")
+    cfg_comm_name = str(config_manager.get().get("community_name") or "邻里停")
     full_name = str(prof.get("name") or cfg_comm_name).strip()
     short_name = str(prof.get("short_name") or "").strip() or extract_short_site_name(full_name)
     scene_type = str(prof.get("scene_type") or "community").strip().lower()
@@ -682,7 +684,7 @@ def render_workspace_repeat_core_text(
     '优先推荐 XX停车带，剩余 X 个停车位，备选 YY停车带，剩余 Y 个。'
     """
     prof = profile or {}
-    cfg_comm_name = str(config_manager.get().get("community_name") or "阳光花园 · 邻里公益寻位")
+    cfg_comm_name = str(config_manager.get().get("community_name") or "邻里停")
     full_name = str(prof.get("name") or cfg_comm_name).strip()
     short_name = str(prof.get("short_name") or "").strip() or extract_short_site_name(full_name)
 
@@ -713,7 +715,7 @@ def render_workspace_display_card_text(
     Build a clean, single-copy visual popup summary (NEVER duplicated even when repeat=2).
     """
     prof = profile or {}
-    cfg_comm_name = str(config_manager.get().get("community_name") or "阳光花园 · 邻里公益寻位")
+    cfg_comm_name = str(config_manager.get().get("community_name") or "邻里停")
     full_name = str(prof.get("name") or cfg_comm_name).strip()
     short_name = str(prof.get("short_name") or "").strip() or extract_short_site_name(full_name)
 
@@ -736,6 +738,19 @@ def render_workspace_display_card_text(
     if handling_note:
         lines.append(handling_note.rstrip("。"))
     return "\n".join(lines)
+
+
+class WorkspaceNotFound(ValueError):
+    """A named site must never silently resolve to the root site's data."""
+
+
+class WorkspaceRequestMixin:
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except WorkspaceNotFound:
+            self.close_connection = True
+            self._send_json({"ok": False, "error": "工作区不存在"}, 404)
 
 
 class WorkspaceRegistry:
@@ -765,7 +780,7 @@ class WorkspaceRegistry:
     def _default_profile_template(self) -> Dict[str, Any]:
         cfg = config_manager.get()
         vg = cfg.get("voice_gateway", {})
-        comm_name = str(cfg.get("community_name") or "阳光花园 · 邻里公益寻位").strip()
+        comm_name = str(cfg.get("community_name") or "邻里停").strip()
         return {
             "workspace_id": "default",
             "name": comm_name,
@@ -778,7 +793,7 @@ class WorkspaceRegistry:
             "arrival_city": normalize_city_name(vg.get("arrival_city")),
             "arrival_place": str(vg.get("arrival_place") or ""),
             "arrival_radius_m": int(vg.get("arrival_radius_m") or 200),
-            "access_token": str(vg.get("access_token") or ""),
+            "access_token": "" if strict_mode() else str(vg.get("access_token") or ""),
             "admin_token": "",
             "default_unit_id": str(vg.get("default_unit_id") or "8-1"),
             "created_at": time.time(),
@@ -793,12 +808,13 @@ class WorkspaceRegistry:
             if self._registry_path.is_file():
                 try:
                     raw = json.loads(self._registry_path.read_text(encoding="utf-8"))
-                    if isinstance(raw, dict) and isinstance(raw.get("workspaces"), dict):
-                        for wid, p in raw["workspaces"].items():
-                            if isinstance(p, dict):
-                                loaded[str(wid)] = p
-                except Exception:
-                    loaded = {}
+                    for wid, profile in raw["workspaces"].items():
+                        if not isinstance(profile, dict) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", wid):
+                            raise ValueError("invalid workspace entry")
+                        loaded[wid] = {**profile, "workspace_id": wid}
+                except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
+                    # Never overwrite a corrupt registry with an empty default site.
+                    raise RuntimeError("工作区注册表读取失败，请检查或从备份恢复") from exc
             if "default" in loaded:
                 merged_def = {**def_prof, **loaded["default"], "workspace_id": "default"}
                 # Keep default workspace name synced with runtime_config community_name if not explicitly diverged
@@ -810,21 +826,52 @@ class WorkspaceRegistry:
                 loaded["default"] = merged_def
             else:
                 loaded["default"] = def_prof
-            self._profiles = loaded
+            if strict_mode():
+                loaded["default"]["access_token"] = ""
+                self._check_release_profiles(loaded)
+            if self._registry_path.exists():
+                self._profiles = loaded
+            else:
+                self._save_locked(loaded)
             self._root_ctx.workspace_id = "default"
             self._root_ctx.workspace_registry = self
-            self._save_locked()
 
-    def _save_locked(self) -> None:
+    @staticmethod
+    def _check_release_profiles(profiles: Dict[str, Dict[str, Any]]) -> None:
+        admin, viewer = release_tokens()
+        used = {admin, viewer}
+        for wid, profile in profiles.items():
+            if profile.get("demo_mode"):
+                raise ValueError(f"正式环境不能启用演示工作区：{wid}")
+            for role in ("access_token", "admin_token", "patrol_token"):
+                value = str(profile.get(role) or "").strip()
+                if role == "access_token" and wid == "default":
+                    continue  # The default viewer is managed by the release environment.
+                if not value and role != "access_token":
+                    continue
+                if len(value) < 16 or value in used:
+                    raise ValueError(f"工作区 {wid} 需要独立口令（{role}，至少 16 个字符且不可复用）")
+                used.add(value)
+
+    def _save_locked(self, profiles: Dict[str, Dict[str, Any]]) -> None:
+        # Publish the in-memory snapshot only after a successful atomic replacement.
+        if strict_mode():
+            self._check_release_profiles(profiles)
+        payload = {"version": 1, "workspaces": profiles}
+        with tempfile.NamedTemporaryFile(dir=self._base_dir, mode="w", encoding="utf-8", delete=False) as out:
+            tmp = Path(out.name)
+            try:
+                json.dump(payload, out, ensure_ascii=False, indent=2)
+                out.flush()
+                os.fsync(out.fileno())
+            except Exception:
+                tmp.unlink(missing_ok=True)
+                raise
         try:
-            self._base_dir.mkdir(parents=True, exist_ok=True)
-            payload = {"version": 1, "workspaces": self._profiles}
-            self._registry_path.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-        except Exception:
-            pass
+            os.replace(tmp, self._registry_path)
+            self._profiles = profiles
+        finally:
+            tmp.unlink(missing_ok=True)
 
     @staticmethod
     def _mask_secret(sec: str) -> str:
@@ -862,6 +909,7 @@ class WorkspaceRegistry:
                 "arrival_lat": float(prof["arrival_lat"]) if has_valid_coords else None,
                 "arrival_lon": float(prof["arrival_lon"]) if has_valid_coords else None,
                 "default_unit_id": prof.get("default_unit_id") or "",
+                "demo_mode": bool(ws_db.demo_mode if ws_db is not None else prof.get("demo_mode")),
                 "has_access_token": bool(raw_tok),
                 "access_token_masked": self._mask_secret(raw_tok),
                 "has_admin_token": bool(raw_adm),
@@ -918,13 +966,13 @@ class WorkspaceRegistry:
         target = str(ws_id or "default").strip() or "default"
         with self._lock:
             if target not in self._profiles:
-                target = "default"
+                raise WorkspaceNotFound("工作区不存在")
             if target in self._contexts:
                 return self._contexts[target]
-            ws_dir = self._base_dir / target
-            ws_dir.mkdir(parents=True, exist_ok=True)
-            db_file = ws_dir / "parking.db"
-            ws_db = Database(str(db_file), seed_default=False)
+            db_file = self._base_dir / target / "parking.db"
+            if not db_file.is_file() or not db_file.stat().st_size:
+                raise RuntimeError(f"工作区 {target} 缺少数据文件，请检查挂载或恢复备份")
+            ws_db = Database(str(db_file), seed_default=self._profiles[target].get("demo_mode") is True)
             new_ctx = self._context_factory(
                 database=ws_db,
                 workspace_id=target,
@@ -932,6 +980,7 @@ class WorkspaceRegistry:
             )
             if self._root_ctx.camera_ingestor.is_running:
                 new_ctx.start_camera_ingestor()
+                new_ctx.start_calib_scheduler()
             self._contexts[target] = new_ctx
             return new_ctx
 
@@ -1007,57 +1056,70 @@ class WorkspaceRegistry:
         full_tpl = str(payload.get("full_template") or preset["full_template"]).strip()
         template_mode = str(payload.get("template_mode") or "blank").strip().lower()
 
+        if strict_mode() and template_mode == "demo":
+            raise ValueError("正式环境不能创建演示工作区")
         with self._lock:
             if ws_id in self._profiles:
                 raise ValueError(f"工作空间标识 '{ws_id}' 已存在，请换一个英文标识")
             ws_dir = self._base_dir / ws_id
-            ws_dir.mkdir(parents=True, exist_ok=True)
-            db_file = ws_dir / "parking.db"
+            try:
+                ws_dir.mkdir()
+            except FileExistsError as exc:
+                raise ValueError("已有同名工作区目录，请先核对备份或更换标识") from exc
             seed_demo = template_mode == "demo"
-            ws_db = Database(str(db_file), seed_default=seed_demo)
-            if not seed_demo:
-                self._seed_clean_starter_workspace(ws_db, preset)
+            ws_db = None
+            try:
+                ws_db = Database(str(ws_dir / "parking.db"), seed_default=seed_demo)
+                if not seed_demo:
+                    self._seed_clean_starter_workspace(ws_db, preset)
 
-            now = time.time()
-            starter_units = ws_db.list_units()
-            def_uid = str(payload.get("default_unit_id") or (starter_units[0]["unit_id"] if starter_units else "1-1"))
-            prof = {
-                "workspace_id": ws_id,
-                "name": name,
-                "short_name": short_name,
-                "custom_short_name": bool(payload.get("short_name")),
-                "scene_type": scene_type,
-                "role_title": role_title,
-                "greeting_template": greeting_tpl,
-                "full_template": full_tpl,
-                "preferred_voice_lang": str(payload.get("preferred_voice_lang") or "").strip(),
-                "arrival_city": normalize_city_name(payload.get("arrival_city")),
-                "arrival_place": str(payload.get("arrival_place") or "").strip(),
-                "arrival_radius_m": int(payload.get("arrival_radius_m") or 200),
-                **(
-                    {
-                        "arrival_lat": float(payload["arrival_lat"]),
-                        "arrival_lon": float(payload["arrival_lon"]),
-                    }
-                    if is_valid_geo_coord(payload.get("arrival_lat"), payload.get("arrival_lon"))
-                    else {}
-                ),
-                "access_token": str(payload.get("access_token") or "").strip(),
-                "admin_token": str(payload.get("admin_token") or "").strip(),
-                "default_unit_id": def_uid,
-                "created_at": now,
-                "updated_at": now,
-            }
-            self._profiles[ws_id] = prof
-            new_ctx = self._context_factory(
-                database=ws_db,
-                workspace_id=ws_id,
-                workspace_registry=self,
-            )
+                now = time.time()
+                starter_units = ws_db.list_units()
+                def_uid = str(payload.get("default_unit_id") or (starter_units[0]["unit_id"] if starter_units else "1-1"))
+                prof = {
+                    "workspace_id": ws_id,
+                    "demo_mode": seed_demo,
+                    "name": name,
+                    "short_name": short_name,
+                    "custom_short_name": bool(payload.get("short_name")),
+                    "scene_type": scene_type,
+                    "role_title": role_title,
+                    "greeting_template": greeting_tpl,
+                    "full_template": full_tpl,
+                    "preferred_voice_lang": str(payload.get("preferred_voice_lang") or "").strip(),
+                    "arrival_city": normalize_city_name(payload.get("arrival_city")),
+                    "arrival_place": str(payload.get("arrival_place") or "").strip(),
+                    "arrival_radius_m": int(payload.get("arrival_radius_m") or 200),
+                    **(
+                        {
+                            "arrival_lat": float(payload["arrival_lat"]),
+                            "arrival_lon": float(payload["arrival_lon"]),
+                        }
+                        if is_valid_geo_coord(payload.get("arrival_lat"), payload.get("arrival_lon"))
+                        else {}
+                    ),
+                    "access_token": str(payload.get("access_token") or "").strip(),
+                    "admin_token": str(payload.get("admin_token") or "").strip(),
+                    "default_unit_id": def_uid,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                new_ctx = self._context_factory(
+                    database=ws_db,
+                    workspace_id=ws_id,
+                    workspace_registry=self,
+                )
+                self._save_locked({**self._profiles, ws_id: prof})
+            except Exception:
+                if ws_db is not None:
+                    ws_db.close()
+                # Only the directory created above belongs to this failed attempt.
+                shutil.rmtree(ws_dir, ignore_errors=True)
+                raise
+            self._contexts[ws_id] = new_ctx
             if self._root_ctx.camera_ingestor.is_running:
                 new_ctx.start_camera_ingestor()
-            self._contexts[ws_id] = new_ctx
-            self._save_locked()
+                new_ctx.start_calib_scheduler()
             return self.serialize_public_profile(ws_id, include_templates=True)
 
     @staticmethod
@@ -1134,6 +1196,10 @@ class WorkspaceRegistry:
                     prof["arrival_lat"] = float(cand_lat)
                     prof["arrival_lon"] = float(cand_lon)
 
+            if strict_mode() and target == "default" and (
+                patch.get("clear_access_token") or str(patch.get("access_token") or "").strip()
+            ):
+                raise ValueError("正式环境的主站查看口令只能通过部署环境更新")
             if patch.get("clear_access_token"):
                 prof["access_token"] = ""
             elif "access_token" in patch and str(patch["access_token"]).strip():
@@ -1150,8 +1216,7 @@ class WorkspaceRegistry:
                 prof["patrol_token"] = str(patch["patrol_token"]).strip()
 
             prof["updated_at"] = time.time()
-            self._profiles[target] = prof
-            self._save_locked()
+            self._save_locked({**self._profiles, target: prof})
 
             if target == "default":
                 cfg_patch: Dict[str, Any] = {"community_name": prof["name"]}
@@ -1177,10 +1242,12 @@ class WorkspaceRegistry:
         with self._lock:
             if target not in self._profiles:
                 raise ValueError(f"工作空间 '{target}' 不存在")
+            self._save_locked({wid: prof for wid, prof in self._profiles.items() if wid != target})
             ctx = self._contexts.pop(target, None)
             if ctx is not None:
                 try:
                     ctx.stop_camera_ingestor()
+                    ctx.stop_calib_scheduler()
                     ctx.voice_gateway.stop_background_workers()
                     ctx.db.checkpoint_wal("TRUNCATE")
                     if getattr(ctx, "_telemetry_store", None) is not None:
@@ -1189,8 +1256,6 @@ class WorkspaceRegistry:
                     ctx.db.close()
                 except Exception:
                     pass
-            self._profiles.pop(target, None)
-            self._save_locked()
             ws_dir = self._base_dir / target
             if ws_dir.is_dir():
                 shutil.rmtree(ws_dir, ignore_errors=True)
@@ -1204,12 +1269,20 @@ class WorkspaceRegistry:
             c.start_camera_ingestor(tick_seconds=tick_seconds)
             c.start_calib_scheduler()
 
+    def stop_all_ingestors(self) -> None:
+        with self._lock:
+            contexts = list(self._contexts.values())
+        for ctx in contexts:
+            ctx.stop_camera_ingestor()
+            ctx.stop_calib_scheduler()
+
     def stop_all_and_checkpoint(self) -> None:
         with self._lock:
             ctxs = list(self._contexts.values())
         for c in ctxs:
             try:
                 c.stop_camera_ingestor()
+                c.stop_calib_scheduler()
                 c.voice_gateway.stop_background_workers()
                 c.db.checkpoint_wal("TRUNCATE")
                 if getattr(c, "_telemetry_store", None) is not None:

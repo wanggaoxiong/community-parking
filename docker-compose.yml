@@ -24,6 +24,7 @@ services:
       com.centurylinklabs.watchtower.enable: "${WATCHTOWER_ENABLE:-true}"
     environment:
       - TZ=Asia/Shanghai
+      - PARKING_DEMO_MODE=${PARKING_DEMO_MODE:-0}
       - PARKING_ADMIN_TOKEN=${PARKING_ADMIN_TOKEN:-}
       - PUBLIC_MOBILE_URL=${PUBLIC_MOBILE_URL:-}
       - PUBLIC_VOICE_URL=${PUBLIC_VOICE_URL:-}

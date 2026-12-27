@@ -698,6 +698,9 @@ def _locate_plate_candidates_opencv(bgr: np.ndarray) -> List[Tuple[np.ndarray, s
             if rw < rh:
                 rw, rh = rh, rw
                 ang += 90.0
+            # minAreaRect can describe a horizontal plate as (short, long, 90°).
+            # The long axis is unoriented: 180° is the same direction as 0°.
+            ang = (ang + 90.0) % 180.0 - 90.0
             if rh < 14 or abs(ang) > 38.0:
                 continue
             aspect = rw / max(1.0, rh)

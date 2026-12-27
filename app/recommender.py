@@ -5,6 +5,7 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional
 
+from app.availability import NOTICES, availability, valid_until
 from app.camera_naming import VEHICLE_MODEL_PRESETS, extract_route_guidance_path
 from app.config import config_manager
 from app.database import (
@@ -114,8 +115,15 @@ class ParkingRecommender:
             cams_by_id[cam["camera_id"]] = cam
             cams_by_zone.setdefault(cam["zone_id"], []).append(cam)
 
+        timeout = float(config_manager.get()["offline_timeout_seconds"])
         spots_by_zone: Dict[str, List[Dict[str, Any]]] = {}
         for sp in all_spots:
+            # Project freshness without writing old state back over a concurrent fresh frame.
+            expiry = valid_until(sp, cams_by_id.get(sp["camera_id"]), ts, timeout, self.db.demo_mode)
+            if expiry is None:
+                sp = dict(sp, status="UNKNOWN", free_units=0, occupied_units=0,
+                          pending_status=None, pending_free_units=None, action_hint="", obstacle_type="none")
+            sp["valid_until"] = expiry
             spots_by_zone.setdefault(sp["zone_id"], []).append(sp)
 
         any_real_calibrated = any(
@@ -323,6 +331,7 @@ class ParkingRecommender:
                         "total_meters": sp["total_meters"],
                         "last_reason": sp["last_reason"],
                         "last_seen_at": sp.get("last_seen_at"),
+                        "valid_until": sp["valid_until"],
                         "is_calibrated": is_spot_calibrated,
                         "tags": sp_tags,
                         "tag_meta": sp_tag_meta,
@@ -354,7 +363,7 @@ class ParkingRecommender:
             is_calibrated_zone = calibrated_spot_count > 0 or any(
                 bool(c.get("has_template")) for c in z_cams
             )
-            seen_vals = [float(s["last_seen_at"]) for s in enriched_zone_spots if s.get("last_seen_at")]
+            seen_vals = [float(s["last_seen_at"]) for s in enriched_zone_spots if s.get("valid_until")]
             freshest_age_sec = max(0, int(round(ts - max(seen_vals)))) if seen_vals else None
 
             summaries.append(
@@ -737,8 +746,8 @@ class ParkingRecommender:
                     "unknown": unk_cnt,
                     "pending_confirming": pend_cnt,
                     "freshest_seen_age_sec": (
-                        max(0, int(round(time.time() - max(float(s["last_seen_at"]) for s in g_spots if s.get("last_seen_at")))))
-                        if any(s.get("last_seen_at") for s in g_spots)
+                        max(0, int(round(time.time() - max(float(s["last_seen_at"]) for s in g_spots if s.get("valid_until")))))
+                        if any(s.get("valid_until") for s in g_spots)
                         else None
                     ),
                     "door_distances": door_distances,
@@ -1087,6 +1096,41 @@ class ParkingRecommender:
         now: Optional[float] = None,
         lock_owner_key: str = "",
         exclude_groups: Optional[List[str]] = None,
+        *, preview_zones: Optional[List[dict]] = None,
+    ) -> Dict[str, Any]:
+        # The one application process owns one recommender per workspace. Serialize the
+        # entire read/decide/issue cycle, not just append(). Never allocate from a preview.
+        owner = str(lock_owner_key or "").strip()[:80]
+        args = (unit_id, vehicle_type, driver_tag, acquire_lock, entry_gate_id, tag_filter)
+        if not acquire_lock:
+            return self._recommend(*args, now, owner, exclude_groups, preview_zones)
+        with self._lock:
+            ts = time.time() if now is None else now
+            self._purge_expired(ts)
+            previous = self._soft_locks
+            # A driver renewing the last space must not compete with their own lock.
+            self._soft_locks = [lk for lk in previous if not owner or lk.get("owner_key") != owner]
+            issued = False
+            try:
+                result = self._recommend(*args, ts, owner, exclude_groups)
+                issued = bool(result.get("lock_created"))
+                return result
+            finally:
+                if not issued:
+                    self._soft_locks = previous
+
+    def _recommend(
+        self,
+        unit_id: str,
+        vehicle_type: str = "sedan",  # sedan | suv | compact | ev
+        driver_tag: str = "业主车辆",
+        acquire_lock: bool = True,
+        entry_gate_id: Optional[str] = None,
+        tag_filter: Optional[str] = None,
+        now: Optional[float] = None,
+        lock_owner_key: str = "",
+        exclude_groups: Optional[List[str]] = None,
+        preview_zones: Optional[List[dict]] = None,
     ) -> Dict[str, Any]:
         ts = now if now is not None else time.time()
         cfg = config_manager.get()
@@ -1098,9 +1142,32 @@ class ParkingRecommender:
             vehicle_type = "ev"
 
         units = {u["unit_id"]: u for u in self.db.list_units()}
-        unit_info = units.get(unit_id) or next(iter(units.values()))
+        unit_info = units.get(unit_id)
+        if not unit_info and units and (not unit_id or self.db.demo_mode):
+            unit_info = next(iter(units.values()))
+        zone_summaries = preview_zones if preview_zones is not None else self.get_zone_summaries(vehicle_type=vehicle_type, now=ts)
+        total_cap = sum(z["total_capacity"] for z in zone_summaries)
+        total_eff = sum(z["effective_free"] for z in zone_summaries)
+        tag_total_spots = 0
+
+        def unavailable(reason: str) -> Dict[str, Any]:
+            message = NOTICES[reason][1]
+            return {
+                "availability": reason, "has_recommendation": False, "valid_until": None,
+                "unit": unit_info, "vehicle_type": vehicle_type, "tag_filter": norm_tag,
+                "tag_label": tag_info["label"] if tag_info else "",
+                "tag_total_spots": tag_total_spots if norm_tag else total_cap,
+                "tag_effective_free": 0 if norm_tag else total_eff,
+                "primary": None, "backup": None, "recommended_route": None, "door_walk_path": None,
+                "voice_text": message, "repeat_voice_text": message, "display_text": message,
+                "lock_created": None, "all_candidates": [],
+            }
+
+        if not units:
+            return unavailable("not_configured")
+        if not unit_info:
+            return unavailable("invalid_unit")
         dists = self.db.get_unit_distances(unit_info["unit_id"])
-        zone_summaries = self.get_zone_summaries(vehicle_type=vehicle_type, now=ts)
         smap = self.db.get_site_map(include_backdrop=False)
         topo = smap.get("topology") or {}
         span_m = float(
@@ -1118,7 +1185,6 @@ class ParkingRecommender:
             t_list = sp_item.get("tags") or []
             return (norm_tag in t_list) or (norm_tag == "ev_charging" and bool(sp_item.get("is_ev")))
 
-        tag_total_spots = 0
         tag_total_raw_free = 0
         if norm_tag:
             for zs_t in zone_summaries:
@@ -1318,6 +1384,7 @@ class ParkingRecommender:
                             "group_name": gname,
                             "spot_label": rec_slabel,
                             "walk_meters": int(round(walk_m)),
+                            "valid_until": min(sp["valid_until"] for sp in g_spots if sp["effective_status"] == "FREE"),
                             "raw_free": b_raw_free,
                             "clean_free": b_clean_free,
                             "movable_free": b_movable_free,
@@ -1370,7 +1437,7 @@ class ParkingRecommender:
                 eff = max(0, z_tag_raw - (0 if norm_tag == "private" else zs["soft_locked"]))
             else:
                 eff = zs["effective_free"]
-            if eff <= 0:
+            if eff <= 0 or not countable_free_spots:
                 continue
             walk_m = float(dists.get(zs["zone_id"], 100.0))
             best_sp_walk = None
@@ -1442,6 +1509,7 @@ class ParkingRecommender:
                     "group_name": rec_gname,
                     "spot_label": rec_slabel,
                     "walk_meters": int(round(walk_m)),
+                    "valid_until": min(sp["valid_until"] for sp in countable_free_spots),
                     "raw_free": zs["raw_free"],
                     "clean_free": zs.get("clean_free", 0),
                     "movable_free": zs.get("movable_free", 0),
@@ -1460,12 +1528,22 @@ class ParkingRecommender:
         candidates.sort(key=lambda c: c["score"])
         ws_profile = self._profile_getter() if self._profile_getter else None
         total_raw = sum(int(z["raw_free"]) for z in zone_summaries)
-        total_eff = sum(int(z["effective_free"]) for z in zone_summaries)
-        total_cap = sum(int(z["total_capacity"]) for z in zone_summaries)
+        excluded = {str(g).strip() for g in (exclude_groups or []) if str(g).strip()}
+        if excluded:
+            candidates = [c for c in candidates if c.get("group_code") not in excluded and c["zone_id"] not in excluded]
+            if not candidates:
+                return unavailable("no_alternative")
 
         u_label = str(unit_info.get("name") or unit_info["unit_id"])
         tag_eff_free = sum(int(c["effective_free"]) for c in candidates) if norm_tag else total_eff
         if not candidates:
+            reason = availability(zone_summaries)
+            if reason == "available":
+                reason = "unavailable"
+            if norm_tag and tag_total_raw_free > 0:
+                reason = "in_transit"
+            if reason != "full" and not (norm_tag and tag_total_spots == 0):
+                return unavailable(reason)
             if norm_tag and tag_info:
                 t_lbl = tag_info["label"]
                 if tag_total_spots <= 0:
@@ -1500,21 +1578,10 @@ class ParkingRecommender:
                     total_raw_free=total_raw,
                     unit_name=u_label,
                 )
-            # Even when all monitored stalls are currently full (`0` free), still provide the forward
-            # vehicular entrance route toward the unit's nearest parking zone so drivers see how to drive in!
-            fb_tx, fb_ty = u_door_x, u_door_y
-            if zone_summaries:
-                nearest_zs = min(
-                    zone_summaries,
-                    key=lambda z: math.hypot(
-                        float(z["map_x"] + z["map_w"] * 0.5) - u_door_x,
-                        float(z["map_y"] + z["map_h"] * 0.5) - u_door_y,
-                    ),
-                )
-                fb_tx = float(nearest_zs["map_x"] + nearest_zs["map_w"] * 0.5)
-                fb_ty = float(nearest_zs["map_y"] + nearest_zs["map_h"] * 0.5)
-            # Zero free spots available (`has_recommendation == False`) -> NEVER draw a misleading driving loop on the map!
             return {
+                "availability": "full" if not norm_tag or tag_total_spots else "not_configured",
+                "valid_until": min((sp["valid_until"] for z in zone_summaries for sp in z["spots"]
+                                    if sp.get("valid_until")), default=None),
                 "has_recommendation": False,
                 "unit": unit_info,
                 "vehicle_type": vehicle_type,
@@ -1533,46 +1600,21 @@ class ParkingRecommender:
                 "all_candidates": [],
             }
 
-        excluded_set = {str(g).strip() for g in (exclude_groups or []) if str(g).strip()}
-        if excluded_set and len(candidates) > 1:
-            filtered_cands = [
-                c for c in candidates
-                if c.get("group_code") not in excluded_set and c.get("zone_id") not in excluded_set
-            ]
-            if filtered_cands:
-                candidates = filtered_cands
-
         primary = candidates[0]
         backup = candidates[1] if len(candidates) > 1 else None
 
         lock_created = None
         if acquire_lock and ttl > 0:
-            clean_owner = str(lock_owner_key or "").strip()[:80]
-            with self._lock:
-                self._purge_expired(ts)
-                if clean_owner:
-                    self._soft_locks = [
-                        lk for lk in self._soft_locks if lk.get("owner_key") != clean_owner
-                    ]
-                lock_created = {
-                    "lock_id": uuid.uuid4().hex[:8],
-                    "owner_key": clean_owner,
-                    "zone_id": primary["zone_id"],
-                    "group_code": primary.get("group_code", ""),
-                    "zone_name": primary["zone_name"],
-                    "driver_tag": driver_tag,
-                    "unit_id": unit_info["unit_id"],
-                    "created_at": ts,
-                    "expires_at": ts + ttl,
-                }
-                if len(self._soft_locks) >= MAX_SOFT_LOCKS:
-                    # Prefer evicting oldest unkeyed lock before touching keyed driver locks
-                    unkeyed_idx = next(
-                        (idx for idx, lk in enumerate(self._soft_locks) if not lk.get("owner_key")),
-                        0,
-                    )
-                    del self._soft_locks[unkeyed_idx]
-                self._soft_locks.append(lock_created)
+            if len(self._soft_locks) >= MAX_SOFT_LOCKS:
+                return unavailable("busy")  # Never evict another driver's unexpired claim.
+            lock_created = {
+                "lock_id": uuid.uuid4().hex[:8], "owner_key": lock_owner_key,
+                "zone_id": primary["zone_id"], "group_code": primary.get("group_code", ""),
+                "zone_name": primary["zone_name"], "driver_tag": driver_tag,
+                "unit_id": unit_info["unit_id"], "created_at": ts,
+                "expires_at": min(ts + ttl, primary["valid_until"]),
+            }
+            self._soft_locks.append(lock_created)
             primary["effective_free_after_lock"] = max(0, primary["effective_free"] - 1)
 
         compact_note = ""
@@ -1747,6 +1789,8 @@ class ParkingRecommender:
                     voice += f"建议从{eg_name}驶入。"
 
         return {
+            "availability": "available",
+            "valid_until": min(c["valid_until"] for c in candidates),
             "has_recommendation": True,
             "unit": unit_info,
             "vehicle_type": vehicle_type,

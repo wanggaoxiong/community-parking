@@ -43,7 +43,8 @@ from app.spot_tags import (
     resolve_tag_filter_code,
 )
 from app.vision_pipeline import VisionPipeline
-from app.workspaces import extract_short_site_name, strip_greeting_for_repeat
+from app.availability import NOTICES
+from app.workspaces import WorkspaceRequestMixin, extract_short_site_name, strip_greeting_for_repeat
 
 logger = logging.getLogger("parking.voice_gateway")
 
@@ -993,6 +994,7 @@ VOICE_ALLOWED_STATIC_FILES = {
     "voice.html",
     "voice.css",
     "voice.js",
+    "guidance.js",
     "tokens.css",
     "manifest.webmanifest",
     "sw.js",
@@ -1021,7 +1023,7 @@ WAKE_BRIEF_WORDS = {
 
 def _compute_voice_static_version() -> str:
     h = hashlib.sha256()
-    for fname in ("voice.html", "voice.css", "voice.js", "tokens.css"):
+    for fname in ("voice.html", "voice.css", "voice.js", "guidance.js", "tokens.css"):
         fpath = STATIC_DIR / fname
         try:
             st = fpath.stat()
@@ -1634,12 +1636,16 @@ class VoiceGatewayService:
             cand = str(binding.get("unit_id") or "").strip()
 
         if cand:
+            if not self.ctx.db.demo_mode and cand not in by_id and re.fullmatch(r"[A-Za-z0-9_-]+", cand):
+                return cand, "请选择单元", binding
             matched = self._match_unit_from_text(cand, units)
             if matched:
                 return str(matched["unit_id"]), str(matched["name"]), binding
             if cand in by_id:
                 u = by_id[cand]
                 return str(u["unit_id"]), str(u["name"]), binding
+            if not self.ctx.db.demo_mode:
+                return cand, "请选择单元", binding
 
         vg_cfg = config_manager.get().get("voice_gateway", {})
         prof_def_uid = str(self._ws_profile().get("default_unit_id") or "").strip()
@@ -1649,7 +1655,7 @@ class VoiceGatewayService:
             return str(u["unit_id"]), str(u["name"]), binding
         if units:
             return str(units[0]["unit_id"]), str(units[0]["name"]), binding
-        return "8-1", "8号楼1单元", binding
+        return "", "待配置单元", binding
 
     @staticmethod
     def _match_unit_from_text(text: str, units: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -2071,14 +2077,13 @@ class VoiceGatewayService:
         lock_owner_key: str = "",
         exclude_groups: Optional[List[str]] = None,
         actor_role: str = "resident",
+        include_map: bool = False,
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
         with self._lock:
             self._total_brief_calls += 1
 
         cfg = config_manager.get()
-        if hasattr(self.ctx, "fsm") and self.ctx.fsm is not None:
-            self.ctx.fsm.check_offline_timeouts(float(cfg.get("offline_timeout_seconds", 600)))
         vg_cfg = cfg.get("voice_gateway", {})
         resolved_uid, resolved_uname, binding = self.resolve_unit_id(unit_id, channel, external_uid)
         eff_lang, user_lang_sel = self.resolve_effective_voice_lang(voice_lang, binding)
@@ -2093,6 +2098,7 @@ class VoiceGatewayService:
             vehicle_type or ("ev" if norm_tag == "ev_charging" else (binding.get("vehicle_type") if binding else "sedan"))
         )
         eff_owner = lock_owner_key or (f"{channel}:{external_uid}" if external_uid else "")
+        zones = self.ctx.recommender.get_zone_summaries(vehicle_type=vtype) if not acquire_lock else None
         rec = self.ctx.recommender.recommend(
             unit_id=resolved_uid,
             vehicle_type=vtype,
@@ -2102,8 +2108,10 @@ class VoiceGatewayService:
             tag_filter=norm_tag or None,
             lock_owner_key=eff_owner,
             exclude_groups=exclude_groups,
+            preview_zones=zones,
         )
-        zones = self.ctx.recommender.get_zone_summaries(vehicle_type=vtype)
+        if zones is None:
+            zones = self.ctx.recommender.get_zone_summaries(vehicle_type=vtype)
         tag_availability = self.ctx.recommender.build_tag_availability(
             zone_summaries=zones,
             selected_unit_id=resolved_uid,
@@ -2125,7 +2133,11 @@ class VoiceGatewayService:
         prof_r = self._ws_profile()
         comm_short_r = str(prof_r.get("short_name") or prof_r.get("name") or cfg.get("community_name") or "本小区").split("·")[0].strip()
         raw_prim_r = rec.get("primary")
-        if role_norm == "visitor" and eff_lang != "en-US":
+        notice = NOTICES.get(rec["availability"])
+        if notice and role_norm != "courier":
+            # Role and language templates for a verified full lot must not turn unknown into full.
+            single_text = repeat_text = display_text = notice[2 if eff_lang == "en-US" else 1]
+        elif role_norm == "visitor" and eff_lang != "en-US":
             if isinstance(raw_prim_r, dict):
                 w_m = round(float(raw_prim_r.get("walk_meters") or raw_prim_r.get("distance_m") or 35))
                 single_text = (
@@ -2168,6 +2180,7 @@ class VoiceGatewayService:
         if isinstance(raw_primary, dict):
             primary_zone = {
                 "zone_id": raw_primary.get("zone_id", ""),
+                "group_code": raw_primary.get("group_code", ""),
                 "zone_name": raw_primary.get("zone_name", ""),
                 "effective_free": int(raw_primary.get("effective_free") or 0),
                 "distance_m": float(raw_primary.get("walk_meters") or raw_primary.get("distance_m") or 0),
@@ -2198,10 +2211,13 @@ class VoiceGatewayService:
                 )
             except Exception:
                 pass
-        return {
+        result = {
             "ok": True,
             "workspace_id": self._ws_id(),
             "engine": "zero_llm_brief",
+            "availability": rec["availability"],
+            "valid_until": rec["valid_until"],
+            "demo_mode": self.ctx.db.demo_mode,
             "community_name": comm_label,
             "unit_id": resolved_uid,
             "unit_name": resolved_uname,
@@ -2233,6 +2249,14 @@ class VoiceGatewayService:
             ),
             "elapsed_ms": elapsed_ms,
         }
+        if include_map:
+            from app.server import _build_mobile_overview_payload
+
+            result["map_overview"] = _build_mobile_overview_payload(
+                self.ctx, unit_id=resolved_uid, vehicle_type=vtype, tag_filter=norm_tag,
+                voice_snapshot=(zones, rec),
+            )
+        return result
 
     def _check_and_consume_llm_budget(
         self, client_key: str, vg_cfg: Dict[str, Any], ip_key: str = ""
@@ -5648,6 +5672,10 @@ class VoiceGatewayService:
                 if is_en
                 else f"推荐区余 {int(pz.get('effective_free') or 0)} 位 · 步行约 {int(round(float(pz.get('distance_m') or 0)))} 米"
             )
+        elif brief.get("availability") in NOTICES:
+            notice = NOTICES[brief["availability"]]
+            headline = "Guidance unavailable" if is_en else notice[0]
+            sub_metrics = notice[2 if is_en else 1]
         else:
             headline = "All Monitored Spots Occupied" if is_en else "当前院内监测车位已满"
             sub_metrics = "Please head to a nearby overflow lot" if is_en else "建议前往周边备选停车场"
@@ -5946,7 +5974,7 @@ document.querySelectorAll('.sp').forEach(function(el){{
 
         resolved_uid, resolved_uname, _ = self.resolve_unit_id(target_unit_id, "siri", external_uid)
         spots_sig = ",".join(
-            f"{z['zone_id']}:{z.get('effective_free')}:{z.get('soft_locked')}" for z in zones
+            f"{z['zone_id']}:{z.get('effective_free')}:{z.get('soft_locked')}:{z.get('unknown')}:{z.get('blocked')}" for z in zones
         )
         map_cache_key = hashlib.sha1(
             f"{self._ws_id()}|{smap.get('updated_at')}|{resolved_uid}|{vehicle_type}|{is_map_only}|{is_jpeg}|{spots_sig}".encode("utf-8")
@@ -5995,7 +6023,7 @@ document.querySelectorAll('.sp').forEach(function(el){{
                 if isinstance(bkp, dict) and bkp.get("zone_name"):
                     sub_txt += f" ｜ 备选：{bkp.get('zone_name')}（余 {bkp.get('effective_free')} 个）"
             else:
-                sub_txt = f"当前院内监测车位已停满，建议前往周边备选停车场"
+                sub_txt = rec["voice_text"]
             draw.text((24, 58), sub_txt, fill=(17, 122, 39, 255) if prim else (180, 83, 9, 255), font=f_sub)
 
             lx = W - 430
@@ -6212,7 +6240,7 @@ def make_voice_http_handler(root_ctx: Any):
     Exposes zero admin mutations, zero camera RTSP credentials, and zero raw camera frames.
     """
 
-    class VoiceGatewayRequestHandler(BaseHTTPRequestHandler):
+    class VoiceGatewayRequestHandler(WorkspaceRequestMixin, BaseHTTPRequestHandler):
         timeout = 8.0
 
         def log_message(self, fmt: str, *args: Any) -> None:
@@ -6564,7 +6592,7 @@ def make_voice_http_handler(root_ctx: Any):
 
                     units = ctx.db.list_units()
                     st_zones = ctx.recommender.get_zone_summaries()
-                    def_uid_st = metrics.get("default_unit_id", "8-1")
+                    def_uid_st, _, _ = vg.resolve_unit_id(None, "web_poll")
                     tag_avail_st = ctx.recommender.build_tag_availability(
                         zone_summaries=st_zones,
                         units=units,
@@ -6595,7 +6623,7 @@ def make_voice_http_handler(root_ctx: Any):
                             "units": units,
                             "auth_required": bool(metrics.get("token_required")),
                             "authorized": bool(is_auth),
-                            "default_unit_id": metrics.get("default_unit_id", "8-1"),
+                            "default_unit_id": def_uid_st,
                             "default_repeat": metrics.get("default_repeat", 2),
                             "public_mobile_url": _infer_paired_mobile_url(
                                 _resolve_effective_voice_base_url(
@@ -6665,7 +6693,7 @@ def make_voice_http_handler(root_ctx: Any):
                     vtype = (qs.get("vehicle_type") or qs.get("vehicle") or [""])[0] or None
                     vlang = (qs.get("lang") or qs.get("voice_lang") or [""])[0] or None
                     tag_flt = (qs.get("tag") or qs.get("tag_filter") or [""])[0] or None
-                    uid = (qs.get("user") or qs.get("uid") or [""])[0].strip() or f"ip:{self._client_ip()}"
+                    uid = (qs.get("user") or qs.get("uid") or [""])[0].strip()
                     fmt = (qs.get("format") or ["json"])[0].lower()
                     d_ready = ((qs.get("dialect_ready") or ["0"])[0]).lower() in ("1", "true", "yes")
                     allow_cloud = ((qs.get("audio") or [""])[0]).lower() == "cloud"
@@ -6692,8 +6720,9 @@ def make_voice_http_handler(root_ctx: Any):
                         external_uid=uid,
                         voice_lang=eff_req_lang,
                         tag_filter=tag_flt,
-                        acquire_lock=want_lock,
-                        lock_owner_key=f"siri:{uid}",
+                        acquire_lock=want_lock and not is_bg_poll,
+                        include_map=want_map,
+                        lock_owner_key=f"siri:{uid}" if uid else "",
                         exclude_groups=excl_list_v,
                         actor_role=actor_role_q,
                     )
@@ -6778,16 +6807,7 @@ def make_voice_http_handler(root_ctx: Any):
                             )
                         brief_etag = ""
                         if want_map:
-                            from app.server import _build_mobile_overview_payload
-
-                            map_ov = _build_mobile_overview_payload(
-                                ctx,
-                                unit_id=str(res.get("unit_id") or "") or None,
-                                vehicle_type=str(res.get("vehicle_type") or "sedan"),
-                                tag_filter=str(res.get("tag_filter") or "") or None,
-                                exclude_groups=excl_list_v,
-                            )
-                            res["map_overview"] = map_ov
+                            map_ov = res["map_overview"]
                             etag_src = json.dumps(
                                 {
                                     "u": res.get("unit_id"),
@@ -6796,6 +6816,9 @@ def make_voice_http_handler(root_ctx: Any):
                                     "vl": res.get("voice_lang"),
                                     "rp": res.get("repeat"),
                                     "st": res.get("single_text"),
+                                    "state": res.get("availability"),
+                                    "expiry": res.get("valid_until"),
+                                    "demo": res.get("demo_mode"),
                                     "sm": (map_ov.get("site_map") or {}).get("updated_at"),
                                     "sp": [
                                         (z["zone_id"], [(s["spot_id"], s["effective_status"], s["free_units"], s.get("tags")) for s in z.get("spots", [])])
@@ -7533,7 +7556,7 @@ code{{display:block;background:#0f172a;padding:10px;border-radius:8px;word-break
             content_type = "application/octet-stream"
             if rel.endswith(".html"):
                 ver = _compute_voice_static_version()
-                html_txt = content.decode("utf-8")
+                html_txt = content.decode("utf-8").replace("__ASSET_VER__", ver)
                 html_txt = re.sub(r'/tokens\.css(?:\?v=[^"]*)?', f"/tokens.css?v={ver}", html_txt)
                 html_txt = re.sub(r'/voice\.css(?:\?v=[^"]*)?', f"/voice.css?v={ver}", html_txt)
                 html_txt = re.sub(r'/voice\.js(?:\?v=[^"]*)?', f"/voice.js?v={ver}", html_txt)
